@@ -229,20 +229,37 @@ pub fn run(host: &Host, cmd: &str, timeout_secs: u64) -> Result<RunOutcome> {
         .spawn()
         .with_context(|| format!("spawn {} -> {:?}", host.name, cmd))?;
 
-    // Poll for exit; pipes drained after the wait to avoid blocking on full
-    // pipe buffers (remote exec output here is small; large transfers use
-    // put/get which stream via scp without capturing).
+    // Drain pipes while polling (FLEETD-OPLOG-001 fix): a child writing
+    // more than the ~64KB pipe buffer blocks forever if nobody reads until
+    // exit — try_wait never sees it finish and the timeout kills healthy
+    // work (2000-line tails, verbose builds). Pump threads read to EOF
+    // concurrently; EOF arrives the moment the child exits (or is killed).
+    fn drain<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut r) = pipe {
+                let _ = r.read_to_end(&mut buf);
+            }
+            buf
+        })
+    }
+    let so_t = drain(child.stdout.take());
+    let se_t = drain(child.stderr.take());
+
+    // Poll for exit; the pumps keep the pipes clear meanwhile.
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     let mut timed_out = false;
     loop {
         match child.try_wait()? {
             Some(status) => {
-                let out = child.wait_with_output()?;
+                let _ = child.wait(); // reap; pipes already at EOF
+                let so_buf = so_t.join().unwrap_or_default();
+                let se_buf = se_t.join().unwrap_or_default();
                 return Ok(RunOutcome {
                     exit_code: status.code(),
                     timed_out: false,
-                    stdout: clean_text(&decode_output(&out.stdout)),
-                    stderr: clean_text(&decode_output(&out.stderr)),
+                    stdout: clean_text(&decode_output(&so_buf)),
+                    stderr: clean_text(&decode_output(&se_buf)),
                     duration_ms: started.elapsed().as_millis(),
                 });
             }
@@ -257,9 +274,12 @@ pub fn run(host: &Host, cmd: &str, timeout_secs: u64) -> Result<RunOutcome> {
     }
     // Timeout: kill the child. With our own process group the ssh client
     // dies immediately; the remote session is torn down by sshd on
-    // connection loss.
+    // connection loss. Killing closes the pipes, so the pumps unblock;
+    // join them so no thread outlives the call.
     let _ = child.kill();
     let _ = child.wait();
+    let _ = so_t.join();
+    let _ = se_t.join();
     Ok(RunOutcome {
         exit_code: None,
         timed_out: true,
@@ -594,6 +614,30 @@ pub fn log_tail(host: &Host, path: &str, n: usize) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn local_host() -> Host {
+        Host {
+            name: "local".into(),
+            ssh: "local".into(),
+            max_concurrent: 1,
+            os: "linux".into(),
+            workdir: String::new(),
+            scratch: String::new(),
+            cleanup_hours: 0,
+        }
+    }
+
+    #[test]
+    fn run_drains_output_larger_than_pipe_buffer() {
+        // Regression (FLEETD-OPLOG-001): ~128KB of output once deadlocked
+        // the poll loop — nobody read the pipes until exit, so the child
+        // blocked on a full pipe buffer and the timeout killed healthy
+        // work. The pump threads must let it finish.
+        let out = run(&local_host(), "head -c 131072 /dev/zero | tr '\\0' 'x'", 30).expect("run");
+        assert!(!out.timed_out, "large output must not hit the timeout");
+        assert_eq!(out.exit_code, Some(0));
+        assert_eq!(out.stdout.len(), 131072);
+    }
 
     #[test]
     fn clean_strips_ansi_colors_and_cursor() {
