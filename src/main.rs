@@ -358,6 +358,10 @@ fn dispatch_via_machines(
     gated: &[String],
 ) -> Result<()> {
     let text = std::fs::read_to_string(task_file).context("read task file")?;
+    // Coding standards auto-injection (2026-11-28 user directive): every dispatched
+    // task carries the standards block so seat-side agents cannot claim ignorance.
+    let standards = include_str!("../assets/coding-standards.md");
+    let text = format!("{standards}\n---\n\n{text}");
     let rt = tokio::runtime::Runtime::new().context("tokio runtime")?;
     rt.block_on(async move {
         let mut machines = fleetd_core::machine::build_machines(cfg, false);
