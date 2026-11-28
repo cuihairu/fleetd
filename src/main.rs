@@ -533,7 +533,7 @@ fn dispatch_legacy(cfg: &FleetConfig, task_file: &str, repo: &str, gated: &[Stri
 
     if host.ssh == "local" {
         let cmd = format!(
-            "cd '{}' && nohup claude -p --dangerously-skip-permissions --permission-mode bypassPermissions \"$(cat '{}')\" > '{}/fleetd-{}.log 2>&1 &",
+            "cd '{}' && nohup claude -p --dangerously-skip-permissions --permission-mode bypassPermissions \"$(cat '{}')\" > '{}/fleetd-{}.log' 2>&1 &",
             workdir,
             task_path.display(),
             scratch,

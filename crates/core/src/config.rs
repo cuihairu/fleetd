@@ -183,23 +183,27 @@ impl FleetConfig {
         }
     }
 
-    /// Least-loaded host with remaining capacity.
-    /// load = running / max_concurrent; pick min load among those with running < max.
+    /// Least-loaded host with remaining capacity, among the candidates the
+    /// caller offers (the `running` list). FLEETD-WORKDIR-001 fix: a host
+    /// ABSENT from `running` is ineligible — the dispatch gate expresses
+    /// "never dispatch here" by omission, and treating an absent host as
+    /// zero-load re-admitted gated hosts and re-admitted unreachable ones.
+    /// load = running / max_concurrent; pick min load among those with
+    /// running < max.
     pub fn pick(&self, running: &[(String, usize)]) -> Option<Host> {
         let mut best: Option<(f32, Host)> = None;
-        for h in &self.hosts {
-            let cur = running
-                .iter()
-                .find(|(n, _)| n == &h.name)
-                .map(|(_, c)| *c)
-                .unwrap_or(0);
-            if cur >= h.max_concurrent {
+        for (name, cur) in running {
+            let h = match self.hosts.iter().find(|h| &h.name == name) {
+                Some(h) => h,
+                None => continue, // not a configured host; ignore
+            };
+            if cur >= &h.max_concurrent {
                 continue; // at capacity
             }
             let load = if h.max_concurrent == 0 {
                 f32::MAX
             } else {
-                cur as f32 / h.max_concurrent as f32
+                *cur as f32 / h.max_concurrent as f32
             };
             match &best {
                 Some((bl, _)) if *bl <= load => {}
@@ -258,7 +262,24 @@ mod tests {
     #[test]
     fn zero_running_picks_first() {
         let c = cfg(vec![host("a", 2, "linux"), host("b", 2, "linux")]);
-        assert_eq!(c.pick(&[]).unwrap().name, "a");
+        assert_eq!(c.pick(&[("a".into(), 0), ("b".into(), 0)]).unwrap().name, "a");
+    }
+
+    /// FLEETD-WORKDIR-001 regression: a host absent from `running` is NOT a
+    /// zero-load freebie. The dispatch gate (falcon incident) withholds
+    /// gated hosts from the candidate list; pick must never re-admit them
+    /// by defaulting their load to 0 (live acceptance hit exactly this:
+    /// gated imac got picked because it was missing from the list).
+    #[test]
+    fn absent_host_is_ineligible_not_zero_load() {
+        let c = cfg(vec![host("local", 4, "linux"), host("imac", 4, "windows")]);
+        // imac gated/unreachable -> only local offered, even mid-task
+        let running = vec![("local".into(), 3)];
+        assert_eq!(c.pick(&running).unwrap().name, "local");
+        // nothing offered -> nothing picked
+        assert!(c.pick(&[]).is_none());
+        // a name that is not a configured host is ignored, not fatal
+        assert!(c.pick(&[("ghost".into(), 0)]).is_none());
     }
 
     #[test]
