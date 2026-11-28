@@ -1,0 +1,60 @@
+# fleetd
+
+**Fleet control plane** — a Rust service that dispatches coding-agent tasks across
+machines, tracks seat lifecycle, enforces adversarial review before "done", and
+observes every machine it owns.
+
+> 中文说明见下方「中文简介」。
+
+## What it does
+
+- **Dispatch**: send atomic tasks (task `.md` files) to seats — tmux sessions
+  running claude/codex/opencode — on any registered machine (local, ssh, or
+  agent-connected).
+- **Seat lifecycle**: `seat fire / send / stop / disable / enable / list /
+  gate-check` — full control over seat processes and their dispatch gates.
+- **Adversarial review gate (GATE-001)**: a dispatch cannot be marked done
+  without passing review with evidence. `review list / pass / fail`.
+- **Presence & events**: Stop-hook driven seat state (working/idle/dead),
+  pane-died detection, structured event log (`events` table).
+- **Resource plane**: per-machine facts (executors/tools/devices/runtime) via
+  probe, queryable via CLI / HTTP (`/v1/*`) / MCP.
+- **Scheduler**: built-in job scheduler (nightly builds, resource guard,
+  infra watchdog) with a SQLite ledger.
+- **MCP face**: `fleetd mcp` exposes dispatch/review/memory tools to coding
+  agents over stdio.
+
+## Quick start
+
+```bash
+cargo build --release
+./target/release/fleetd serve          # control plane on 127.0.0.1:3790
+./target/release/fleetd seat list      # see seats
+./target/release/fleetd dispatch-file task.md repo-name
+./target/release/fleetd seat send kode "continue with task 3"
+```
+
+## Layout
+
+```
+crates/
+├── core/      # dispatch/gate/presence/executor/machine (pure logic + tmux)
+├── store/     # SQLite ledger (dispatches/events/resources/jobs/memory)
+├── mcp/       # MCP stdio tool face (rmcp)
+├── tray/      # Windows tray binary
+└── probe/     # machine fact collection
+docs/          # design docs & architecture decisions
+assets/        # coding-standards.md (auto-injected into every dispatch)
+```
+
+## Coding standards (enforced)
+
+Every dispatched task auto-carries `assets/coding-standards.md`. Highlights:
+comments in English only, f-strings in Python, official SDKs for protocols
+(no hand-rolled frames), atomic commits with todo hash.
+
+## 中文简介
+
+fleetd 是舰队控制面：向多台机器上的编码代理席位派发任务、管理席位生命周期、
+强制"对抗检查通过才算完成"、感知每台受管机器的资源与状态。派单任务书自动
+携带编码规范（英文注释/f-string/官方 SDK 等），席位无法以"不知道规范"推脱。
