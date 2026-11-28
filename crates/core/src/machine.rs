@@ -455,10 +455,12 @@ impl Executor for HeadlessExecutor {
 
 impl HeadlessExecutor {
     /// The launch block moved verbatim out of the dispatch CLI: copy the
-    /// task file, then nohup claude -p in the workdir. Local / remote
+    /// task file, then nohup claude -p in the seat dir (FLEETD-WORKDIR-001:
+    /// `<workdir>/<seat>`, never the workspaces root). Local / remote
     /// (ssh+scp) / windows variants all preserved.
     fn deliver_blocking(&self, job: &Job) -> std::result::Result<String, String> {
-        let workdir = self.workdir();
+        let workdir = crate::workdir::seat_dir(&self.workdir(), &job.seat)
+            .map_err(|e| format!("workdir check: {e}"))?;
         let scratch = self.scratch();
 
         // Task file on this host; materialize text when the job carries none.
@@ -1142,6 +1144,32 @@ impl Scheduler {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// FLEETD-WORKDIR-001: a headless delivery refuses to launch when the
+    /// host workdir is not a workspaces root — the check fires before any
+    /// mkdir or process spawn, and the error carries the fix hint.
+    #[test]
+    fn headless_deliver_refuses_non_workspaces_workdir() {
+        let ex = HeadlessExecutor {
+            host: "local".into(),
+            os: "linux".into(),
+            workdir: "/home/cui".into(),
+            scratch: "/tmp/fleetd-workdir-test".into(),
+        };
+        let job = Job {
+            id: "workdir-refuse".into(),
+            seat: "workdir-refuse-seat".into(),
+            tag: String::new(),
+            text: "noop".into(),
+            task_file: String::new(),
+            requires: Default::default(),
+        };
+        let err = ex.deliver_blocking(&job).unwrap_err();
+        assert!(err.contains("workdir check"), "err={err}");
+        assert!(err.contains("workspaces root"), "hint present: {err}");
+        // nothing was spawned or created for the seat
+        assert!(!std::path::Path::new("/home/cui/workspaces/workdir-refuse-seat").exists());
+    }
 
     /// Mock executor: records deliveries and stops; `hold` makes deliver
     /// park until released (drives backpressure deterministically).

@@ -423,6 +423,9 @@ fn dispatch_via_machines(
             .find(|h| h.name == handle.machine_id)
             .map(|h| h.workdir_or_home())
             .unwrap_or_else(|| "~".to_string());
+        // FLEETD-WORKDIR-001: report the seat dir (what the executor will
+        // actually cd into), not the bare workspaces root.
+        let workdir = fleetd_core::workdir::seat_dir(&workdir, repo).unwrap_or(workdir);
         let load = machine.load();
         println!(
             "DISPATCH repo={} -> machine={} (running {}/{} load {:.2} os={} workdir={})",
@@ -490,6 +493,11 @@ fn dispatch_legacy(cfg: &FleetConfig, task_file: &str, repo: &str, gated: &[Stri
         .find(|(n, _)| n == &host.name)
         .map(|(_, c)| *c)
         .unwrap_or(0);
+    // FLEETD-WORKDIR-001: the seat launches in <workdir>/<seat>, never the
+    // workspaces root; a non-workspaces host workdir refuses with a hint.
+    let workdir = fleetd_core::workdir::seat_dir(&host.workdir_or_home(), repo)
+        .context("workdir check failed")?;
+
     println!(
         "DISPATCH repo={} -> host={} (running {}/{} load {:.2} os={} workdir={})",
         repo,
@@ -498,11 +506,10 @@ fn dispatch_legacy(cfg: &FleetConfig, task_file: &str, repo: &str, gated: &[Stri
         host.max_concurrent,
         cur as f32 / host.max_concurrent as f32,
         host.os,
-        host.workdir_or_home()
+        workdir
     );
 
     let task_path = PathBuf::from(task_file);
-    let workdir = host.workdir_or_home();
     let scratch = host.scratch_dir();
 
     // Ensure scratch + workdir exist before scp (prevents "dest open" failures).

@@ -16,3 +16,4 @@ pub mod queue;
 pub mod schedule;
 pub mod topology;
 pub mod verdict;
+pub mod workdir;
