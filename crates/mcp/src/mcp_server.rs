@@ -478,6 +478,14 @@ impl FleetMcp {
             let host = fleetd_core::hostexec::resolve(&cfg, &q.host)?;
             let to = q.timeout_secs.unwrap_or(fleetd_core::hostexec::DEFAULT_TIMEOUT_SECS);
             let out = fleetd_core::hostexec::run_checked(&host, &q.command, to)?;
+            let combined = if out.stderr.is_empty() {
+                out.stdout.clone()
+            } else {
+                format!("{}\n--- stderr ---\n{}", out.stdout, out.stderr)
+            };
+            let exit = out.exit_code.map(|c| c as i64).unwrap_or(if out.timed_out { 124 } else { 1 });
+            let _ = store::ledger::open()
+                .and_then(|c| store::oplog::record(&c, &host.name, "run", &q.command, &combined, exit, out.duration_ms as i64));
             Ok(out.stdout)
         })
     }
@@ -504,6 +512,10 @@ impl FleetMcp {
             let out = fleetd_core::hostexec::ps1(&host, &tmp, to);
             let _ = std::fs::remove_file(&tmp);
             let out = out?;
+            let exit = out.exit_code.map(|c| c as i64).unwrap_or(if out.timed_out { 124 } else { 1 });
+            let _ = store::ledger::open().and_then(|c| {
+                store::oplog::record(&c, &host.name, "ps1", &tmp.display().to_string(), &out.stdout, exit, out.duration_ms as i64)
+            });
             Ok(out.stdout)
         })
     }
@@ -532,7 +544,19 @@ impl FleetMcp {
                 .unwrap_or_default()
                 .as_secs();
             let out = dir.join(format!("{}-{ts}.png", host.name));
+            let started = std::time::Instant::now();
             fleetd_core::hostexec::shot(&host, &out, fleetd_core::hostexec::DEFAULT_TIMEOUT_SECS)?;
+            let _ = store::ledger::open().and_then(|c| {
+                store::oplog::record(
+                    &c,
+                    &host.name,
+                    "shot",
+                    &out.display().to_string(),
+                    &format!("saved {}", out.display()),
+                    0,
+                    started.elapsed().as_millis() as i64,
+                )
+            });
             Ok(out.display().to_string())
         })
     }

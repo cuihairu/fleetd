@@ -258,6 +258,9 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
     let token_ok = relay_token.is_none() || auth_header_ok;
     let heartbeat_tokened = relay_token.is_some() && auth_header_ok;
 
+    // The oplog full-text face (/v1/oplog/<id>.log) answers text/plain —
+    // everything else stays JSON (board HTML below keeps its sentinel).
+    let text_face = std::cell::Cell::new(false);
     let (status, payload) = match request_line.split_whitespace().next() {
         Some("POST") if request_line.contains("/v1/events") => {
             if !loopback_peer(stream) {
@@ -527,6 +530,55 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
                 Err(e) => (500, format!(r#"{{"error":"{}"}}"#, e)),
             }
         }
+        // Operation log (FLEETD-OPLOG-001, 2026-11-29): list + full-text
+        // faces. Read-only; admission per token_ok (same policy the board
+        // read faces run — exposure is decided by the bind address). The
+        // list reads the events table (kind LIKE 'op.host.%'); the file
+        // face serves <oplog dir>/<id>.log, id parsed as i64 so the path
+        // can never escape the directory.
+        Some("GET") if request_line.contains("/v1/oplog") => {
+            if !token_ok {
+                (403, r#"{"error":"forbidden"}"#.to_string())
+            } else {
+                let req_path = request_line
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("")
+                    .split('?')
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                let log_id = req_path
+                    .strip_prefix("/v1/oplog/")
+                    .and_then(|s| s.strip_suffix(".log"))
+                    .and_then(|s| s.parse::<i64>().ok());
+                if let Some(id) = log_id {
+                    text_face.set(true);
+                    match store::oplog::read_log(id) {
+                        Ok(Some(text)) => (200, text),
+                        Ok(None) => (404, "not found".to_string()),
+                        Err(e) => (500, format!("read error: {e:#}")),
+                    }
+                } else if req_path == "/v1/oplog" {
+                    let n = query_param(request_line, "n")
+                        .and_then(|v| v.parse::<u32>().ok())
+                        .unwrap_or(50)
+                        .clamp(1, 500);
+                    let host = query_param(request_line, "host").filter(|s| !s.is_empty());
+                    let kind = query_param(request_line, "kind").filter(|s| !s.is_empty());
+                    match store::ledger::open().and_then(|c| store::oplog::list(&c, n, host.as_deref(), kind.as_deref()))
+                    {
+                        Ok(rows) => match serde_json::to_string(&rows) {
+                            Ok(j) => (200, j),
+                            Err(e) => (500, format!(r#"{{"error":"{}"}}"#, e)),
+                        },
+                        Err(e) => (500, format!(r#"{{"error":"{}"}}"#, e)),
+                    }
+                } else {
+                    (404, r#"{"error":"not found"}"#.to_string())
+                }
+            }
+        }
         // Dashboard board page (FLEETD-DASHBOARD-001): GET / serves the
         // single-file HTML (include_str!, zero external assets). The page
         // JS polls the read faces only — GET / is open to any connected
@@ -619,9 +671,12 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
         _ => (404, r#"{"error":"not found"}"#.to_string()),
     };
     // The board page is the only non-JSON payload; its doctype sentinel
-    // picks the HTML content type, everything else stays application/json.
+    // picks the HTML content type, the oplog file face answers text/plain
+    // (Cell flag above), everything else stays application/json.
     let ctype = if payload.starts_with("<!DOCTYPE html>") {
         "text/html; charset=utf-8"
+    } else if text_face.get() {
+        "text/plain; charset=utf-8"
     } else {
         "application/json"
     };

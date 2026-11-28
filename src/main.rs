@@ -1091,13 +1091,16 @@ fn main() -> Result<()> {
                 .map(String::as_str)
                 .context("usage: fleetd host <run|ps1|shot|log|put|get|hosts> ...")?;
             let cfg = FleetConfig::load(None)?;
-            // "--timeout N" may sit anywhere in the argument tail.
+            // "--timeout N" / "--log PATH" may sit anywhere in the tail.
             let mut timeout: u64 = fleetd_core::hostexec::DEFAULT_TIMEOUT_SECS;
+            let mut log_copy: Option<PathBuf> = None;
             let mut rest: Vec<String> = Vec::new();
             let mut it = args[3..].iter().cloned();
             while let Some(a) = it.next() {
                 if a == "--timeout" {
                     timeout = it.next().and_then(|v| v.parse().ok()).unwrap_or(timeout);
+                } else if a == "--log" {
+                    log_copy = it.next().map(PathBuf::from);
                 } else {
                     rest.push(a);
                 }
@@ -1110,6 +1113,23 @@ fn main() -> Result<()> {
                     out.duration_ms,
                     if out.timed_out { " TIMEOUT" } else { "" }
                 );
+            };
+            // Op capture (FLEETD-OPLOG-001): every host op lands an events
+            // row + full-output file on this ship; --log PATH additionally
+            // saves a plain copy (the redirection ask). Best effort — a
+            // capture failure warns, it never fails the operation itself.
+            let capture = |host: &str, op: &str, cmd_desc: &str, output: &str, exit: i64, ms: u128| {
+                if let Some(p) = &log_copy {
+                    match std::fs::write(p, output.as_bytes()) {
+                        Ok(()) => eprintln!("[host] log copy -> {}", p.display()),
+                        Err(e) => eprintln!("[host] log copy failed: {e}"),
+                    }
+                }
+                if let Err(e) = ledger::open()
+                    .and_then(|c| store::oplog::record(&c, host, op, cmd_desc, output, exit, ms as i64))
+                {
+                    eprintln!("[host] oplog capture skipped: {e:#}");
+                }
             };
             match sub {
                 "hosts" => {
@@ -1126,6 +1146,17 @@ fn main() -> Result<()> {
                     let cmd = rest[1..].join(" ");
                     anyhow::ensure!(!cmd.is_empty(), "empty command");
                     let out = fleetd_core::hostexec::run(&host, &cmd, timeout)?;
+                    let combined = if out.stderr.is_empty() {
+                        out.stdout.clone()
+                    } else {
+                        format!("{}\n--- stderr ---\n{}", out.stdout, out.stderr)
+                    };
+                    let exit = if out.timed_out {
+                        124
+                    } else {
+                        out.exit_code.map(|c| c as i64).unwrap_or(1)
+                    };
+                    capture(&host.name, "run", &cmd, &combined, exit, out.duration_ms);
                     report(&out);
                     println!("{}", out.stdout);
                     if !out.stderr.is_empty() {
@@ -1142,6 +1173,24 @@ fn main() -> Result<()> {
                         rest.get(1).context("missing script path")?,
                     );
                     let out = fleetd_core::hostexec::ps1(&host, &script, timeout)?;
+                    let combined = if out.stderr.is_empty() {
+                        out.stdout.clone()
+                    } else {
+                        format!("{}\n--- stderr ---\n{}", out.stdout, out.stderr)
+                    };
+                    let exit = if out.timed_out {
+                        124
+                    } else {
+                        out.exit_code.map(|c| c as i64).unwrap_or(1)
+                    };
+                    capture(
+                        &host.name,
+                        "ps1",
+                        &script.display().to_string(),
+                        &combined,
+                        exit,
+                        out.duration_ms,
+                    );
                     report(&out);
                     println!("{}", out.stdout);
                     if !out.stderr.is_empty() {
@@ -1159,8 +1208,31 @@ fn main() -> Result<()> {
                         .map(std::path::PathBuf::from)
                         .unwrap_or_else(|| std::path::PathBuf::from(format!("{}-shot.png", host.name)));
                     let started = std::time::Instant::now();
-                    fleetd_core::hostexec::shot(&host, &out_path, timeout)?;
-                    eprintln!("[host] screenshot {} in {}ms", out_path.display(), started.elapsed().as_millis());
+                    match fleetd_core::hostexec::shot(&host, &out_path, timeout) {
+                        Ok(()) => {
+                            let ms = started.elapsed().as_millis();
+                            capture(
+                                &host.name,
+                                "shot",
+                                &out_path.display().to_string(),
+                                &format!("saved {}", out_path.display()),
+                                0,
+                                ms,
+                            );
+                            eprintln!("[host] screenshot {} in {}ms", out_path.display(), ms);
+                        }
+                        Err(e) => {
+                            capture(
+                                &host.name,
+                                "shot",
+                                &out_path.display().to_string(),
+                                &format!("error: {e:#}"),
+                                1,
+                                started.elapsed().as_millis(),
+                            );
+                            return Err(e);
+                        }
+                    }
                 }
                 "log" => {
                     let host = h(rest.first().context("usage: fleetd host log <host> <path> [--tail N]")?)?;
@@ -1171,20 +1243,28 @@ fn main() -> Result<()> {
                         .and_then(|p| rest.get(p + 1))
                         .and_then(|v| v.parse().ok())
                         .unwrap_or(100usize);
-                    println!("{}", fleetd_core::hostexec::log_tail(&host, path, n)?);
+                    let text = fleetd_core::hostexec::log_tail(&host, path, n)?;
+                    capture(&host.name, "log", &format!("tail {n} {path}"), &text, 0, 0);
+                    println!("{text}");
                 }
                 "put" => {
                     let host = h(rest.first().context("usage: fleetd host put <host> <local> [remote]")?)?;
                     let local = std::path::PathBuf::from(rest.get(1).context("missing local path")?);
+                    let started = std::time::Instant::now();
                     let remote = fleetd_core::hostexec::put(&host, &local, rest.get(2).map(String::as_str))?;
-                    eprintln!("[host] put {} -> {}:{}", local.display(), host.name, remote);
+                    let status = format!("{} -> {}:{}", local.display(), host.name, remote);
+                    capture(&host.name, "put", &status, &status, 0, started.elapsed().as_millis());
+                    eprintln!("[host] put {status}");
                 }
                 "get" => {
                     let host = h(rest.first().context("usage: fleetd host get <host> <remote> [local]")?)?;
                     let remote = rest.get(1).context("missing remote path")?;
                     let local = rest.get(2).map(std::path::PathBuf::from);
+                    let started = std::time::Instant::now();
                     let got = fleetd_core::hostexec::get(&host, remote, local.as_deref())?;
-                    eprintln!("[host] get {}:{} -> {}", host.name, remote, got.0.display());
+                    let status = format!("{}:{} -> {}", host.name, remote, got.0.display());
+                    capture(&host.name, "get", &status, &status, 0, started.elapsed().as_millis());
+                    eprintln!("[host] get {status}");
                 }
                 other => anyhow::bail!("unknown host subcommand {other:?} (run|ps1|shot|log|put|get|hosts)"),
             }
