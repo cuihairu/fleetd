@@ -852,6 +852,114 @@ fn main() -> Result<()> {
                 }
             }
         }
+        // --- remote execution face (FLEETD-HOSTRUN-001): the native
+        // five-piece set replacing hand-rolled scp+ssh+ps1 chains. Stdout
+        // stays clean (cleaner strips ANSI/banner noise) so output pastes
+        // straight into a conversation; diagnostics go to stderr. ---
+        Some("host") => {
+            let sub = args
+                .get(2)
+                .map(String::as_str)
+                .context("usage: fleetd host <run|ps1|shot|log|put|get|hosts> ...")?;
+            let cfg = FleetConfig::load(None)?;
+            // "--timeout N" may sit anywhere in the argument tail.
+            let mut timeout: u64 = fleetd_core::hostexec::DEFAULT_TIMEOUT_SECS;
+            let mut rest: Vec<String> = Vec::new();
+            let mut it = args[3..].iter().cloned();
+            while let Some(a) = it.next() {
+                if a == "--timeout" {
+                    timeout = it.next().and_then(|v| v.parse().ok()).unwrap_or(timeout);
+                } else {
+                    rest.push(a);
+                }
+            }
+            let h = |name: &str| -> Result<Host> { fleetd_core::hostexec::resolve(&cfg, name) };
+            let report = |out: &fleetd_core::hostexec::RunOutcome| {
+                eprintln!(
+                    "[host] exit {} in {}ms{}",
+                    out.exit_code.map(|c| c.to_string()).unwrap_or_else(|| "?".into()),
+                    out.duration_ms,
+                    if out.timed_out { " TIMEOUT" } else { "" }
+                );
+            };
+            match sub {
+                "hosts" => {
+                    println!("{:<14} {:<12} {:<8} {:<28} {}", "NAME", "SSH", "OS", "WORKDIR", "SCRATCH");
+                    for h in &cfg.hosts {
+                        println!(
+                            "{:<14} {:<12} {:<8} {:<28} {}",
+                            h.name, h.ssh, h.os, h.workdir_or_home(), h.scratch_dir()
+                        );
+                    }
+                }
+                "run" => {
+                    let host = h(rest.first().context("usage: fleetd host run <host> <cmd...>")?)?;
+                    let cmd = rest[1..].join(" ");
+                    anyhow::ensure!(!cmd.is_empty(), "empty command");
+                    let out = fleetd_core::hostexec::run(&host, &cmd, timeout)?;
+                    report(&out);
+                    println!("{}", out.stdout);
+                    if !out.stderr.is_empty() {
+                        eprintln!("{}", out.stderr);
+                    }
+                    if out.timed_out {
+                        std::process::exit(124);
+                    }
+                    std::process::exit(out.exit_code.unwrap_or(1));
+                }
+                "ps1" => {
+                    let host = h(rest.first().context("usage: fleetd host ps1 <host> <script.ps1> [--timeout N]")?)?;
+                    let script = std::path::PathBuf::from(
+                        rest.get(1).context("missing script path")?,
+                    );
+                    let out = fleetd_core::hostexec::ps1(&host, &script, timeout)?;
+                    report(&out);
+                    println!("{}", out.stdout);
+                    if !out.stderr.is_empty() {
+                        eprintln!("{}", out.stderr);
+                    }
+                    if out.timed_out {
+                        std::process::exit(124);
+                    }
+                    std::process::exit(out.exit_code.unwrap_or(1));
+                }
+                "shot" => {
+                    let host = h(rest.first().context("usage: fleetd host shot <host> [out.png]")?)?;
+                    let out_path = rest
+                        .get(1)
+                        .map(std::path::PathBuf::from)
+                        .unwrap_or_else(|| std::path::PathBuf::from(format!("{}-shot.png", host.name)));
+                    let started = std::time::Instant::now();
+                    fleetd_core::hostexec::shot(&host, &out_path, timeout)?;
+                    eprintln!("[host] screenshot {} in {}ms", out_path.display(), started.elapsed().as_millis());
+                }
+                "log" => {
+                    let host = h(rest.first().context("usage: fleetd host log <host> <path> [--tail N]")?)?;
+                    let path = rest.get(1).context("missing log path")?;
+                    let n = rest
+                        .iter()
+                        .position(|a| a == "--tail")
+                        .and_then(|p| rest.get(p + 1))
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(100usize);
+                    println!("{}", fleetd_core::hostexec::log_tail(&host, path, n)?);
+                }
+                "put" => {
+                    let host = h(rest.first().context("usage: fleetd host put <host> <local> [remote]")?)?;
+                    let local = std::path::PathBuf::from(rest.get(1).context("missing local path")?);
+                    let remote = fleetd_core::hostexec::put(&host, &local, rest.get(2).map(String::as_str))?;
+                    eprintln!("[host] put {} -> {}:{}", local.display(), host.name, remote);
+                }
+                "get" => {
+                    let host = h(rest.first().context("usage: fleetd host get <host> <remote> [local]")?)?;
+                    let remote = rest.get(1).context("missing remote path")?;
+                    let local = rest.get(2).map(std::path::PathBuf::from);
+                    let got = fleetd_core::hostexec::get(&host, remote, local.as_deref())?;
+                    eprintln!("[host] get {}:{} -> {}", host.name, remote, got.0.display());
+                }
+                other => anyhow::bail!("unknown host subcommand {other:?} (run|ps1|shot|log|put|get|hosts)"),
+            }
+        }
         // --- resource plane (hosts/tools/devices facts) ---
         Some("seat") => {
             // seat stop|disable|enable|list — absolute control over claude

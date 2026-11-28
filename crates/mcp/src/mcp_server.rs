@@ -11,6 +11,8 @@
 //! Run with `fleetd mcp` (stdio transport); register with:
 //!   claude mcp add fleetd -- /home/cui/workspaces/fleetd/target/release/fleetd mcp
 
+use anyhow::Context as _;
+use fleetd_core::config::FleetConfig;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{tool, tool_handler, tool_router, ServerHandler, ServiceExt};
@@ -458,6 +460,123 @@ impl FleetMcp {
             })
             .collect();
         serde_json::to_string(&arr).unwrap_or_else(|e| format!("serialize error: {e}"))
+    }
+
+    /// Remote execution face (FLEETD-HOSTRUN-001): run one command on a
+    /// registered host. Output is cleaned (ANSI/banner noise stripped) and
+    /// exit code verified — failures carry the raw streams back.
+    #[tool(
+        name = "host_run",
+        description = "Run one command on a registered fleet host (fleetd host run). Cleaned output + exit code. timeout_secs default 60; timeout kills the session and reports TIMEOUT."
+    )]
+    pub async fn host_run(
+        &self,
+        Parameters(q): Parameters<HostRunQuery>,
+    ) -> String {
+        exec_face_text(move || {
+            let cfg = FleetConfig::load(None)?;
+            let host = fleetd_core::hostexec::resolve(&cfg, &q.host)?;
+            let to = q.timeout_secs.unwrap_or(fleetd_core::hostexec::DEFAULT_TIMEOUT_SECS);
+            let out = fleetd_core::hostexec::run_checked(&host, &q.command, to)?;
+            Ok(out.stdout)
+        })
+    }
+
+    /// Push a PowerShell script (raw body) to a Windows host, execute, clean
+    /// up. Replaces hand-rolled scp+ssh powershell chains.
+    #[tool(
+        name = "host_ps1",
+        description = "Push and execute a PowerShell script on a Windows fleet host (fleetd host ps1). Pass the raw script body; it lands under a hashed name, runs with -NoProfile, and is deleted after. Progress noise is silenced."
+    )]
+    pub async fn host_ps1(
+        &self,
+        Parameters(q): Parameters<HostPs1Query>,
+    ) -> String {
+        exec_face_text(move || {
+            let cfg = FleetConfig::load(None)?;
+            let host = fleetd_core::hostexec::resolve(&cfg, &q.host)?;
+            let tmp = std::env::temp_dir().join(format!(
+                "fleetd-mcp-ps1-{}.ps1",
+                fleetd_core::hostexec::hash8(&q.script)
+            ));
+            std::fs::write(&tmp, &q.script)?;
+            let to = q.timeout_secs.unwrap_or(fleetd_core::hostexec::DEFAULT_TIMEOUT_SECS);
+            let out = fleetd_core::hostexec::ps1(&host, &tmp, to);
+            let _ = std::fs::remove_file(&tmp);
+            let out = out?;
+            Ok(out.stdout)
+        })
+    }
+
+    /// Screenshot a host's interactive desktop (Windows via the schtasks
+    /// interactive channel — ssh-direct capture comes back black). Returns
+    /// the local png path on the flagship.
+    #[tool(
+        name = "host_shot",
+        description = "Screenshot a fleet host's interactive desktop (fleetd host shot). Windows uses the schtasks interactive channel (avoids the ssh black-frame trap); macOS/Linux use native capture. Returns the local png path."
+    )]
+    pub async fn host_shot(
+        &self,
+        Parameters(q): Parameters<HostShotQuery>,
+    ) -> String {
+        exec_face_text(move || {
+            let cfg = FleetConfig::load(None)?;
+            let host = fleetd_core::hostexec::resolve(&cfg, &q.host)?;
+            let dir = dirs::home_dir()
+                .context("home dir")?
+                .join(".fleetd")
+                .join("shots");
+            std::fs::create_dir_all(&dir)?;
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let out = dir.join(format!("{}-{ts}.png", host.name));
+            fleetd_core::hostexec::shot(&host, &out, fleetd_core::hostexec::DEFAULT_TIMEOUT_SECS)?;
+            Ok(out.display().to_string())
+        })
+    }
+}
+
+/// Argument structs for the host execution tools.
+#[derive(Deserialize, serde::Serialize, rmcp::schemars::JsonSchema)]
+pub struct HostRunQuery {
+    /// Registered host name (fleetd host hosts lists them).
+    pub host: String,
+    /// Command line to run (single string; complex quoting -> host_ps1).
+    pub command: String,
+    /// Per-command timeout in seconds (default 60).
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+}
+
+#[derive(Deserialize, serde::Serialize, rmcp::schemars::JsonSchema)]
+pub struct HostPs1Query {
+    /// Registered Windows host name.
+    pub host: String,
+    /// Raw PowerShell script body (pushed under a hashed name, deleted after).
+    pub script: String,
+    /// Timeout in seconds (default 60).
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+}
+
+#[derive(Deserialize, serde::Serialize, rmcp::schemars::JsonSchema)]
+pub struct HostShotQuery {
+    /// Registered host name.
+    pub host: String,
+}
+
+/// Shared body for the host exec tools: load-verify-report in one line of
+/// caller code. Errors come back as text (MCP tools never panic).
+fn exec_face_text<F: FnOnce() -> anyhow::Result<String> + Send + 'static>(f: F) -> String {
+    // The rmcp tool methods are async but the exec faces block on process
+    // IO; run on a worker thread so the MCP runtime stays responsive.
+    let res = std::thread::spawn(f).join();
+    match res {
+        Ok(Ok(text)) => text,
+        Ok(Err(e)) => format!("error: {e:#}"),
+        Err(_) => "error: worker thread panicked".into(),
     }
 }
 
