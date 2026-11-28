@@ -4,4 +4,5 @@
 
 pub mod dispatch_io;
 pub mod ledger;
+pub mod queue;
 pub mod resources;

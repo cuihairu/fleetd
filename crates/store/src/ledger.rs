@@ -58,7 +58,7 @@ pub const META_SCHEMA_VERSION: &str = "schema_version";
 pub const META_SCHEMA_HISTORY: &str = "schema_history";
 
 /// Latest schema version this binary knows how to write and read.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// Baseline tables (schema v1). CREATE IF NOT EXISTS everywhere: v1 runs
 /// over both fresh databases and pre-versioning legacy databases, where the
@@ -231,6 +231,33 @@ fn m4_event_note(c: &Connection) -> Result<()> {
     add_column_if_missing(c, "events", "note TEXT")
 }
 
+/// v5: `task_queue`, the global task queue (FLEETD-QUEUE-001, 2026-11-29).
+/// The pre-existing `jobs` table is the cron scheduler's — unrelated
+/// semantics, different name on purpose. One row per submitted task;
+/// exclusivity/reclaim semantics live in store::queue.
+fn m5_task_queue(c: &Connection) -> Result<()> {
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS task_queue (
+            id TEXT PRIMARY KEY,
+            repo TEXT,
+            task_file TEXT NOT NULL,
+            priority INTEGER NOT NULL DEFAULT 5,
+            preemptible INTEGER NOT NULL DEFAULT 1,
+            status TEXT NOT NULL DEFAULT 'queued',
+            claimed_by TEXT,
+            claimed_at INTEGER,
+            heartbeat_at INTEGER,
+            attempt INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            evidence_path TEXT,
+            note TEXT
+         );
+         CREATE INDEX IF NOT EXISTS idx_task_queue_ready
+             ON task_queue(status, priority, created_at);",
+    )?;
+    Ok(())
+}
+
 /// The ordered migration list. New schema changes append entries with
 /// version = previous + 1; existing entries are frozen history.
 static MIGRATIONS: &[Migration] = &[
@@ -253,6 +280,11 @@ static MIGRATIONS: &[Migration] = &[
         version: 4,
         description: "events: note column for gate notifications",
         up: m4_event_note,
+    },
+    Migration {
+        version: 5,
+        description: "task_queue: global task queue (exclusive claim, priority, reclaim)",
+        up: m5_task_queue,
     },
 ];
 
@@ -2042,6 +2074,7 @@ mod migration_tests {
             "dispatches",
             "presence",
             "memory",
+            "task_queue",
         ] {
             assert!(table_exists(&c, table), "table {table} must exist");
         }
@@ -2050,6 +2083,9 @@ mod migration_tests {
         assert!(has_col(&c, "dispatches", "state"));
         assert!(has_col(&c, "dispatches", "reject_count"));
         assert!(has_col(&c, "events", "note"));
+        assert!(has_col(&c, "task_queue", "claimed_by"));
+        assert!(has_col(&c, "task_queue", "heartbeat_at"));
+        assert!(has_col(&c, "task_queue", "evidence_path"));
     }
 
     #[test]

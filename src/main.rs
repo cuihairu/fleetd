@@ -579,6 +579,109 @@ fn dispatch_legacy(cfg: &FleetConfig, task_file: &str, repo: &str, gated: &[Stri
     Ok(())
 }
 
+/// One queue dispatch tick (FLEETD-QUEUE-001): reclaim dead claims, then
+/// drain queued jobs by priority while dispatcher slots last. Returns the
+/// number of jobs dispatched this tick. Runs inside serve every 5 s; the
+/// cron scheduler tick (every 30 s) is a different face on `fleetd job`.
+fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
+    use fleetd_core::queue as q;
+    // 1. Reclaim: heartbeat older than the timeout = dead seat; the job
+    // goes back to queued with attempt+1 (dead-letters at the cap).
+    let (requeued, dead) = store::queue::reclaim_stale(c)?;
+    for id in &requeued {
+        eprintln!("QUEUE reclaim: {id} back to queued (heartbeat timeout)");
+    }
+    for id in &dead {
+        eprintln!("QUEUE dead letter: {id} (heartbeat timeout, attempts exhausted)");
+    }
+    // 2. Capacity: total configured slots minus active jobs. The queue
+    // absorbs saturation by design — the tick just catches up.
+    let gate_conn = ledger::open()?;
+    let slots: usize = cfg
+        .hosts
+        .iter()
+        .filter(|h| !ledger::is_disabled(&gate_conn, &h.name).unwrap_or(false))
+        .map(|h| h.max_concurrent)
+        .sum();
+    let mut running = store::queue::active_count(c)?;
+    let mut dispatched = 0usize;
+    while running < slots as i64 {
+        let Some(job) = store::queue::claim_next(c, store::queue::DISPATCHER)? else {
+            break;
+        };
+        // Job-id header injection: the seat must know how to report done
+        // and how to heartbeat, or reclaim will just eat the work again.
+        let header = format!(
+            "[fleetd-job] id={} repo={} (dispatched by flagship serve)\n\
+             [fleetd-job] completion: fleetd queue done {} <seat> --evidence <path>\n\
+             [fleetd-job] liveness: fleetd queue heartbeat {} <seat>\n\n",
+            job.id, job.repo, job.id, job.id
+        );
+        let original = std::fs::read_to_string(&job.task_file).unwrap_or_default();
+        let tmp = dirs::home_dir()
+            .unwrap_or_else(|| std::path::PathBuf::from("."))
+            .join(".fleetd/queue")
+            .join(format!("{}.md", job.id));
+        std::fs::create_dir_all(tmp.parent().expect("queue dir parent"))?;
+        std::fs::write(&tmp, format!("{header}{original}"))?;
+        match dispatch(cfg, tmp.to_string_lossy().as_ref(), &job.repo) {
+            Ok(()) => {
+                store::queue::mark_delivered(c, &job.id)?;
+                eprintln!(
+                    "QUEUE dispatch: {} repo={} -> delivered",
+                    job.id, job.repo
+                );
+                running += 1;
+                dispatched += 1;
+            }
+            Err(e) => {
+                store::queue::requeue_after_failure(c, &job.id, &format!("dispatch failed: {e:#}"))?;
+                eprintln!("QUEUE dispatch failed: {} ({e:#}); requeued", job.id);
+                break;
+            }
+        }
+    }
+    // 3. Preempt detection (tiers 2/3; tier 1 is claim ordering itself).
+    // Slot pressure + a high-priority job past its wait threshold flags
+    // the least valuable runner. R1 surfaces the decision as a PREEMPT
+    // line + victim note; the session-Esc / process-kill execution lands
+    // with the tmux-hook integration.
+    if running >= slots as i64 {
+        let queued: Vec<store::queue::QueueRow> = store::queue::list(c, Some("queued"), 32)?;
+        let now = now() as i64;
+        for wait in queued {
+            let waited = now - wait.created_at;
+            if waited < q::SESSION_PREEMPT_WAIT_SECS {
+                continue;
+            }
+            let running_jobs: Vec<fleetd_core::queue::RunningJob> = store::queue::running_rows(c)?
+                .into_iter()
+                .map(|r| fleetd_core::queue::RunningJob {
+                    id: r.id,
+                    priority: r.priority,
+                    preemptible: r.preemptible,
+                })
+                .collect();
+            match q::preempt_decision(wait.priority, waited, true, &running_jobs) {
+                q::PreemptAction::SessionEvict { victim } => {
+                    eprintln!(
+                        "QUEUE preempt(session): {} (pri {}) waited {}s -> evict {victim} for resume",
+                        wait.id, wait.priority, waited
+                    );
+                }
+                q::PreemptAction::ProcessKill { victim } => {
+                    eprintln!(
+                        "QUEUE preempt(kill): {} (pri {}) waited {}s -> kill {victim}",
+                        wait.id, wait.priority, waited
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(dispatched)
+}
+
 fn main() -> Result<()> {
     // SCM dispatch: when started by the Windows service controller
     // (`sc start FleetD` → binPath has --service), main must hand control to
@@ -702,6 +805,132 @@ fn main() -> Result<()> {
                 }
                 Some("stats") => jobs::job_stats(&c, args.get(3).map(String::as_str))?,
                 _ => println!("fleetd job: add <name> <schedule> <cmd> | list | run <name> | enable|disable <name> | remove <name> | stats [name]"),
+            }
+        }
+        // --- global task queue (FLEETD-QUEUE-001): submit always succeeds,
+        // claim is atomic/exclusive, done goes through the GATE, dead seats
+        // get reclaimed. `fleetd job` stays the cron scheduler's face. ---
+        Some("queue") => {
+            let c = ledger::open()?;
+            // Optional flags anywhere after the subcommand.
+            let flag = |name: &str| -> Option<String> {
+                args.iter()
+                    .position(|a| a == name)
+                    .and_then(|i| args.get(i + 1))
+                    .map(String::clone)
+                    .filter(|v| !v.is_empty())
+            };
+            match args.get(2).map(String::as_str) {
+                Some("submit") => {
+                    let task_file = args
+                        .get(3)
+                        .context("usage: fleetd queue submit <task.md> <repo> [--priority N] [--no-preempt]")?;
+                    let repo = args
+                        .get(4)
+                        .context("usage: fleetd queue submit <task.md> <repo> [--priority N] [--no-preempt]")?;
+                    anyhow::ensure!(
+                        std::path::Path::new(task_file).exists(),
+                        "task file not found: {task_file}"
+                    );
+                    let priority = flag("--priority")
+                        .and_then(|v| v.parse::<i64>().ok())
+                        .unwrap_or(5);
+                    let preemptible = !args.iter().any(|a| a == "--no-preempt");
+                    let id = store::queue::submit(&c, task_file, repo, priority, preemptible)?;
+                    println!("QUEUED id={id} repo={repo} priority={priority} preemptible={preemptible}");
+                }
+                Some("claim") => {
+                    let seat = args
+                        .get(3)
+                        .context("usage: fleetd queue claim <seat>")?
+                        .clone();
+                    match store::queue::claim_next(&c, &seat)? {
+                        Some(job) => {
+                            println!(
+                                "JOB id={} repo={} priority={} attempt={} task_file={}",
+                                job.id, job.repo, job.priority, job.attempt, job.task_file
+                            );
+                            println!(
+                                "[fleetd-job] on completion: fleetd queue done {} {seat} --evidence <path>",
+                                job.id
+                            );
+                            println!(
+                                "[fleetd-job] liveness: fleetd queue heartbeat {} {seat}",
+                                job.id
+                            );
+                            if let Ok(text) = std::fs::read_to_string(&job.task_file) {
+                                println!("{text}");
+                            }
+                        }
+                        None => println!("NO-JOB"),
+                    }
+                }
+                Some("done") => {
+                    let id = args.get(3).context("usage: fleetd queue done <id> <seat> --evidence <path>")?;
+                    let seat = args.get(4).context("usage: fleetd queue done <id> <seat> --evidence <path>")?;
+                    let evidence = flag("--evidence").unwrap_or_default();
+                    let out = store::queue::request_done(&c, id, seat, &evidence)?;
+                    match out {
+                        store::queue::DoneOutcome::DirectDone => println!("DONE {id} (direct_done)"),
+                        store::queue::DoneOutcome::Review => println!("REVIEW {id} (awaiting orchestrator pass)"),
+                    }
+                }
+                Some("fail") => {
+                    let id = args.get(3).context("usage: fleetd queue fail <id> <seat> <reason>")?;
+                    let seat = args.get(4).context("usage: fleetd queue fail <id> <seat> <reason>")?;
+                    let reason: String = if let Some(r) = flag("--note") {
+                        r
+                    } else {
+                        args.get(5..)
+                            .map(|rest| rest.join(" "))
+                            .filter(|s| !s.is_empty())
+                            .context("usage: fleetd queue fail <id> <seat> <reason>")?
+                    };
+                    store::queue::fail(&c, id, seat, &reason)?;
+                    println!("FAILED {id}");
+                }
+                Some("review") => {
+                    let id = args.get(3).context("usage: fleetd queue review <id> pass|fail [--note s]")?;
+                    let pass = match args.get(4).map(String::as_str) {
+                        Some("pass") => true,
+                        Some("fail") => false,
+                        _ => anyhow::bail!("usage: fleetd queue review <id> pass|fail [--note s]"),
+                    };
+                    store::queue::review(&c, id, pass, flag("--note").as_deref())?;
+                    println!("REVIEW-{} {id}", if pass { "PASS" } else { "FAIL" });
+                }
+                Some("heartbeat") => {
+                    let id = args.get(3).context("usage: fleetd queue heartbeat <id> <seat>")?;
+                    let seat = args.get(4).context("usage: fleetd queue heartbeat <id> <seat>")?;
+                    anyhow::ensure!(
+                        store::queue::heartbeat(&c, id, seat)?,
+                        "heartbeat refused: {id} is not claimed by {seat}"
+                    );
+                    println!("HEARTBEAT {id}");
+                }
+                Some("list") => {
+                    let status = flag("--status");
+                    let limit = flag("-n")
+                        .and_then(|v| v.parse::<u32>().ok())
+                        .unwrap_or(20);
+                    for job in store::queue::list(&c, status.as_deref(), limit)? {
+                        println!(
+                            "{} pri={} att={} {} by={} ev={}",
+                            job.id,
+                            job.priority,
+                            job.attempt,
+                            job.status,
+                            job.claimed_by.as_deref().unwrap_or("-"),
+                            job.evidence_path.as_deref().unwrap_or("-")
+                        );
+                    }
+                }
+                _ => println!(
+                    "fleetd queue: submit <task.md> <repo> [--priority N] [--no-preempt] | \
+                     claim <seat> | done <id> <seat> --evidence <path> | \
+                     fail <id> <seat> <reason> | review <id> pass|fail [--note s] | \
+                     heartbeat <id> <seat> | list [--status s] [-n N]"
+                ),
             }
         }
         // --- fleet aggregation (flagship role): pull ship ledgers, whole-fleet view ---
@@ -2229,6 +2458,20 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
                 scheduler::jobs::tick(&c)
             });
         });
+        // Global task queue loop (FLEETD-QUEUE-001): every 5 s reclaim
+        // dead claims and drain the queue by priority. Shares the
+        // scheduler kill switch; ships without fleet.toml simply skip it.
+        if let Ok(qcfg) = FleetConfig::load(None) {
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                let Ok(c) = store::ledger::open() else {
+                    continue;
+                };
+                if let Err(e) = queue_tick(&qcfg, &c) {
+                    eprintln!("fleetd queue tick: {e:#}");
+                }
+            });
+        }
     }
     // Death-aware tmux layer (FLEETD-TMUXHOOK-001): global remain-on-exit +
     // pane-died/session-closed hooks posting pane_died to /v1/events. The
