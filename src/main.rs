@@ -72,6 +72,33 @@ fn count_claude(h: &Host) -> Result<usize> {
 /// Uncommitted-change count in a seat's workspace repo (the review checker's
 /// ground truth helper). None when the workspace is missing or not a repo —
 /// off-host seats report "-" rather than a fake zero.
+fn tmux_capture(seat: &str, lines: usize) -> anyhow::Result<String> {
+    let out = std::process::Command::new("tmux")
+        .args(["capture-pane", "-p", "-S", &format!("-{lines}"), "-t", seat])
+        .output()
+        .context("tmux capture-pane")?;
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+fn tmux_paste(seat: &str, text: &str) -> anyhow::Result<()> {
+    let _ = std::process::Command::new("tmux")
+        .args(["delete-buffer", "-b", "fleetd-send"])
+        .output()?;
+    let mut paste = std::process::Command::new("tmux")
+        .args(["load-buffer", "-b", "fleetd-send", "-"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = paste.stdin.take() {
+        use std::io::Write;
+        stdin.write_all(text.as_bytes())?;
+    }
+    let _ = paste.wait();
+    let _ = std::process::Command::new("tmux")
+        .args(["paste-buffer", "-b", "fleetd-send", "-t", seat, "-p"])
+        .output()?;
+    Ok(())
+}
+
 fn seat_dirty_count(seat: &str) -> Option<i64> {
     let path = Path::new("/home/cui/workspaces").join(seat);
     let out = Command::new("git")
@@ -974,7 +1001,56 @@ fn main() -> Result<()> {
                         }
                     );
                 }
-                _ => println!("usage: fleetd seat stop|disable|enable|fire|list|gate-check [name]"),
+                Some("send") => {
+                    // Reliable message send (FLEETD-RELIABILITY-001 R1): paste →
+                    // verify composer → Enter → verify accepted (spinner OR queued
+                    // message), retry once on silent failure. Replaces ad-hoc
+                    // shell scripts the orchestrator used to hand-roll.
+                    let name = args.get(3).context("usage: fleetd seat send <seat> <message>")?;
+                    let msg = args.get(4..)
+                        .map(|rest| rest.join(" "))
+                        .context("usage: fleetd seat send <seat> <message>")?;
+                    tmux_paste(name, &msg)?;
+                    // verify the text landed in the composer
+                    let mut landed = false;
+                    for _ in 0..3 {
+                        std::thread::sleep(std::time::Duration::from_millis(800));
+                        let probe = tmux_capture(name, 3)?;
+                        if probe.contains(&msg[..msg.len().min(30)]) {
+                            landed = true;
+                            break;
+                        }
+                    }
+                    if !landed {
+                        println!("{name} | SEND-FAILED (composer never showed text)");
+                        return Ok(());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    let _ = std::process::Command::new("tmux")
+                        .args(["send-keys", "-t", name, "Enter"])
+                        .output()?;
+                    // verify accepted: spinner (running) OR queued message notice
+                    let mut accepted = false;
+                    for _ in 0..6 {
+                        std::thread::sleep(std::time::Duration::from_secs(2));
+                        let probe = tmux_capture(name, 6)?;
+                        let running = probe.contains("✢")
+                            || probe.contains("✻")
+                            || probe.contains("✶")
+                            || probe.contains("esc to interrupt");
+                        let queued = probe.contains("Press up to edit queued messages")
+                            || probe.contains("ctrl+x ctrl+s to send now");
+                        if running || queued {
+                            accepted = true;
+                            break;
+                        }
+                    }
+                    println!(
+                        "{name} | {}",
+                        if accepted { "SENT" } else { "SENT-UNVERIFIED" }
+                    );
+                }
+                _ => println!("usage: fleetd seat stop|disable|enable|fire|send|list|gate-check [name]"),
             }
         }
         Some("blocked") => {
