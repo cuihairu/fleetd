@@ -13,6 +13,7 @@ use fleetd_core::topology;
 use probe::probe;
 use report::{fleet_view, summary};
 use scheduler::jobs;
+use scheduler::watch;
 use scheduler::{events, headless, presence, pyhost};
 #[cfg(target_os = "windows")]
 use service::scm_service;
@@ -814,6 +815,18 @@ fn main() -> Result<()> {
                 _ => println!("fleetd job: add <name> <schedule> <cmd> | list | run <name> | enable|disable <name> | remove <name> | stats [name]"),
             }
         }
+        // --- task watchdog (FLEETD-TASKWATCH-001): one tick of the three
+        // checks for one job. Registered automatically by `queue submit`
+        // on the jobs cron; this face is what the cron entry runs. ---
+        Some("taskwatch") => {
+            let id = args
+                .get(2)
+                .context("usage: fleetd taskwatch <job-id>")?
+                .clone();
+            let c = ledger::open()?;
+            let out = watch::run(&c, &id)?;
+            println!("{out}");
+        }
         // --- global task queue (FLEETD-QUEUE-001): submit always succeeds,
         // claim is atomic/exclusive, done goes through the GATE, dead seats
         // get reclaimed. `fleetd job` stays the cron scheduler's face. ---
@@ -844,6 +857,16 @@ fn main() -> Result<()> {
                         .unwrap_or(5);
                     let preemptible = !args.iter().any(|a| a == "--no-preempt");
                     let id = store::queue::submit(&c, task_file, repo, priority, preemptible)?;
+                    // FLEETD-TASKWATCH-001: submit registers its own
+                    // watchdog on the jobs cron (every 15m) — no task is
+                    // fired and forgotten anymore.
+                    let exe = std::env::current_exe()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|_| "fleetd".to_string());
+                    match watch::register(&c, &id, &exe) {
+                        Ok(()) => println!("WATCHDOG {} (every 15m)", watch::cron_name(&id)),
+                        Err(e) => eprintln!("watchdog registration skipped: {e:#}"),
+                    }
                     println!("QUEUED id={id} repo={repo} priority={priority} preemptible={preemptible}");
                 }
                 Some("claim") => {
@@ -878,7 +901,13 @@ fn main() -> Result<()> {
                     let evidence = flag("--evidence").unwrap_or_default();
                     let out = store::queue::request_done(&c, id, seat, &evidence)?;
                     match out {
-                        store::queue::DoneOutcome::DirectDone => println!("DONE {id} (direct_done)"),
+                        store::queue::DoneOutcome::DirectDone => {
+                            // FLEETD-TASKWATCH-001: finished tasks tear
+                            // their watchdog down here too (a seat-side
+                            // done may beat the next cron tick).
+                            let _ = watch::deregister(&c, id);
+                            println!("DONE {id} (direct_done)")
+                        }
                         store::queue::DoneOutcome::Review => println!("REVIEW {id} (awaiting orchestrator pass)"),
                     }
                 }
@@ -894,6 +923,7 @@ fn main() -> Result<()> {
                             .context("usage: fleetd queue fail <id> <seat> <reason>")?
                     };
                     store::queue::fail(&c, id, seat, &reason)?;
+                    let _ = watch::deregister(&c, id);
                     println!("FAILED {id}");
                 }
                 Some("review") => {
@@ -904,6 +934,9 @@ fn main() -> Result<()> {
                         _ => anyhow::bail!("usage: fleetd queue review <id> pass|fail [--note s]"),
                     };
                     store::queue::review(&c, id, pass, flag("--note").as_deref())?;
+                    if pass {
+                        let _ = watch::deregister(&c, id);
+                    }
                     println!("REVIEW-{} {id}", if pass { "PASS" } else { "FAIL" });
                 }
                 Some("heartbeat") => {

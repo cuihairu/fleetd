@@ -58,7 +58,7 @@ pub const META_SCHEMA_VERSION: &str = "schema_version";
 pub const META_SCHEMA_HISTORY: &str = "schema_history";
 
 /// Latest schema version this binary knows how to write and read.
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// Baseline tables (schema v1). CREATE IF NOT EXISTS everywhere: v1 runs
 /// over both fresh databases and pre-versioning legacy databases, where the
@@ -258,6 +258,25 @@ fn m5_task_queue(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// m6 (FLEETD-TASKWATCH-001): per-task watchdog state. One row per
+/// watched queue job; `last_head` is the repo HEAD seen at the previous
+/// check, `stall_count` accumulates no-change checks, `last_state` is the
+/// last notified condition ('ok'|'stall'|'blocked'|'dead') so a condition
+/// is announced on TRANSITION, not every 15-minute tick.
+fn m6_task_watch(c: &Connection) -> Result<()> {
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS task_watch (
+            job_id TEXT PRIMARY KEY,
+            repo TEXT,
+            last_head TEXT,
+            stall_count INTEGER NOT NULL DEFAULT 0,
+            last_state TEXT NOT NULL DEFAULT 'ok',
+            updated_at INTEGER NOT NULL
+         );",
+    )?;
+    Ok(())
+}
+
 /// The ordered migration list. New schema changes append entries with
 /// version = previous + 1; existing entries are frozen history.
 static MIGRATIONS: &[Migration] = &[
@@ -285,6 +304,11 @@ static MIGRATIONS: &[Migration] = &[
         version: 5,
         description: "task_queue: global task queue (exclusive claim, priority, reclaim)",
         up: m5_task_queue,
+    },
+    Migration {
+        version: 6,
+        description: "task_watch: per-task watchdog state (progress head, stall count)",
+        up: m6_task_watch,
     },
 ];
 
@@ -2075,6 +2099,7 @@ mod migration_tests {
             "presence",
             "memory",
             "task_queue",
+            "task_watch",
         ] {
             assert!(table_exists(&c, table), "table {table} must exist");
         }

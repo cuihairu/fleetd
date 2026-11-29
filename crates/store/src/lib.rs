@@ -6,4 +6,5 @@ pub mod dispatch_io;
 pub mod ledger;
 pub mod oplog;
 pub mod queue;
+pub mod watch;
 pub mod resources;

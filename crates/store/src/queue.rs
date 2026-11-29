@@ -60,7 +60,7 @@ fn row_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<QueueRow> {
     })
 }
 
-fn get_row(c: &rusqlite::Connection, id: &str) -> Result<QueueRow> {
+pub fn get_row(c: &rusqlite::Connection, id: &str) -> Result<QueueRow> {
     let sql = format!("SELECT {COLS} FROM task_queue WHERE id = ?1");
     c.query_row(&sql, rusqlite::params![id], row_of)
         .with_context(|| format!("job {id} not found"))
