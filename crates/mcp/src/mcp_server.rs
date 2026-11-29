@@ -31,6 +31,25 @@ pub struct SeatQuery {
     pub seat: Option<String>,
 }
 
+/// Queue heartbeat/done parameters (D-4 seat protocol, 2026-11-29).
+#[derive(Deserialize, serde::Serialize, rmcp::schemars::JsonSchema)]
+pub struct QueueDoneQuery {
+    /// Job id from the task header `[fleetd-job] id=...` line.
+    pub id: String,
+    /// Seat name claiming completion.
+    pub seat: String,
+    /// Path to acceptance evidence (screenshot/test output/commit hash file).
+    pub evidence: String,
+}
+
+#[derive(Deserialize, serde::Serialize, rmcp::schemars::JsonSchema)]
+pub struct QueueHeartbeatQuery {
+    /// Job id from the task header `[fleetd-job] id=...` line.
+    pub id: String,
+    /// Seat name holding the job.
+    pub seat: String,
+}
+
 #[derive(Deserialize, serde::Serialize, rmcp::schemars::JsonSchema)]
 pub struct JobAddQuery {
     /// Unique job name.
@@ -136,6 +155,85 @@ impl FleetMcp {
         }
         if out.is_empty() {
             out.push_str("(no dispatch activity in the last day)\n");
+        }
+        out
+    }
+
+    /// Queue heartbeat (D-4 seat protocol): call once per working round while
+    /// holding a queued job. Missing heartbeats for 45min requeue the job.
+    #[tool(
+        name = "queue_heartbeat",
+        description = "Fleet queue liveness tick: call this once per working round while you hold a job (id from the task header [fleetd-job] line). Skipping it for 45min requeues your job."
+    )]
+    pub async fn queue_heartbeat(
+        &self,
+        Parameters(q): Parameters<QueueHeartbeatQuery>,
+    ) -> String {
+        let c = match store::ledger::open() {
+            Ok(c) => c,
+            Err(e) => return format!("ledger error: {e}"),
+        };
+        match store::queue::heartbeat(&c, &q.id, &q.seat) {
+            Ok(true) => "heartbeat ok".into(),
+            Ok(false) => "not the claim owner (or job not in claimed/delivered)".into(),
+            Err(e) => format!("heartbeat error: {e}"),
+        }
+    }
+
+    /// Queue done (D-4): mark your job complete — evidence path is required
+    /// (screenshot/test output/commit file). Only the claim owner can mark done.
+    #[tool(
+        name = "queue_done",
+        description = "Fleet queue completion: mark your job done with the acceptance evidence path (screenshot/test output/commit file). Only the seat that claimed the job can mark it done; the gate reviews the evidence."
+    )]
+    pub async fn queue_done(&self, Parameters(q): Parameters<QueueDoneQuery>) -> String {
+        let c = match store::ledger::open() {
+            Ok(c) => c,
+            Err(e) => return format!("ledger error: {e}"),
+        };
+        let row = match store::queue::get_row(&c, &q.id) {
+            Ok(r) => r,
+            Err(e) => return format!("job lookup error: {e}"),
+        };
+        if row.claimed_by.as_deref() != Some(q.seat.as_str()) {
+            return format!(
+                "refused: job {} is claimed by {:?}, not {} — only the claim owner marks done",
+                q.id, row.claimed_by, q.seat
+            );
+        }
+        if !std::path::Path::new(&q.evidence).exists() {
+            return format!("refused: evidence path {} does not exist", q.evidence);
+        }
+        match c.execute(
+            "UPDATE task_queue SET status='done', evidence_path=?2 WHERE id=?1 AND claimed_by=?3",
+            rusqlite::params![q.id, q.evidence, q.seat],
+        ) {
+            Ok(n) if n == 1 => format!("job {} marked done (evidence: {})", q.id, q.evidence),
+            Ok(_) => "refused: job not in a completable state".into(),
+            Err(e) => format!("done error: {e}"),
+        }
+    }
+
+    /// Queue list (read-only): your outstanding jobs and their states.
+    #[tool(
+        name = "queue_list",
+        description = "Fleet queue listing: jobs with status/claim/attempt. Pass no filter for the latest 16."
+    )]
+    pub async fn queue_list_mcp(&self) -> String {
+        let c = match store::ledger::open() {
+            Ok(c) => c,
+            Err(e) => return format!("ledger error: {e}"),
+        };
+        let rows = store::queue::list(&c, None, 16).unwrap_or_default();
+        let mut out = String::new();
+        for r in rows {
+            out.push_str(&format!(
+                "{} repo={} status={} by={} attempt={}\n",
+                r.id, r.repo, r.status, r.claimed_by.as_deref().unwrap_or("-"), r.attempt
+            ));
+        }
+        if out.is_empty() {
+            out.push_str("(queue empty)\n");
         }
         out
     }

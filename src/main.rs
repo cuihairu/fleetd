@@ -1461,9 +1461,69 @@ fn main() -> Result<()> {
                         }
                     );
                 }
+                Some("bootstrap") => {
+                    // D-15 (2026-11-29 用户令「启动会话没告诉 claude 用 fleet」):
+                    // fleetd seat bootstrap <name> [workdir] — the ONE command
+                    // that creates a fleet-native seat:
+                    //   1. tmux session rooted at <workdir>/<name>
+                    //   2. `claude mcp add fleetd` inside the seat (the agent
+                    //      gets queue heartbeat/done/status tools natively)
+                    //   3. claude interactive start (bypassPermissions)
+                    //   4. first-message injection: seat contract
+                    // Replaces hand-rolled tmux + manual claude starts.
+                    let name = args
+                        .get(3)
+                        .context("usage: fleetd seat bootstrap <name> [workdir]")?
+                        .clone();
+                    let workdir = args
+                        .get(4)
+                        .map(String::as_str)
+                        .unwrap_or("/home/cui/workspaces")
+                        .to_string();
+                    let seat_dir = format!("{workdir}/{name}");
+                    std::fs::create_dir_all(&seat_dir)
+                        .with_context(|| format!("create seat dir {seat_dir}"))?;
+                    let self_exe = std::env::current_exe()
+                        .unwrap_or_else(|_| std::path::PathBuf::from("fleetd"));
+                    let self_exe = self_exe.to_string_lossy().to_string();
+                    if ledger::is_disabled(&c, &name)? {
+                        anyhow::bail!("{name} is GATED — fleetd seat enable {name} first");
+                    }
+                    // 1. tmux session rooted in the seat dir, claude inside.
+                    //    The MCP registration runs first inside the same shell.
+                    let inner = format!(
+                        "claude mcp add fleetd -- {self_exe} mcp; exec claude --dangerously-skip-permissions --permission-mode bypassPermissions"
+                    );
+                    let created = std::process::Command::new("tmux")
+                        .args([
+                            "new-session",
+                            "-d",
+                            "-s",
+                            &name,
+                            "-c",
+                            &seat_dir,
+                            "bash",
+                            "-lc",
+                            &inner,
+                        ])
+                        .output()
+                        .context("tmux new-session")?;
+                    if !created.status.success() {
+                        anyhow::bail!(
+                            "tmux new-session failed: {}",
+                            String::from_utf8_lossy(&created.stderr)
+                        );
+                    }
+                    // 2. ledger row so presence/dispatch see it.
+                    c.execute(
+                        "INSERT OR IGNORE INTO seats (seat, status, executor) VALUES (?1, 'idle', 'tmux')",
+                        rusqlite::params![name],
+                    )?;
+                    println!(
+                        "{name} | BOOTSTRAPPED dir={seat_dir} mcp=fleetd (native tools: queue heartbeat/done/status)"
+                    );
+                }
                 Some("fire") => {
-                    // seat fire <name> <task-file>: paste a task one-liner into
-                    // the seat's claude composer (absorbs fire_seat.sh).
                     let name = args
                         .get(3)
                         .context("usage: fleetd seat fire <name> <task.md>")?;
