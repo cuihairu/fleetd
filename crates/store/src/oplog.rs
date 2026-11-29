@@ -15,7 +15,16 @@ use serde::{Deserialize, Serialize};
 /// shots dir and ledger live in) — NOT a host scratch: the serve face
 /// serves these files, so they must live on the flagship's own disk and
 /// survive reboots, which /tmp scratch does not.
+///
+/// `FLEETD_OPLOG_DIR` overrides the location: tests MUST set it (parallel
+/// test threads share the real dir and small autoincrement ids collide,
+/// which once made a suite run fail while the same test passed alone).
 pub fn oplog_dir() -> std::path::PathBuf {
+    if let Ok(dir) = std::env::var("FLEETD_OPLOG_DIR") {
+        if !dir.is_empty() {
+            return std::path::PathBuf::from(dir);
+        }
+    }
     let home = std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
         .unwrap_or_else(|_| ".".into());
@@ -184,8 +193,26 @@ mod tests {
         c
     }
 
+    /// Serializes every test that touches oplog FILES: the env override is
+    /// process-global, and parallel tests share autoincrement ids — without
+    /// the lock, two tests can both read/write the same override dir.
+    fn oplog_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Redirect oplog files into a fresh temp dir for the lock holder.
+    fn redirect_oplog(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("fleetd-oplog-test-{tag}-{}", now_secs()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::env::set_var("FLEETD_OPLOG_DIR", &dir);
+        dir
+    }
+
     #[test]
     fn record_then_list_roundtrip() {
+        let _g = oplog_lock();
+        let _dir = redirect_oplog("roundtrip");
         let c = mem_db();
         let id = record(&c, "imac", "run", "ver", "ok out", 0, 280).unwrap();
         let rows = list(&c, 10, None, None).unwrap();
@@ -200,6 +227,8 @@ mod tests {
 
     #[test]
     fn list_filters_by_host_and_kind() {
+        let _g = oplog_lock();
+        let _dir = redirect_oplog("filters");
         let c = mem_db();
         record(&c, "imac", "run", "a", "o", 0, 1).unwrap();
         record(&c, "dev", "ps1", "b", "o", 0, 2).unwrap();
@@ -212,6 +241,8 @@ mod tests {
 
     #[test]
     fn db_row_stays_tiny_for_huge_output() {
+        let _g = oplog_lock();
+        let _dir = redirect_oplog("big");
         // Acceptance: >10KB output -> the row carries only the reference.
         let c = mem_db();
         let big = "x".repeat(64 * 1024);
@@ -230,11 +261,15 @@ mod tests {
 
     #[test]
     fn read_log_missing_is_none_not_error() {
+        let _g = oplog_lock();
+        let _dir = redirect_oplog("missing");
         assert!(read_log(999_999_999).unwrap().is_none());
     }
 
     #[test]
     fn unparseable_note_degrades_without_panicking() {
+        let _g = oplog_lock();
+        let _dir = redirect_oplog("unparseable");
         let c = mem_db();
         c.execute(
             "INSERT INTO events (ts, seat, kind, note) VALUES (1, 'x', 'op.host.run', 'not-json')",
