@@ -650,6 +650,7 @@ mod tests {
             workdir: String::new(),
             scratch: String::new(),
             cleanup_hours: 0,
+            jump: String::new(),
         }
     }
 
