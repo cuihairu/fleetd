@@ -2,11 +2,20 @@
 # uploaded as an artifact — the update face (`fleetd update --host imac`)
 # pulls exactly this artifact; no artifact, no windows update (2026-11-28
 # FLEETD-SELFUPDATE-001; the linux control box cannot cross-compile msvc).
+#
+# Daily build (2026-11-29 FLEETD-SELFBUILD-001, D-11): a schedule (or
+# manual dispatch) run additionally publishes the rolling nightly —
+# tag nightly-YYYYMMDD, prerelease, binaries attached. Version stays
+# 0.1.0+g<hash>; no version bumps here. Push runs keep artifact-only.
 name: windows
 
 on:
   push:
     branches: [main]
+  schedule:
+    # 21:07 UTC daily (~05:07 CST) — off the :00 mark on purpose.
+    - cron: "7 21 * * *"
+  workflow_dispatch:
 
 concurrency:
   group: windows-${{ github.ref }}
@@ -15,6 +24,8 @@ concurrency:
 jobs:
   build:
     runs-on: windows-latest
+    permissions:
+      contents: write # nightly release publish (schedule/dispatch runs only)
     steps:
       - uses: actions/checkout@v4
 
@@ -39,3 +50,24 @@ jobs:
           path: |
             target/release/fleetd.exe
             target/release/tray.exe
+
+      # Rolling nightly (D-11): daily build = binaries shipped whenever the
+      # schedule fires. Same-day rerun replaces the release (delete+create).
+      # Prerelease keeps it clearly outside any formal version.
+      - name: Publish nightly
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          TAG="nightly-$(date -u +%Y%m%d)"
+          gh release delete "$TAG" --yes --cleanup-on-delete || true
+          gh release create "$TAG" \
+            target/release/fleetd.exe \
+            target/release/tray.exe \
+            --target "$GITHUB_SHA" \
+            --title "nightly $(date -u +%Y%m%d)" \
+            --notes "Rolling daily build of fleetd.exe and tray.exe (windows msvc).
+Commit: $GITHUB_SHA
+Version scheme: 0.1.0+g<hash> (dev builds only — no release here)." \
+            --prerelease

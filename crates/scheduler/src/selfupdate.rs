@@ -96,6 +96,38 @@ pub fn check() -> Result<UpdateCheck> {
     })
 }
 
+/// One autonomous self-update tick (FLEETD-SELFBUILD-001, T2): the serve
+/// runs this every 6 hours. Up to date -> report; origin moved -> wait for
+/// an idle fleet (live work is never interrupted, the tick defers), then
+/// pull + rebuild + restart. Any failure rolls the local binary back so a
+/// broken build on origin can never brick the flagship.
+pub fn auto_tick() -> String {
+    match auto_tick_inner() {
+        Ok(line) => line,
+        Err(e) => match rollback("local", false) {
+            Ok(()) => format!("update failed, rolled back: {e:#}"),
+            Err(rb) => format!("update failed AND rollback failed: {e:#} | {rb:#}"),
+        },
+    }
+}
+
+fn auto_tick_inner() -> Result<String> {
+    let c = check()?;
+    if c.up_to_date {
+        return Ok(format!("up to date ({})", c.build_hash));
+    }
+    if let Some((running, queued)) = live_load() {
+        if running + queued > 0 {
+            return Ok(format!(
+                "behind {} but busy, deferred ({} running, {} queued)",
+                c.origin_main, running, queued
+            ));
+        }
+    }
+    let (from, to) = update_local(true)?;
+    Ok(format!("updated {from} -> {to}"))
+}
+
 /// The total running+queued load across the live machine pool, via the
 /// flagship's /v1/machines face. None when the face is unreachable (CLI run
 /// without a serve) — the caller decides whether that blocks.

@@ -2363,6 +2363,82 @@ fn main() -> Result<()> {
         // evidence. review list = the checker's queue; pass = land as done
         // (evidence mandatory); fail = bounce back to the seat with a
         // recorded reason (>=2 rejections escalate to the orchestrator).
+        Some("selfupdate") => {
+            // Version reconciliation face (FLEETD-SELFBUILD-001, T3): this
+            // build vs origin, then every configured host's installed
+            // binary — the same `.fleetd` paths update_remote_* manages.
+            if args.get(2).map(String::as_str) != Some("status") {
+                anyhow::bail!("usage: fleetd selfupdate <status>");
+            }
+            let cfg = FleetConfig::load(None)?;
+            println!("{:<14} {:<30} {}", "HOST", "VERSION", "STATE");
+            match scheduler::selfupdate::check() {
+                Ok(c) => println!(
+                    "{:<14} {:<30} {}",
+                    "local",
+                    scheduler::selfupdate::version_string(),
+                    if c.up_to_date {
+                        "up to date".into()
+                    } else {
+                        format!(
+                            "behind origin {}{}",
+                            c.origin_main,
+                            c.behind_by.map(|b| format!(" ({b})")).unwrap_or_default()
+                        )
+                    },
+                ),
+                Err(e) => println!(
+                    "{:<14} {:<30} {}",
+                    "local",
+                    scheduler::selfupdate::version_string(),
+                    format!("origin unreachable: {e:#}"),
+                ),
+            }
+            for h in &cfg.hosts {
+                if h.name == "local" {
+                    continue;
+                }
+                let row = match fleetd_core::hostexec::resolve(&cfg, &h.name) {
+                    Ok(host) => {
+                        let cmd = if host.os == "windows" {
+                            r"C:\Users\cui\.fleetd\fleetd.exe --version"
+                        } else {
+                            ".fleetd/fleetd --version"
+                        };
+                        match fleetd_core::hostexec::run(&host, cmd, 15) {
+                            Ok(out) if out.ok() => {
+                                let v = out.stdout.lines().next().unwrap_or("").trim();
+                                format!("{:<14} {:<30} {}", h.name, v, "installed")
+                            }
+                            Ok(out) => format!(
+                                "{:<14} {:<30} {}",
+                                h.name,
+                                "-",
+                                format!(
+                                    "probe failed (exit {})",
+                                    out.exit_code
+                                        .map(|c| c.to_string())
+                                        .unwrap_or_else(|| "?".into())
+                                ),
+                            ),
+                            Err(e) => format!(
+                                "{:<14} {:<30} {}",
+                                h.name,
+                                "-",
+                                format!("unreachable: {e:#}")
+                            ),
+                        }
+                    }
+                    Err(e) => format!(
+                        "{:<14} {:<30} {}",
+                        h.name,
+                        "-",
+                        format!("resolve failed: {e:#}")
+                    ),
+                };
+                println!("{row}");
+            }
+        }
         Some("update") => {
             // Self-update face (FLEETD-SELFUPDATE-001). No hosts config
             // needed — every path is explicit flags over ssh/scp.
@@ -2702,6 +2778,14 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
             });
         });
     }
+    // Self-update loop (FLEETD-SELFBUILD-001, T2): every 6 h the flagship
+    // checks origin/main; behind + idle -> pull, rebuild, restart; any
+    // failure rolls the binary back. Busy fleets defer to the next tick.
+    std::thread::spawn(|| loop {
+        std::thread::sleep(std::time::Duration::from_secs(6 * 3600));
+        let line = scheduler::selfupdate::auto_tick();
+        eprintln!("fleetd selfupdate: {line}");
+    });
     // 通信面(D-1):默认本机 IPC 面(unix=AF_UNIX ~/.fleetd/flagship.sock,
     // windows=named pipe \\.\pipe\flagship);--http 显式才加 TCP HTTP 面。
     // 2026-11-29 用户令:windows 不再默认 loopback TCP(违背 D-1 的 TRAY-001
