@@ -10,10 +10,14 @@
 
 | 角色 | 职责 | 现有对应物 | 实现形态 |
 |---|---|---|---|
+| **Planner**（需求拆解） | 把用户粗需求拆成原子任务清单（每项含验收标准/blocked 条件/review-by） | 编排方人肉拆解（2026-11-29 用户指出缺位） | trait Planner：LlmPlanner（文本模型读仓上下文拆解）/ ManualPlanner（用户直接给清单） |
 | **Claimer**（领取） | 发现任务源、判断可做性（blocked 排除后有无 actionable）、生成 Job 声明 | seat_patrol / fleet-idle-watch / webhook 事件 | trait ClaimSource：todo 扫描器 / SCM webhook / 用户消息 / cron |
 | **Dispatcher**（分配） | 挑 Machine、投递 mailbox、校验三件套、路由 runtime | fleetd dispatch 路由 + MACHINE-001 的 select 循环 | 调度器本体（单实现，策略可插拔） |
 | **Worker**（执行） | 在 runtime 里跑任务、回报告示/产物 | 席位（tmux claude）/ 容器任务 / AHK 真机 | Machine trait + Executor impl（已有抽象） |
 | **Reviewer**（审核） | 对抗检查、验证据、pass/fail、打回 | GATE-001 的 review 闸（目前=编排方人肉） | **trait Reviewer：本单要抽象的核心** |
+
+> 2026-11-29 用户补充：任务全链路的起点是 Planner——没有拆解，Claimer 无源可领。
+> 五角色齐：Planner → Claimer → Dispatcher → Worker → Reviewer。
 
 ## 2. Reviewer 抽象（目前最弱的一环，GATE-001 只做了闸没做检查者）
 
