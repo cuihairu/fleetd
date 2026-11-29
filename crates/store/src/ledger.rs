@@ -58,7 +58,7 @@ pub const META_SCHEMA_VERSION: &str = "schema_version";
 pub const META_SCHEMA_HISTORY: &str = "schema_history";
 
 /// Latest schema version this binary knows how to write and read.
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 /// Baseline tables (schema v1). CREATE IF NOT EXISTS everywhere: v1 runs
 /// over both fresh databases and pre-versioning legacy databases, where the
@@ -344,6 +344,36 @@ fn m7_queue_persistence(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// LOADGUARD-001 v8: water-level sample history. Raw rows keep 24 h,
+/// hourly rollups keep 7 d (retention enforced by store::loadsample on
+/// every write, not by the schema).
+fn m8_load_samples(c: &Connection) -> Result<()> {
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS load_samples (
+            host TEXT NOT NULL,
+            sampled_at INTEGER NOT NULL,
+            cpu_pct REAL NOT NULL,
+            mem_pct REAL NOT NULL,
+            disk_pct REAL NOT NULL,
+            gate TEXT NOT NULL DEFAULT 'open'
+        );
+        CREATE INDEX IF NOT EXISTS idx_load_samples_host_time
+            ON load_samples(host, sampled_at);
+        CREATE TABLE IF NOT EXISTS load_samples_hourly (
+            host TEXT NOT NULL,
+            hour_ts INTEGER NOT NULL,
+            cpu_avg REAL NOT NULL,
+            cpu_max REAL NOT NULL,
+            mem_avg REAL NOT NULL,
+            mem_max REAL NOT NULL,
+            disk_avg REAL NOT NULL,
+            disk_max REAL NOT NULL,
+            PRIMARY KEY (host, hour_ts)
+        );",
+    )?;
+    Ok(())
+}
+
 /// The ordered migration list. New schema changes append entries with
 /// version = previous + 1; existing entries are frozen history.
 static MIGRATIONS: &[Migration] = &[
@@ -382,6 +412,11 @@ static MIGRATIONS: &[Migration] = &[
         description: "task_queue: four-source columns (source/kind/dedup_key) + inline \
                       task_brief + completed_at; task_archive table",
         up: m7_queue_persistence,
+    },
+    Migration {
+        version: 8,
+        description: "load_samples: water-level history + hourly rollups (LOADGUARD-001)",
+        up: m8_load_samples,
     },
 ];
 

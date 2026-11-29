@@ -1,0 +1,12 @@
+=== 12/14 cores burn ON 07:46:03 ===
+LOAD cpu=93.6 mem=24.7 disk=61.0 gate=OPEN
+LOAD cpu=95.5 mem=24.7 disk=61.0 gate=PAUSED
+LOAD cpu=98.6 mem=27.1 disk=61.0 gate=PAUSED
+LOAD cpu=94.3 mem=26.2 disk=61.0 gate=SLOW
+LOAD cpu=95.0 mem=24.9 disk=61.0 gate=PAUSED
+=== burn OFF 07:47:44, recovery ===
+LOAD cpu=9.7 mem=24.7 disk=61.0 gate=PAUSED
+LOAD cpu=11.0 mem=24.6 disk=61.0 gate=PAUSED
+LOAD cpu=8.3 mem=24.6 disk=61.0 gate=PAUSED
+LOAD cpu=11.1 mem=24.6 disk=61.0 gate=OPEN
+LOAD cpu=8.6 mem=26.1 disk=61.0 gate=OPEN

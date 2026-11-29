@@ -11,6 +11,7 @@ pub mod executor;
 pub mod gate;
 pub mod context;
 pub mod hostexec;
+pub mod loadgate;
 pub mod machine;
 pub mod planner;
 pub mod presence;

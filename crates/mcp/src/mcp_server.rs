@@ -165,10 +165,7 @@ impl FleetMcp {
         name = "queue_heartbeat",
         description = "Fleet queue liveness tick: call this once per working round while you hold a job (id from the task header [fleetd-job] line). Skipping it for 45min requeues your job."
     )]
-    pub async fn queue_heartbeat(
-        &self,
-        Parameters(q): Parameters<QueueHeartbeatQuery>,
-    ) -> String {
+    pub async fn queue_heartbeat(&self, Parameters(q): Parameters<QueueHeartbeatQuery>) -> String {
         let c = match store::ledger::open() {
             Ok(c) => c,
             Err(e) => return format!("ledger error: {e}"),
@@ -229,11 +226,26 @@ impl FleetMcp {
         for r in rows {
             out.push_str(&format!(
                 "{} repo={} status={} by={} attempt={}\n",
-                r.id, r.repo, r.status, r.claimed_by.as_deref().unwrap_or("-"), r.attempt
+                r.id,
+                r.repo,
+                r.status,
+                r.claimed_by.as_deref().unwrap_or("-"),
+                r.attempt
             ));
         }
         if out.is_empty() {
             out.push_str("(queue empty)\n");
+        }
+        // LOADGUARD-001: local water level + gate word ride along on every
+        // queue read, so agents see the dispatch climate without a call.
+        if let Ok(Some((s, g))) = store::loadsample::latest(&c, "local") {
+            out.push_str(&format!(
+                "load local: cpu={:.1} mem={:.1} disk={:.1} gate={}\n",
+                s.cpu_pct,
+                s.mem_pct,
+                s.disk_pct,
+                g.as_str().to_uppercase()
+            ));
         }
         out
     }
@@ -294,7 +306,10 @@ impl FleetMcp {
             } else {
                 format!(" (held by {})", r.holder)
             };
-            out.push_str(&format!("device {} {}: {}{}\n", r.name, r.state, r.detail, held));
+            out.push_str(&format!(
+                "device {} {}: {}{}\n",
+                r.name, r.state, r.detail, held
+            ));
         }
         out
     }
@@ -567,23 +582,34 @@ impl FleetMcp {
         name = "host_run",
         description = "Run one command on a registered fleet host (fleetd host run). Cleaned output + exit code. timeout_secs default 60; timeout kills the session and reports TIMEOUT."
     )]
-    pub async fn host_run(
-        &self,
-        Parameters(q): Parameters<HostRunQuery>,
-    ) -> String {
+    pub async fn host_run(&self, Parameters(q): Parameters<HostRunQuery>) -> String {
         exec_face_text(move || {
             let cfg = FleetConfig::load(None)?;
             let host = fleetd_core::hostexec::resolve(&cfg, &q.host)?;
-            let to = q.timeout_secs.unwrap_or(fleetd_core::hostexec::DEFAULT_TIMEOUT_SECS);
+            let to = q
+                .timeout_secs
+                .unwrap_or(fleetd_core::hostexec::DEFAULT_TIMEOUT_SECS);
             let out = fleetd_core::hostexec::run_checked(&host, &q.command, to)?;
             let combined = if out.stderr.is_empty() {
                 out.stdout.clone()
             } else {
                 format!("{}\n--- stderr ---\n{}", out.stdout, out.stderr)
             };
-            let exit = out.exit_code.map(|c| c as i64).unwrap_or(if out.timed_out { 124 } else { 1 });
-            let _ = store::ledger::open()
-                .and_then(|c| store::oplog::record(&c, &host.name, "run", &q.command, &combined, exit, out.duration_ms as i64));
+            let exit =
+                out.exit_code
+                    .map(|c| c as i64)
+                    .unwrap_or(if out.timed_out { 124 } else { 1 });
+            let _ = store::ledger::open().and_then(|c| {
+                store::oplog::record(
+                    &c,
+                    &host.name,
+                    "run",
+                    &q.command,
+                    &combined,
+                    exit,
+                    out.duration_ms as i64,
+                )
+            });
             Ok(out.stdout)
         })
     }
@@ -594,10 +620,7 @@ impl FleetMcp {
         name = "host_ps1",
         description = "Push and execute a PowerShell script on a Windows fleet host (fleetd host ps1). Pass the raw script body; it lands under a hashed name, runs with -NoProfile, and is deleted after. Progress noise is silenced."
     )]
-    pub async fn host_ps1(
-        &self,
-        Parameters(q): Parameters<HostPs1Query>,
-    ) -> String {
+    pub async fn host_ps1(&self, Parameters(q): Parameters<HostPs1Query>) -> String {
         exec_face_text(move || {
             let cfg = FleetConfig::load(None)?;
             let host = fleetd_core::hostexec::resolve(&cfg, &q.host)?;
@@ -606,13 +629,26 @@ impl FleetMcp {
                 fleetd_core::hostexec::hash8(&q.script)
             ));
             std::fs::write(&tmp, &q.script)?;
-            let to = q.timeout_secs.unwrap_or(fleetd_core::hostexec::DEFAULT_TIMEOUT_SECS);
+            let to = q
+                .timeout_secs
+                .unwrap_or(fleetd_core::hostexec::DEFAULT_TIMEOUT_SECS);
             let out = fleetd_core::hostexec::ps1(&host, &tmp, to);
             let _ = std::fs::remove_file(&tmp);
             let out = out?;
-            let exit = out.exit_code.map(|c| c as i64).unwrap_or(if out.timed_out { 124 } else { 1 });
+            let exit =
+                out.exit_code
+                    .map(|c| c as i64)
+                    .unwrap_or(if out.timed_out { 124 } else { 1 });
             let _ = store::ledger::open().and_then(|c| {
-                store::oplog::record(&c, &host.name, "ps1", &tmp.display().to_string(), &out.stdout, exit, out.duration_ms as i64)
+                store::oplog::record(
+                    &c,
+                    &host.name,
+                    "ps1",
+                    &tmp.display().to_string(),
+                    &out.stdout,
+                    exit,
+                    out.duration_ms as i64,
+                )
             });
             Ok(out.stdout)
         })
@@ -625,10 +661,7 @@ impl FleetMcp {
         name = "host_shot",
         description = "Screenshot a fleet host's interactive desktop (fleetd host shot). Windows uses the schtasks interactive channel (avoids the ssh black-frame trap); macOS/Linux use native capture. Returns the local png path."
     )]
-    pub async fn host_shot(
-        &self,
-        Parameters(q): Parameters<HostShotQuery>,
-    ) -> String {
+    pub async fn host_shot(&self, Parameters(q): Parameters<HostShotQuery>) -> String {
         exec_face_text(move || {
             let cfg = FleetConfig::load(None)?;
             let host = fleetd_core::hostexec::resolve(&cfg, &q.host)?;

@@ -1,0 +1,14 @@
+=== burn ON 07:40:47 ===
+LOAD cpu=100.0 mem=28.9 disk=61.0 gate=PAUSED
+LOAD cpu=100.0 mem=25.6 disk=61.0 gate=PAUSED
+LOAD cpu=98.9 mem=24.9 disk=61.0 gate=PAUSED
+LOAD cpu=100.0 mem=25.0 disk=61.0 gate=PAUSED
+LOAD cpu=100.0 mem=24.9 disk=61.0 gate=PAUSED
+LOAD cpu=100.0 mem=24.9 disk=61.0 gate=PAUSED
+=== burn OFF 07:42:49 ===
+LOAD cpu=8.7 mem=24.7 disk=61.0 gate=PAUSED
+LOAD cpu=9.3 mem=24.7 disk=61.0 gate=PAUSED
+LOAD cpu=10.7 mem=24.6 disk=61.0 gate=PAUSED
+LOAD cpu=10.3 mem=24.6 disk=61.0 gate=OPEN
+LOAD cpu=9.0 mem=25.6 disk=61.0 gate=OPEN
+LOAD cpu=8.3 mem=24.6 disk=61.0 gate=OPEN

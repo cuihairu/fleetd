@@ -169,27 +169,33 @@ fn detect_os(h: &Host) -> Result<String> {
     }
 }
 
-/// Show fleet status: per host running/max, and the pick result.
+/// Show fleet status: per host running/max, and the pick result. The LOAD
+/// column shows the LOADGUARD-001 gate word (numeric load lives in
+/// `fleetd load`).
 fn status(cfg: &FleetConfig) -> Result<()> {
     let mut running = Vec::new();
-    println!("{:12} {:>8} {:>8} {:>6}", "HOST", "RUNNING", "MAX", "LOAD");
+    let gate_conn = ledger::open().ok();
+    let gate_word = |name: &str| -> String {
+        gate_conn
+            .as_ref()
+            .and_then(|c| store::loadsample::latest(c, name).ok())
+            .flatten()
+            .map(|(_, g)| g.as_str().to_uppercase())
+            .unwrap_or_else(|| "-".into())
+    };
+    println!("{:12} {:>8} {:>8} {:>8}", "HOST", "RUNNING", "MAX", "GATE");
     for h in &cfg.hosts {
         match count_claude(h) {
             Ok(n) => {
                 running.push((h.name.clone(), n));
-                let load = if h.max_concurrent == 0 {
-                    0.0
-                } else {
-                    n as f32 / h.max_concurrent as f32
-                };
                 println!(
-                    "{:12} {:>8} {:>8} {:>6.2}",
-                    h.name, n, h.max_concurrent, load
+                    "{:12} {:>8} {:>8} {:>8}",
+                    h.name, n, h.max_concurrent, gate_word(&h.name)
                 );
             }
             Err(_) => {
                 println!(
-                    "{:12} {:>8} {:>8} {:>6}",
+                    "{:12} {:>8} {:>8} {:>8}",
                     h.name, "-", h.max_concurrent, "UNREACHABLE"
                 );
             }
@@ -345,20 +351,27 @@ fn cleanup_local(scratch: &str, hours: u64) -> Result<()> {
 }
 
 /// Dispatch one task file to the least-loaded host, record in ledger.
-fn dispatch(cfg: &FleetConfig, task_file: &str, repo: &str) -> Result<()> {
+/// `extra_gated` carries LOADGUARD-001 hosts (paused/frozen water levels)
+/// to gate out on top of the disabled-seat list.
+fn dispatch(cfg: &FleetConfig, task_file: &str, repo: &str, extra_gated: &[String]) -> Result<()> {
     // Gate check: a disabled seat must never receive dispatches (2026-11-26
     // falcon incident). The gate lives in the ledger keyed by seat name;
     // host name and seat name are the same identifier in this deployment.
     let gate = ledger::open()?;
-    let gated: Vec<String> = cfg
+    let mut gated: Vec<String> = cfg
         .hosts
         .iter()
         .filter(|h| ledger::is_disabled(&gate, &h.name).unwrap_or(false))
         .map(|h| h.name.clone())
         .collect();
+    for g in extra_gated {
+        if !gated.contains(g) {
+            gated.push(g.clone());
+        }
+    }
     if !gated.is_empty() {
         println!(
-            "DISPATCH gate: skipping disabled seats: {}",
+            "DISPATCH gate: skipping gated seats: {}",
             gated.join(", ")
         );
     }
@@ -638,13 +651,22 @@ fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
         eprintln!("QUEUE dead letter: {id} (heartbeat timeout, attempts exhausted)");
     }
     // 2. Capacity: total configured slots minus active jobs. The queue
-    // absorbs saturation by design — the tick just catches up.
+    // absorbs saturation by design — the tick just catches up. LOADGUARD-001
+    // shrinks the budget per host water level: paused/frozen hosts gate out
+    // entirely, slow hosts count half their slots.
     let gate_conn = ledger::open()?;
+    let (load_gated, load_caps) = scheduler::loadwatch::dispatch_gates(&gate_conn, &cfg.hosts)?;
     let slots: usize = cfg
         .hosts
         .iter()
         .filter(|h| !ledger::is_disabled(&gate_conn, &h.name).unwrap_or(false))
-        .map(|h| h.max_concurrent)
+        .map(|h| {
+            load_caps
+                .iter()
+                .find(|(n, _)| n == &h.name)
+                .map(|(_, cap)| *cap)
+                .unwrap_or(h.max_concurrent)
+        })
         .sum();
     let mut running = store::queue::active_count(c)?;
     let mut dispatched = 0usize;
@@ -679,7 +701,7 @@ fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
             .join(format!("{}.md", job.id));
         std::fs::create_dir_all(tmp.parent().expect("queue dir parent"))?;
         std::fs::write(&tmp, format!("{header}{original}"))?;
-        match dispatch(cfg, tmp.to_string_lossy().as_ref(), &job.repo) {
+        match dispatch(cfg, tmp.to_string_lossy().as_ref(), &job.repo, &load_gated) {
             Ok(()) => {
                 // Ownership handoff: the seat becomes the claim owner so its
                 // stop-hook heartbeats match claimed_by (heartbeat-fix).
@@ -2195,7 +2217,7 @@ fn main() -> Result<()> {
                     if delivered { "DELIVERED" } else { "NO-INIT (poll: fleetd watch)" }
                 );
             } else {
-                dispatch(cfg.as_ref().context("config required")?, task_file, repo)?;
+                dispatch(cfg.as_ref().context("config required")?, task_file, repo, &[])?;
             }
         }
         // --- relay F2: queue pull-dispatch + agent liveness ---
@@ -2742,6 +2764,33 @@ fn main() -> Result<()> {
                 }
             }
         }
+        Some("load") => {
+            // LOADGUARD-001 face: `load` (table) / `load sample` / `load
+            // sample-remote <host>`. Threshold flags are acceptance hooks;
+            // production thresholds live in fleet.toml [loadguard].
+            let mut gcfg = FleetConfig::load(None)
+                .map(|c| c.loadguard.gate_config())
+                .unwrap_or_default();
+            scheduler::loadwatch::apply_overrides(&mut gcfg, &args);
+            match args.get(2).map(String::as_str) {
+                Some("sample") => scheduler::loadwatch::face_sample(&gcfg)?,
+                Some("sample-remote") => {
+                    let name = args
+                        .get(3)
+                        .context("usage: fleetd load sample-remote <host>")?;
+                    let cfg = FleetConfig::load(None)?;
+                    scheduler::loadwatch::face_sample_remote(&cfg, name)?;
+                }
+                _ => {
+                    let host = args.get(2).map(String::as_str);
+                    if let Some("show") = host {
+                        scheduler::loadwatch::face_load(None)?;
+                    } else {
+                        scheduler::loadwatch::face_load(host)?;
+                    }
+                }
+            }
+        }
         // --- database schema report (FLEETD-DBMETA-001) ---
         // Plain Connection::open, deliberately NOT ledger::open(): the value
         // of this face is reporting exactly the state migrate() would refuse
@@ -2897,7 +2946,7 @@ fn main() -> Result<()> {
             run_serve_cli(&args)?;
         }
         _ => {
-            println!("fleetd: dispatch <自然语言任务> | status | hosts | machines | cleanup | dispatch-file <task.md> <repo> | event <seat> | blocked | seat ... | review list|pass|fail | memory ... | infra-check | serve");
+            println!("fleetd: dispatch <自然语言任务> | status | hosts | machines | cleanup | dispatch-file <task.md> <repo> | event <seat> | blocked | seat ... | review list|pass|fail | memory ... | infra-check | load [host]|sample|sample-remote <host> | serve");
             status(cfg.as_ref().context("config required")?)?;
         }
     }
@@ -2987,6 +3036,16 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
             ) {
                 eprintln!("fleetd serve: queue-archive job registration failed: {e:#}");
             }
+            // LOADGUARD-001 cron fallback: water-level sampling survives a
+            // dead serve (same pattern as the infra-check job).
+            if let Err(e) = scheduler::jobs::job_add(
+                &c,
+                "load-sample",
+                "every 1m",
+                &format!("{exe} load sample"),
+            ) {
+                eprintln!("fleetd serve: load-sample job registration failed: {e:#}");
+            }
         }
         // Global task queue loop (FLEETD-QUEUE-001): every 5 s reclaim
         // dead claims and drain the queue by priority. Shares the
@@ -2999,6 +3058,21 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
                 };
                 if let Err(e) = queue_tick(&qcfg, &c) {
                     eprintln!("fleetd queue tick: {e:#}");
+                }
+            });
+        }
+        // LOADGUARD-001 load tick: local water levels every 60 s, remote
+        // ships every 5th round (300 s, resources-probe cadence). Best
+        // effort — a sampling failure never takes the serve down.
+        if let Ok(lcfg) = FleetConfig::load(None) {
+            std::thread::spawn(move || {
+                let mut round: u64 = 0;
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(60));
+                    round += 1;
+                    if let Err(e) = scheduler::loadwatch::load_tick(&lcfg, round) {
+                        eprintln!("fleetd load tick: {e:#}");
+                    }
                 }
             });
         }

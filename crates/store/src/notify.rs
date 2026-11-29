@@ -29,10 +29,15 @@ fn body(host: &str, ts: i64) -> String {
 /// tests can assert on the wire shape without touching the network.
 fn push_args(host: &str, ts: i64) -> Vec<String> {
     [
-        "-m".into(), "5".into(), // never hang longer than 5 s
-        "-s".into(), "-o".into(), "/dev/null".into(),
-        "-H".into(), "Title: fleet 掉线".into(),
-        "-d".into(), body(host, ts),
+        "-m".into(),
+        "5".into(), // never hang longer than 5 s
+        "-s".into(),
+        "-o".into(),
+        "/dev/null".into(),
+        "-H".into(),
+        "Title: fleet 掉线".into(),
+        "-d".into(),
+        body(host, ts),
         NTFY_URL.into(),
     ]
     .to_vec()
@@ -41,15 +46,34 @@ fn push_args(host: &str, ts: i64) -> Vec<String> {
 /// Fire the ntfy alert for one `infra_down` event. Never blocks the caller
 /// and never propagates errors — notification is best effort by contract.
 pub fn push_down(host: &str, ts: i64) {
-    let host = host.to_string();
+    push("fleet 掉线", &body(host, ts));
+}
+
+/// Generic fire-and-forget push on the same alert topic (LOADGUARD-001
+/// water-level alerts ride the identical chain — one topic, one listener).
+pub fn push(title: &str, text: &str) {
+    let url = NTFY_URL.to_string();
+    let title = title.to_string();
+    let text = text.to_string();
     std::thread::spawn(move || {
-        let args = push_args(&host, ts);
-        match Command::new("curl").args(&args).output() {
+        match Command::new("curl")
+            .args([
+                "-m",
+                "5",
+                "-s",
+                "-o",
+                "/dev/null",
+                "-H",
+                &format!("Title: {title}"),
+                "-d",
+                &text,
+                &url,
+            ])
+            .output()
+        {
             Ok(out) if out.status.success() => {}
-            Ok(out) => {
-                eprintln!("notify: ntfy push failed for {host} (status {})", out.status)
-            }
-            Err(e) => eprintln!("notify: ntfy spawn failed for {host}: {e}"),
+            Ok(out) => eprintln!("notify: ntfy push failed (status {})", out.status),
+            Err(e) => eprintln!("notify: ntfy spawn failed: {e}"),
         }
     });
 }

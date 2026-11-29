@@ -60,3 +60,11 @@
 - 正文内联 task_brief 列，submit 即写，dispatch 读库不读外部文件(外部文件仅来源备注)；NULL 回退读文件兼容存量
 - 双层持久化：300s 或 50 写 dump 全表快照(bgsave 临时文件+原子 rename)；serve 启动探主库损坏(查表 b-tree 非 COUNT)自动恢复，深损把库改名 .corrupt-<ts> 旁置重建
 - 归档：终态写 completed_at(INTEGER epoch, 与 created_at 家族一致)；archive job 每 1h 迁超 24h 终态行入 task_archive(事务内)；queue list 默认活跃 --archive 翻归档，stats 按 repo×source×日 汇总两表合计
+
+## D-12 机器资源水位闸 LOADGUARD-001（有效 2026-11-30）
+- 派单闸看真实水位：disk≥90% FROZEN 全停 / mem≥85% 或 cpu≥95% PAUSED 停派 / cpu≥85% 持续 5min SLOW 槽位减半；全部只拦新派单，在跑任务不杀
+- 滞回：进闸后所有指标 <75% 持续 10min 才回 OPEN，防抖；样本超 5min 视为 unknown，unknown 不拦只记 warn（采样挂了不冻结全舰队）
+- 阈值进 fleet.toml [loadguard] 段（缺省=规格值）；决策纯函数在 fleetd-core::loadgate（单测≥10 例）；ntfy 只在 disk≥95 / mem≥92 告警档，且每次越档只推一条
+- 采样：Linux 读 /proc/stat×2 + meminfo + df（纯 std）；Windows PowerShell 走文件通道；远程复用同采样器走 ssh；serve 60s 本机 / 300s 远程，load-sample cron 兜底
+- mem≥92 额外对 interactive 席发 Esc 暂停信号（tmux 会话名=席位名），headless 不动只记录；恢复不自动注入消息（防盲打会话），由编排方重派
+- 事件链复用 infra watch 哲学：load_slow/load_frozen/load_recovered 仅在翻转时落 events；状态与样本存 load_samples（原始 24h + 小时聚合 7d）

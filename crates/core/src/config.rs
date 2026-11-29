@@ -73,6 +73,81 @@ pub struct ServeCfg {
     pub bind: Option<String>,
 }
 
+/// `[loadguard]` section (LOADGUARD-001): system water-level thresholds
+/// feeding the dispatch gate. Absent section = the spec defaults, so old
+/// fleet.toml files need no edit to get the guard. Default is implemented
+/// by hand (not derived) — a derived Default would hand out 0.0 thresholds,
+/// i.e. a gate that freezes everything.
+#[derive(Debug, Clone, Deserialize)]
+pub struct LoadGuardCfg {
+    #[serde(default = "lg_cpu_slow")]
+    pub cpu_slow_pct: f64,
+    #[serde(default = "lg_cpu_pause")]
+    pub cpu_pause_pct: f64,
+    #[serde(default = "lg_mem_pause")]
+    pub mem_pause_pct: f64,
+    #[serde(default = "lg_mem_alert")]
+    pub mem_alert_pct: f64,
+    #[serde(default = "lg_disk_frozen")]
+    pub disk_frozen_pct: f64,
+    #[serde(default = "lg_disk_alert")]
+    pub disk_alert_pct: f64,
+    #[serde(default = "lg_recover")]
+    pub recover_below_pct: f64,
+    #[serde(default = "lg_cpu_sustain")]
+    pub cpu_sustain_secs: i64,
+    #[serde(default = "lg_recover_sustain")]
+    pub recover_sustain_secs: i64,
+    #[serde(default = "lg_sample_max_age")]
+    pub sample_max_age_secs: i64,
+}
+
+fn lg_cpu_slow() -> f64 { 85.0 }
+fn lg_cpu_pause() -> f64 { 95.0 }
+fn lg_mem_pause() -> f64 { 85.0 }
+fn lg_mem_alert() -> f64 { 92.0 }
+fn lg_disk_frozen() -> f64 { 90.0 }
+fn lg_disk_alert() -> f64 { 95.0 }
+fn lg_recover() -> f64 { 75.0 }
+fn lg_cpu_sustain() -> i64 { 300 }
+fn lg_recover_sustain() -> i64 { 600 }
+fn lg_sample_max_age() -> i64 { 300 }
+
+impl Default for LoadGuardCfg {
+    fn default() -> Self {
+        Self {
+            cpu_slow_pct: lg_cpu_slow(),
+            cpu_pause_pct: lg_cpu_pause(),
+            mem_pause_pct: lg_mem_pause(),
+            mem_alert_pct: lg_mem_alert(),
+            disk_frozen_pct: lg_disk_frozen(),
+            disk_alert_pct: lg_disk_alert(),
+            recover_below_pct: lg_recover(),
+            cpu_sustain_secs: lg_cpu_sustain(),
+            recover_sustain_secs: lg_recover_sustain(),
+            sample_max_age_secs: lg_sample_max_age(),
+        }
+    }
+}
+
+impl LoadGuardCfg {
+    /// The pure gate face reads the same numbers — one conversion point.
+    pub fn gate_config(&self) -> crate::loadgate::LoadGateConfig {
+        crate::loadgate::LoadGateConfig {
+            cpu_slow_pct: self.cpu_slow_pct,
+            cpu_pause_pct: self.cpu_pause_pct,
+            mem_pause_pct: self.mem_pause_pct,
+            mem_alert_pct: self.mem_alert_pct,
+            disk_frozen_pct: self.disk_frozen_pct,
+            disk_alert_pct: self.disk_alert_pct,
+            recover_below_pct: self.recover_below_pct,
+            cpu_sustain_secs: self.cpu_sustain_secs,
+            recover_sustain_secs: self.recover_sustain_secs,
+            sample_max_age_secs: self.sample_max_age_secs,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct FleetConfig {
     /// Legacy face: one host = one implicit claude executor. Kept for
@@ -86,6 +161,9 @@ pub struct FleetConfig {
     /// Optional `[serve]` section; absent = loopback default bind.
     #[serde(default)]
     pub serve: ServeCfg,
+    /// Optional `[loadguard]` section; absent = spec defaults.
+    #[serde(default)]
+    pub loadguard: LoadGuardCfg,
 }
 
 /// One declared executor on a worker: a dispatchable capability with its
@@ -241,6 +319,7 @@ mod tests {
             hosts,
             workers: Vec::new(),
             serve: ServeCfg::default(),
+            loadguard: LoadGuardCfg::default(),
         }
     }
 
@@ -289,6 +368,41 @@ mod tests {
         assert!(c.pick(&[]).is_none());
         // a name that is not a configured host is ignored, not fatal
         assert!(c.pick(&[("ghost".into(), 0)]).is_none());
+    }
+
+    #[test]
+    fn loadguard_defaults_when_section_absent() {
+        let c: FleetConfig = toml::from_str(
+            r#"
+[[hosts]]
+name = "l"
+ssh = "local"
+"#,
+        )
+        .unwrap();
+        assert_eq!(c.loadguard.disk_frozen_pct, 90.0);
+        assert_eq!(c.loadguard.cpu_sustain_secs, 300);
+    }
+
+    #[test]
+    fn loadguard_section_overrides() {
+        let c: FleetConfig = toml::from_str(
+            r#"
+[[hosts]]
+name = "l"
+ssh = "local"
+[loadguard]
+disk_frozen_pct = 65.0
+cpu_sustain_secs = 60
+"#,
+        )
+        .unwrap();
+        assert_eq!(c.loadguard.disk_frozen_pct, 65.0);
+        assert_eq!(c.loadguard.cpu_sustain_secs, 60);
+        // untouched fields keep spec defaults
+        assert_eq!(c.loadguard.mem_alert_pct, 92.0);
+        let g = c.loadguard.gate_config();
+        assert_eq!(g.disk_frozen_pct, 65.0);
     }
 
     #[test]
