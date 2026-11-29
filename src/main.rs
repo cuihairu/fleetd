@@ -2706,7 +2706,15 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
     // windows=named pipe \\.\pipe\flagship);--http 显式才加 TCP HTTP 面。
     // 2026-11-29 用户令:windows 不再默认 loopback TCP(违背 D-1 的 TRAY-001
     // 偏离已回填为 serve_on_named_pipe)。--http keeps BOTH faces for relay。
-    let http = args.iter().any(|a| a == "--http");
+    // TCP also comes up when [serve] bind is configured: that key IS the
+    // explicit user intent behind the dashboard face (FLEETD-DASHBOARD-001,
+    // bind="0.0.0.0:3790" for ZT-net boards) — plain `serve` must not lose
+    // it just because --http is absent (regression caught live 2026-11-29).
+    let http = args.iter().any(|a| a == "--http")
+        || FleetConfig::load(None)
+            .ok()
+            .and_then(|c| c.serve.bind)
+            .is_some();
     #[cfg(unix)]
     {
         if http {
