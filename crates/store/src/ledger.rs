@@ -599,6 +599,10 @@ pub fn ingest(c: &Connection, ev: &SeatEvent) -> Result<Verdict> {
     if let Some((id, tag, _)) = target {
         close_dispatch(c, id, &tag, verdict, ev, ts)?;
     }
+    // L4: a fresh infra_down row fans out to ntfy, best effort (notify.rs).
+    if ev.kind == "infra_down" {
+        crate::notify::push_down(&ev.seat, ts);
+    }
     Ok(verdict)
 }
 
@@ -1096,6 +1100,10 @@ pub fn record_event(
         "INSERT INTO events(ts,seat,head,kind,note) VALUES(?1,?2,?3,?4,?5)",
         rusqlite::params![ts, seat, head, kind, note],
     )?;
+    // L4: a fresh infra_down row fans out to ntfy, best effort (notify.rs).
+    if kind == "infra_down" {
+        crate::notify::push_down(seat, ts);
+    }
     Ok(())
 }
 
