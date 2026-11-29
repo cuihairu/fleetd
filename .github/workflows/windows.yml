@@ -67,7 +67,5 @@ jobs:
             target/release/tray.exe \
             --target "$GITHUB_SHA" \
             --title "nightly $(date -u +%Y%m%d)" \
-            --notes "Rolling daily build of fleetd.exe and tray.exe (windows msvc).
-Commit: $GITHUB_SHA
-Version scheme: 0.1.0+g<hash> (dev builds only — no release here)." \
+            --notes "Rolling daily build of fleetd.exe and tray.exe (windows msvc). Commit: $GITHUB_SHA. Version scheme: 0.1.0+g<hash> (dev builds only, no release here)." \
             --prerelease
