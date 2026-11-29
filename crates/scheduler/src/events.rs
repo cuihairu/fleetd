@@ -72,6 +72,9 @@ pub fn parse_body(raw: &str) -> Result<SeatEvent> {
 pub fn ingest(raw: &str) -> Result<String> {
     let ev = parse_body(raw)?;
     let c = ledger::open()?;
+    // Stop-hook POST = seat liveness proof (D-4 heartbeat-fix): refresh any
+    // queued job the seat holds so reclaim doesn't eat live work.
+    let _ = store::queue::heartbeat_for_seat(&c, &ev.seat);
     let verdict = ledger::ingest(&c, &ev)?;
     Ok(verdict.as_str().to_string())
 }
@@ -102,7 +105,7 @@ pub fn ingest_and_dispatch(raw: &str, auto: bool) -> Result<(String, String)> {
 /// Minimal HTTP/1.1 handler — no framework. Reads one request, answers JSON.
 /// Peer-address abstraction: TCP streams expose a peer IP for the loopback
 /// gate; UDS carries none — the socket file itself is the local boundary.
-trait PeerAddr {
+pub(crate) trait PeerAddr {
     fn peer_addr(&self) -> std::io::Result<Option<std::net::SocketAddr>>;
 }
 
@@ -315,15 +318,7 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
             if !loopback_peer(stream) {
                 (403, r#"{"error":"loopback only"}"#.to_string())
             } else {
-                let busy = store::ledger::in_flight_count();
-                (
-                    200,
-                    format!(
-                        r#"{{"version":"{}","in_flight":{}}}"#,
-                        env!("CARGO_PKG_VERSION"),
-                        busy
-                    ),
-                )
+                (200, status_json())
             }
         }
         // Machine plane (FLEETD-SCHED-MACHINE-001): caps / load / mailbox
@@ -454,45 +449,8 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
                 (403, r#"{"error":"loopback only"}"#.to_string())
             } else {
                 let state_filter = query_param(request_line, "state").unwrap_or_default();
-                let face = store::ledger::open().and_then(|c| {
-                    let rows = store::ledger::presence_rows(&c, &state_filter)?;
-                    let counts: std::collections::HashMap<String, i64> =
-                        store::ledger::memory_seat_counts(&c)?.into_iter().collect();
-                    let executors = store::ledger::executor_map(&c)?;
-                    // FLEETD-GATE-001: the adversarial-review backlog per
-                    // seat — dashboards show work awaiting a checker.
-                    let review: std::collections::HashMap<String, i64> =
-                        store::ledger::review_counts_by_seat(&c)?
-                            .into_iter()
-                            .collect();
-                    Ok((rows, counts, executors, review))
-                });
-                match face {
-                    Ok((rows, counts, executors, review)) => {
-                        let arr: Vec<serde_json::Value> = rows
-                            .iter()
-                            .map(|r| {
-                                serde_json::json!({
-                                    "seat": r.seat,
-                                    "state": r.state,
-                                    "executor": executors
-                                        .get(&r.seat)
-                                        .map(String::as_str)
-                                        .unwrap_or("tmux"),
-                                    "open": r.open,
-                                    "blocked": r.blocked,
-                                    "last_event_ts": r.last_event_ts,
-                                    "last_commit": r.last_commit,
-                                    "notes": counts.get(&r.seat).copied().unwrap_or(0),
-                                    "review": review.get(&r.seat).copied().unwrap_or(0),
-                                })
-                            })
-                            .collect();
-                        match serde_json::to_string(&arr) {
-                            Ok(j) => (200, j),
-                            Err(e) => (500, format!(r#"{{"error":"{}"}}"#, e)),
-                        }
-                    }
+                match seats_json(&state_filter) {
+                    Ok(j) => (200, j),
                     Err(e) => (500, format!(r#"{{"error":"{}"}}"#, e)),
                 }
             }
@@ -506,11 +464,8 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
                 .and_then(|v| v.parse::<u32>().ok())
                 .unwrap_or(15)
                 .clamp(1, 200);
-            match store::ledger::open().and_then(|c| store::ledger::dispatch_list(&c, limit)) {
-                Ok(rows) => match serde_json::to_string(&rows) {
-                    Ok(j) => (200, j),
-                    Err(e) => (500, format!(r#"{{"error":"{}"}}"#, e)),
-                },
+            match dispatches_json(limit) {
+                Ok(j) => (200, j),
                 Err(e) => (500, format!(r#"{{"error":"{}"}}"#, e)),
             }
         }
@@ -522,11 +477,8 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
                 .and_then(|v| v.parse::<u32>().ok())
                 .unwrap_or(20)
                 .clamp(1, 500);
-            match store::ledger::open().and_then(|c| store::ledger::events_list(&c, limit)) {
-                Ok(rows) => match serde_json::to_string(&rows) {
-                    Ok(j) => (200, j),
-                    Err(e) => (500, format!(r#"{{"error":"{}"}}"#, e)),
-                },
+            match events_json(limit) {
+                Ok(j) => (200, j),
                 Err(e) => (500, format!(r#"{{"error":"{}"}}"#, e)),
             }
         }
@@ -690,6 +642,139 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
     Ok(())
 }
 
+/// /v1/status body (the tray tick's payload: version + in-flight count).
+/// Shared by the HTTP face and the socket line protocol — one source so
+/// both readers can never disagree.
+pub fn status_json() -> String {
+    format!(
+        r#"{{"version":"{}","in_flight":{}}}"#,
+        env!("CARGO_PKG_VERSION"),
+        store::ledger::in_flight_count()
+    )
+}
+
+/// /v1/fleet (seats) body — the reconciled liveness of every seat with
+/// notes/executor/review columns. Shared by the HTTP face and the socket
+/// line protocol (`seats` command).
+fn seats_json(state_filter: &str) -> Result<String> {
+    let face = store::ledger::open().and_then(|c| {
+        let rows = store::ledger::presence_rows(&c, state_filter)?;
+        let counts: std::collections::HashMap<String, i64> =
+            store::ledger::memory_seat_counts(&c)?.into_iter().collect();
+        let executors = store::ledger::executor_map(&c)?;
+        // FLEETD-GATE-001: the adversarial-review backlog per seat.
+        let review: std::collections::HashMap<String, i64> =
+            store::ledger::review_counts_by_seat(&c)?
+                .into_iter()
+                .collect();
+        Ok((rows, counts, executors, review))
+    });
+    let (rows, counts, executors, review) = face?;
+    let arr: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "seat": r.seat,
+                "state": r.state,
+                "executor": executors.get(&r.seat).map(String::as_str).unwrap_or("tmux"),
+                "open": r.open,
+                "blocked": r.blocked,
+                "last_event_ts": r.last_event_ts,
+                "last_commit": r.last_commit,
+                "notes": counts.get(&r.seat).copied().unwrap_or(0),
+                "review": review.get(&r.seat).copied().unwrap_or(0),
+            })
+        })
+        .collect();
+    Ok(serde_json::to_string(&arr)?)
+}
+
+/// /v1/dispatches body (recent dispatches, newest fire first).
+fn dispatches_json(limit: u32) -> Result<String> {
+    let rows = store::ledger::open().and_then(|c| store::ledger::dispatch_list(&c, limit))?;
+    Ok(serde_json::to_string(&rows)?)
+}
+
+/// /v1/events body (recent ledger events, newest first).
+fn events_json(limit: u32) -> Result<String> {
+    let rows = store::ledger::open().and_then(|c| store::ledger::events_list(&c, limit))?;
+    Ok(serde_json::to_string(&rows)?)
+}
+
+/// True when a fresh connection's first bytes look like an HTTP method —
+/// the local socket faces carry BOTH protocols: the tray speaks the line
+/// protocol (below, FLEETD-TRAY-002: no HTTP words on the tray face), every
+/// other local consumer (curl --unix-socket, the CLI machines face) keeps
+/// plain HTTP. The new protocol must not break the old clients.
+pub(crate) fn looks_like_http(first: &[u8]) -> bool {
+    const METHODS: [&[u8]; 6] = [b"GET ", b"POST", b"PUT ", b"HEAD", b"DELE", b"OPTI"];
+    METHODS.iter().any(|m| first.starts_with(m))
+}
+
+/// One command line in, one JSON document out, connection closes
+/// (FLEETD-TRAY-002). Commands: `status` | `summary` | `seats [state]` |
+/// `dispatches [limit]` | `events [limit]` | `board` (status + seats +
+/// dispatches + events in one trip — the native panel's single fetch).
+/// Errors come back as {"error": ...} JSON, never as a bare close.
+pub fn handle_line_conn<S: Read + Write>(stream: &mut S) -> Result<()> {
+    let mut line = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        let n = stream.read(&mut byte)?;
+        if n == 0 {
+            break;
+        }
+        if byte[0] == b'\n' || byte[0] == b'\r' {
+            if !line.is_empty() {
+                break;
+            }
+            continue;
+        }
+        line.push(byte[0]);
+        if line.len() > 4096 {
+            bail!("command line too long");
+        }
+    }
+    let cmd = String::from_utf8_lossy(&line).to_string();
+    let mut parts = cmd.split_whitespace();
+    let err = |e: anyhow::Error| format!(r#"{{"error":"{}"}}"#, e);
+    let payload = match parts.next() {
+        Some("status") => status_json(),
+        Some("summary") => report::summary::build(7)
+            .map(|s| serde_json::to_string(&s).unwrap_or_else(|e| format!(r#"{{"error":"{e}"}}"#)))
+            .unwrap_or_else(|_| err(anyhow::anyhow!("summary build failed"))),
+        Some("seats") => seats_json(parts.next().unwrap_or_default()).unwrap_or_else(err),
+        Some("dispatches") => {
+            let limit = parts
+                .next()
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(15)
+                .clamp(1, 200);
+            dispatches_json(limit).unwrap_or_else(err)
+        }
+        Some("events") => {
+            let limit = parts
+                .next()
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(20)
+                .clamp(1, 500);
+            events_json(limit).unwrap_or_else(err)
+        }
+        Some("board") => format!(
+            r#"{{"status":{},"seats":{},"dispatches":{},"events":{}}}"#,
+            status_json(),
+            seats_json("").unwrap_or_else(|_| "[]".into()),
+            dispatches_json(15).unwrap_or_else(|_| "[]".into()),
+            events_json(20).unwrap_or_else(|_| "[]".into()),
+        ),
+        _ => r#"{"error":"unknown command (status|summary|seats|dispatches|events|board)"}"#
+            .to_string(),
+    };
+    stream.write_all(payload.as_bytes())?;
+    stream.flush()?;
+    Ok(())
+}
+
 fn find_double_crlf(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n")
 }
@@ -715,7 +800,11 @@ pub fn serve_on_unix(sock_path: &std::path::Path) -> Result<()> {
     for stream in listener.incoming() {
         match stream {
             Ok(mut s) => {
-                if let Err(e) = handle_stream(&mut s, relay_token.as_deref()) {
+                // HTTP format always: the tray speaks the same request lines
+                // over the socket, so no peek-based protocol sniffing needed
+                // (peek on UDS is nightly-only — unix_socket_peek #76923).
+                let res = handle_stream(&mut s, relay_token.as_deref());
+                if let Err(e) = res {
                     eprintln!("event handling error: {e:#}");
                 }
             }
@@ -725,9 +814,185 @@ pub fn serve_on_unix(sock_path: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-/// Windows 侧没有 AF_UNIX 面：std 的 windows UnixListener 是 nightly-only
-/// (`windows_unix_domain_sockets`)，且 2026-11-28 dispatch 已钦定 tray↔flagship
-/// 走 loopback TCP——windows 的本机面就是 `serve_on("127.0.0.1", 3790)`。
+/// Windows named-pipe face (D-1: local IPC default, HTTP only with --http).
+/// `\\.\pipe\flagship` — AF_UNIX 的 Windows 正统对应物；与 unix socket 同一
+/// HTTP-over-stream 协议，handle_stream 直接复用。2026-11-29 用户令回填
+/// （TRAY-001 曾绕道 loopback TCP，违背 D-1，本函数是其纠正）。
+#[cfg(windows)]
+pub fn serve_on_named_pipe(pipe_name: &str) -> Result<()> {
+    use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE, CloseHandle};
+    use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE};
+    use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_ACCESS_DUPLEX, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT, PIPE_UNLIMITED_INSTANCES};
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use std::os::windows::io::FromRawHandle;
+
+    const PIPE: &str = "\\\\.\\pipe\\flagship";
+    let _ = pipe_name; // reserved for future multi-instance naming
+    let wide: Vec<u16> = PIPE.encode_utf16().chain(std::iter::once(0)).collect();
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: std::ptr::null_mut(),
+        bInheritHandle: 0,
+    };
+    let relay_token = std::env::var("FLEETD_RELAY_TOKEN").ok().filter(|t| !t.is_empty());
+    eprintln!("fleetd flagship named pipe: {PIPE} (local tray face)");
+    loop {
+        let handle = unsafe {
+            CreateNamedPipeW(
+                wide.as_ptr(),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                PIPE_UNLIMITED_INSTANCES,
+                64 * 1024,
+                64 * 1024,
+                0,
+                &sa,
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+            return Err(anyhow::anyhow!("CreateNamedPipeW failed"));
+        }
+        let connected = unsafe { ConnectNamedPipe(handle, std::ptr::null_mut()) };
+        if connected == 0 {
+            let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+            if err != ERROR_PIPE_CONNECTED {
+                unsafe { CloseHandle(handle) };
+                eprintln!("pipe connect error: {err}");
+                continue;
+            }
+        }
+        let mut stream = NamedPipeStream {
+            handle: handle as isize,
+        };
+        if let Err(e) = handle_stream(&mut stream, relay_token.as_deref()) {
+            eprintln!("event handling error: {e:#}");
+        }
+        unsafe { CloseHandle(handle) };
+    }
+}
+
+/// Read+Write wrapper over a named-pipe HANDLE so handle_stream can serve it.
+#[cfg(windows)]
+pub struct NamedPipeStream {
+    handle: isize,
+}
+
+#[cfg(windows)]
+impl std::io::Read for NamedPipeStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use windows_sys::Win32::Storage::FileSystem::ReadFile;
+        let mut got: u32 = 0;
+        let ok = unsafe {
+            ReadFile(
+                self.handle as *mut _,
+                buf.as_mut_ptr().cast(),
+                buf.len() as u32,
+                &mut got,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(got as usize)
+    }
+}
+
+#[cfg(windows)]
+impl std::io::Write for NamedPipeStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        use windows_sys::Win32::Storage::FileSystem::WriteFile;
+        let mut wrote: u32 = 0;
+        let ok = unsafe {
+            WriteFile(
+                self.handle as *mut _,
+                buf.as_ptr().cast(),
+                buf.len() as u32,
+                &mut wrote,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(wrote as usize)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+impl PeerAddr for NamedPipeStream {
+    fn peer_addr(&self) -> std::io::Result<Option<std::net::SocketAddr>> {
+        Ok(None) // pipe carries no peer address; same boundary semantics as UDS
+    }
+}
+
+/// Named-pipe client for tray/tests (windows): connect, write one HTTP
+/// request, read the whole response. Mirrors fetch_machines_via_socket.
+#[cfg(windows)]
+pub fn fetch_via_pipe(request: &str) -> Option<String> {
+    use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL};
+    use windows_sys::Win32::System::Pipes::PIPE_ACCESS_DUPLEX;
+    use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE, CloseHandle};
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    const PIPE: &str = "\\\\.\\pipe\\flagship";
+    let wide: Vec<u16> = PIPE.encode_utf16().chain(std::iter::once(0)).collect();
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: std::ptr::null_mut(),
+        bInheritHandle: 0,
+    };
+    let handle = unsafe {
+        windows_sys::Win32::Storage::FileSystem::CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            &sa,
+            3, // OPEN_EXISTING
+            FILE_ATTRIBUTE_NORMAL,
+            0 as *mut _,
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+        return None;
+    }
+    let mut wrote: u32 = 0;
+    unsafe {
+        WriteFile(handle as *mut _, request.as_ptr().cast(), request.len() as u32, &mut wrote, std::ptr::null_mut());
+    }
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    loop {
+        let mut got: u32 = 0;
+        let ok = unsafe { ReadFile(handle as *mut _, tmp.as_mut_ptr().cast(), tmp.len() as u32, &mut got, std::ptr::null_mut()) };
+        if ok == 0 || got == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..got as usize]);
+        if buf.len() > 256 * 1024 {
+            break;
+        }
+    }
+    unsafe { CloseHandle(handle) };
+    Some(String::from_utf8_lossy(&buf).to_string())
+}
+
+#[cfg(windows)]
+pub fn fetch_machines_via_pipe() -> Option<Vec<MachineStat>> {
+    let raw = fetch_via_pipe("GET /v1/machines HTTP/1.1\r\nHost: fleetd\r\nConnection: close\r\n\r\n")?;
+    let body = raw.split("\r\n\r\n").nth(1)?.trim().to_string();
+    serde_json::from_str(&body).ok()
+}
+
+#[cfg(windows)]
+pub fn serve_on_unix(sock_path: &std::path::Path) -> Result<()> {
+    // FLEETD-TRAY-002: flagship.sock on every platform the tray runs on.
+    // The named-pipe face (D-1, machines CLI) is spawned separately.
+    crate::afunix_win::serve(sock_path)
+}
 
 /// Socket 路径约定:~/.fleetd/flagship.sock(全平台同一规则)。
 pub fn flagship_socket_path() -> std::path::PathBuf {

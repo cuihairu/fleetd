@@ -159,13 +159,32 @@ pub fn heartbeat(c: &rusqlite::Connection, id: &str, seat: &str) -> Result<bool>
     Ok(rows == 1)
 }
 
-/// The dispatcher marked a claimed job as handed to its seat.
-pub fn mark_delivered(c: &rusqlite::Connection, id: &str) -> Result<()> {
+/// The dispatcher marked a claimed job as handed to its seat. The seat name
+/// becomes the claim owner so the seat's stop-hook heartbeats (and its
+/// eventual queue done) match the claimed_by column — "serve" only brokers
+/// the handoff, it never owns the work (2026-11-29 heartbeat-fix: jobs were
+/// dying because heartbeat(seat) never matched claimed_by="serve").
+pub fn mark_delivered(c: &rusqlite::Connection, id: &str, seat: &str) -> Result<()> {
     c.execute(
-        "UPDATE task_queue SET status='delivered' WHERE id=?1 AND status='claimed'",
-        rusqlite::params![id],
+        "UPDATE task_queue SET status='delivered', claimed_by=?2,
+             heartbeat_at=?3
+         WHERE id=?1 AND status IN ('claimed','delivered')",
+        rusqlite::params![id, seat, now_secs()],
     )?;
     Ok(())
+}
+
+/// Refresh heartbeat on every job a seat currently holds (claimed/delivered).
+/// Called from the events ingest path — each Stop-hook POST is itself the
+/// seat's liveness proof, so no seat-side cooperation is needed.
+/// Returns the number of jobs refreshed.
+pub fn heartbeat_for_seat(c: &rusqlite::Connection, seat: &str) -> Result<usize> {
+    let rows = c.execute(
+        "UPDATE task_queue SET heartbeat_at=?1
+         WHERE claimed_by=?2 AND status IN ('claimed','delivered')",
+        rusqlite::params![now_secs(), seat],
+    )?;
+    Ok(rows)
 }
 
 /// A dispatch failure requeues the job (attempt+1, dead-letters at the

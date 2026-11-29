@@ -16,8 +16,6 @@
 // macOS/Linux desktop indicators are future UDS-socket faces (not "tray").
 #![cfg(target_os = "windows")]
 
-use std::os::windows::process::CommandExt;
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use windows_sys::Win32::Foundation::{HWND, POINT};
@@ -109,14 +107,49 @@ unsafe fn build_menu() -> HMENU {
     menu
 }
 
-/// Shell out to open the fleet overview page in the default browser.
+/// Native panel (D-2, 2026-11-29 用户令): no browser, no URL. Pull the fleet
+/// summary over local IPC (named pipe / unix socket) and show it in a native
+/// message box. The future upgrade path is a custom-drawn window; the IPC
+/// data face is already browser-free here.
 fn open_panel() {
-    let url = std::env::var("FLEETD_PANEL_URL")
-        .unwrap_or_else(|_| "http://127.0.0.1:3790/v1/fleet/summary".into());
-    let _ = Command::new("cmd")
-        .args(["/C", "start", "", &url])
-        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-        .spawn();
+    let body = fetch_via_pipe(
+        "GET /v1/fleet/summary HTTP/1.1\r\nHost: fleetd\r\nConnection: close\r\n\r\n",
+    )
+    .or_else(|| {
+        #[cfg(not(windows))]
+        {
+            unix_panel_body()
+        }
+        #[cfg(windows)]
+        {
+            None
+        }
+    })
+    .and_then(|resp| resp.split("\r\n\r\n").nth(1).map(String::from))
+    .unwrap_or_else(|| "flagship 未运行 (no IPC face)".into());
+    let wide = utf16(&body);
+    unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW;
+        MessageBoxW(
+            std::ptr::null_mut(),
+            wide.as_ptr(),
+            utf16("fleetd 面板").as_ptr(),
+            0x40, // MB_ICONINFORMATION
+        );
+    }
+}
+
+/// unix-side panel body (local IPC face for cross-platform builds).
+#[cfg(not(windows))]
+fn unix_panel_body() -> Option<String> {
+    use std::io::{Read as _, Write as _};
+    let mut stream = std::os::unix::net::UnixStream::connect(status_socket_path()).ok()?;
+    let _ = stream.write_all(
+        b"GET /v1/fleet/summary HTTP/1.1\r\nHost: fleetd\r\nConnection: close\r\n\r\n",
+    );
+    let mut buf = Vec::new();
+    let _ = std::io::Read::read_to_end(&mut stream, &mut buf);
+    Some(String::from_utf8_lossy(&buf).to_string())
 }
 
 /// GET /v1/status → in_flight count; any failure = 0 (idle).
@@ -130,42 +163,109 @@ fn fetch_in_flight() -> i64 {
 fn fetch_status_line() -> Option<String> {
     let busy = fetch_status_field("in_flight")?;
     let version = fetch_status_field("version")?;
-    let port = std::env::var("FLEETD_PANEL_URL")
-        .ok()
-        .and_then(|u| url_port(&u))
-        .unwrap_or_else(|| 3790.to_string());
-    Some(format!("fleetd {version} — flagship :{port} ({busy} 在飞)"))
+    // D-1: no ports/URLs in the tray — the local IPC face has no address.
+    Some(format!("fleetd {version} — flagship ({busy} 在飞)"))
 }
 
-fn url_port(url: &str) -> Option<String> {
-    url.split("://")
-        .nth(1)?
-        .split('/')
-        .next()?
-        .split(':')
-        .nth(1)
-        .map(String::from)
+/// Tray↔flagship IPC client (windows): connect `\\.\pipe\flagship`, write one
+/// HTTP-format request, read the whole response. Same wire format the serve
+/// face parses via handle_stream — only the transport differs (pipe, no port).
+#[cfg(windows)]
+fn fetch_via_pipe(request: &str) -> Option<String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_ATTRIBUTE_NORMAL};
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+
+    const PIPE: &str = "\\\\.\\pipe\\flagship";
+    let wide: Vec<u16> = PIPE.encode_utf16().chain(std::iter::once(0)).collect();
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: std::ptr::null_mut(),
+        bInheritHandle: 0,
+    };
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            &sa,
+            3, // OPEN_EXISTING
+            FILE_ATTRIBUTE_NORMAL,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+        return None;
+    }
+    let mut wrote: u32 = 0;
+    unsafe {
+        windows_sys::Win32::Storage::FileSystem::WriteFile(
+            handle,
+            request.as_ptr().cast(),
+            request.len() as u32,
+            &mut wrote,
+            std::ptr::null_mut(),
+        );
+    }
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    loop {
+        let mut got: u32 = 0;
+        let ok = unsafe {
+            windows_sys::Win32::Storage::FileSystem::ReadFile(
+                handle,
+                tmp.as_mut_ptr().cast(),
+                tmp.len() as u32,
+                &mut got,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 || got == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..got as usize]);
+        if buf.len() > 256 * 1024 {
+            break;
+        }
+    }
+    unsafe { CloseHandle(handle) };
+    Some(String::from_utf8_lossy(&buf).to_string())
 }
 
-/// One-line loopback GET returning a JSON numeric/string field.
-/// Tray↔flagship transport (2026-11-28 dispatch): plain loopback TCP HTTP to
-/// the flagship serve face (default 127.0.0.1:3790, same endpoint as
-/// serve_on). No Unix sockets here — the tray is a Windows face and must
-/// build and run without any AF_UNIX dependency. FLEETD_STATUS_URL overrides
-/// the endpoint (tests only).
+/// One-line local-IPC GET returning a JSON numeric/string field.
+/// Tray↔flagship transport (D-1, 2026-11-29 用户令): local IPC only —
+/// named pipe `\\.\pipe\flagship` on windows, unix socket on unix.
+/// HTTP-over-TCP to 127.0.0.1:3790 was a TRAY-001 deviation, reverted:
+/// no ports, no URLs in the tray.
 fn fetch_status_field(field: &str) -> Option<String> {
-    use std::io::{Read as _, Write as _};
+    #[cfg(windows)]
+    {
+        let body = fetch_via_pipe(
+            "GET /v1/status HTTP/1.1\r\nHost: fleetd\r\nConnection: close\r\n\r\n",
+        )?;
+        let json = body.split("\r\n\r\n").nth(1).unwrap_or("");
+        parse_json_field(json, field)
+    }
+    #[cfg(not(windows))]
+    {
+        use std::io::{Read as _, Write as _};
+        let mut stream = std::os::unix::net::UnixStream::connect(status_socket_path()).ok()?;
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .ok();
+        let _ = stream.write_all(
+            b"GET /v1/status HTTP/1.1\r\nHost: fleetd\r\nConnection: close\r\n\r\n",
+        );
+        let mut body = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut stream, &mut body);
+        let raw = String::from_utf8_lossy(&body);
+        let json = raw.split("\r\n\r\n").nth(1).unwrap_or("");
+        parse_json_field(json, field)
+    }
+}
 
-    let (host, port) = status_endpoint()?;
-    let mut stream = std::net::TcpStream::connect((host.as_str(), port)).ok()?;
-    let _ =
-        stream.write_all(b"GET /v1/status HTTP/1.1\r\nHost: flagship\r\nConnection: close\r\n\r\n");
-    let mut body = Vec::new();
-    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
-    let _ = stream.read_to_end(&mut body);
-    let body = String::from_utf8_lossy(&body);
-    // HTTP response: skip headers (first empty line), then parse JSON field.
-    let json = body.split("\r\n\r\n").nth(1).unwrap_or("");
+/// Pull one `"field": value` out of a flat JSON body (quotes stripped).
+fn parse_json_field(json: &str, field: &str) -> Option<String> {
     let pat = format!("\"{}\"", field);
     let start = json.find(&pat)? + pat.len();
     let rest = &json[start..];
@@ -179,15 +279,11 @@ fn fetch_status_field(field: &str) -> Option<String> {
     }
 }
 
-/// Split the status endpoint (FLEETD_STATUS_URL or the 127.0.0.1:3790
-/// default) into a connectable host + port pair. None = malformed override.
-fn status_endpoint() -> Option<(String, u16)> {
-    let url = std::env::var("FLEETD_STATUS_URL").unwrap_or_else(|_| "http://127.0.0.1:3790".into());
-    let authority = url.split("://").nth(1).unwrap_or(&url).split('/').next()?;
-    match authority.rsplit_once(':') {
-        Some((host, port)) => Some((host.to_string(), port.parse().ok()?)),
-        None => Some((authority.to_string(), 3790)),
-    }
+/// Local IPC endpoint path (D-1): ~/.fleetd/flagship.sock on unix.
+#[cfg(not(windows))]
+fn status_socket_path() -> std::path::PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    std::path::Path::new(&home).join(".fleetd").join("flagship.sock")
 }
 
 /// One frame's raw RGBA pixels (top-down rows, as PIL writes them).

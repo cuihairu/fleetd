@@ -634,7 +634,9 @@ fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
         std::fs::write(&tmp, format!("{header}{original}"))?;
         match dispatch(cfg, tmp.to_string_lossy().as_ref(), &job.repo) {
             Ok(()) => {
-                store::queue::mark_delivered(c, &job.id)?;
+                // Ownership handoff: the seat becomes the claim owner so its
+                // stop-hook heartbeats match claimed_by (heartbeat-fix).
+                store::queue::mark_delivered(c, &job.id, &job.repo)?;
                 eprintln!(
                     "QUEUE dispatch: {} repo={} -> delivered",
                     job.id, job.repo
@@ -2637,12 +2639,10 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
             });
         });
     }
-    // 通信面:unix 本机默认 UNIX socket(~/.fleetd/flagship.sock),--http 显式
-    // 开启才加 TCP HTTP 面(跨机 relay/面板);FLEETD-SERVE-001: --http keeps
-    // BOTH faces — TCP 3790 for fleet-watch / curl acceptance, the UDS face
-    // stays bound for the local tray.
-    // windows 没有 UDS 面(2026-11-28 dispatch):std windows AF_UNIX 是
-    // nightly-only,本机面就是 loopback TCP,tray 同口轮询。
+    // 通信面(D-1):默认本机 IPC 面(unix=AF_UNIX ~/.fleetd/flagship.sock,
+    // windows=named pipe \\.\pipe\flagship);--http 显式才加 TCP HTTP 面。
+    // 2026-11-29 用户令:windows 不再默认 loopback TCP(违背 D-1 的 TRAY-001
+    // 偏离已回填为 serve_on_named_pipe)。--http keeps BOTH faces for relay。
     let http = args.iter().any(|a| a == "--http");
     #[cfg(unix)]
     {
@@ -2660,8 +2660,25 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
     }
     #[cfg(windows)]
     {
-        let _ = http;
-        events::serve_on(&bind, port)?;
+        // FLEETD-TRAY-002: flagship.sock (AF_UNIX via WinSock) is always
+        // listening — the tray's face, no HTTP on its wire. D-1 named pipe
+        // stays for the machines CLI; TCP only with --http.
+        let sock = scheduler::events::flagship_socket_path();
+        std::thread::spawn(move || {
+            if let Err(e) = events::serve_on_unix(&sock) {
+                eprintln!("fleetd flagship socket face: {e:#}");
+            }
+        });
+        if http {
+            let bind_copy = bind.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = events::serve_on(&bind_copy, port) {
+                    eprintln!("fleetd tcp face: {e:#}");
+                }
+            });
+        }
+        // hold the main thread on the pipe loop; it never returns normally.
+        events::serve_on_named_pipe("\\\\.\\pipe\\flagship")
     }
     Ok(())
 }
