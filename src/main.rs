@@ -556,9 +556,38 @@ fn dispatch_legacy(cfg: &FleetConfig, task_file: &str, repo: &str, gated: &[Stri
             anyhow::bail!("scp to {} failed", host.ssh);
         }
         let remote_cmd = if host.os == "windows" {
+            // cmd has no $(...) substitution, and any tree we start over ssh
+            // dies with the session (job-object kill-on-close). Ship a small
+            // launcher instead: it pipes the task file into claude's stdin
+            // and detaches via WMI (Win32_Process Create parents the tree to
+            // WmiPrvSE, so it survives ssh logout).
+            let wd = workdir.replace('/', "\\");
+            let task = remote_path.replace('/', "\\");
+            let log = format!("{}/fleetd-{}.log", scratch, repo).replace('/', "\\");
+            let launcher = format!(
+                "$claude = (Get-Command claude.exe -ErrorAction Stop).Source\n\
+                 $cmd = 'cmd /c cd /d {wd} && type {task} | \"' + $claude + '\" -p --dangerously-skip-permissions --permission-mode bypassPermissions > {log} 2>&1'\n\
+                 $out = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{{ CommandLine = $cmd }}\n\
+                 if (-not $out -or $out.ReturnValue -ne 0) {{ Write-Output 'LAUNCH-FAIL'; exit 1 }}\n\
+                 Write-Output ('LAUNCH-OK ' + $out.ProcessId)\n",
+                wd = wd,
+                task = task,
+                log = log
+            );
+            let launcher_local = std::env::temp_dir().join(format!("fleetd-{}-launch.ps1", repo));
+            std::fs::write(&launcher_local, launcher)?;
+            let launcher_remote = format!("{}/fleetd-{}-launch.ps1", scratch, repo);
+            let lscp_ok = Command::new("scp")
+                .args(["-o", "ConnectTimeout=8", &launcher_local.to_string_lossy()])
+                .arg(format!("{}:{}", host.ssh, launcher_remote))
+                .status()?
+                .success();
+            if !lscp_ok {
+                anyhow::bail!("scp launcher to {} failed", host.ssh);
+            }
             format!(
-                "cmd /c \"cd /d {} && claude -p --dangerously-skip-permissions --permission-mode bypassPermissions \\\"$(type {})\\\" > {}\\fleetd-{}.log 2>&1\"",
-                workdir, remote_path, scratch, repo
+                "powershell -NoProfile -ExecutionPolicy Bypass -File {}",
+                launcher_remote
             )
         } else {
             format!(
