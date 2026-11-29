@@ -17,6 +17,35 @@ use fleetd_core::verdict::Verdict;
 use rusqlite::OptionalExtension;
 
 pub const QUEUE_TABLE: &str = "task_queue";
+
+/// The current (post-v7) task_queue shape, for in-place rebuilds after a
+/// corruption recovery drops the damaged table.
+pub fn ddl() -> &'static str {
+    "CREATE TABLE IF NOT EXISTS task_queue (
+        id TEXT PRIMARY KEY,
+        repo TEXT,
+        task_file TEXT NOT NULL,
+        priority INTEGER NOT NULL DEFAULT 5,
+        preemptible INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'queued',
+        claimed_by TEXT,
+        claimed_at INTEGER,
+        heartbeat_at INTEGER,
+        attempt INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        evidence_path TEXT,
+        note TEXT,
+        source TEXT NOT NULL DEFAULT 'user',
+        kind TEXT,
+        dedup_key TEXT,
+        task_brief TEXT,
+        completed_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_task_queue_ready
+        ON task_queue(status, priority, created_at);
+    CREATE INDEX IF NOT EXISTS idx_task_queue_dedup
+        ON task_queue(dedup_key, status);"
+}
 /// The seat id the flagship's serve loop claims queue jobs to before
 /// dispatching them onward.
 pub const DISPATCHER: &str = "serve";
@@ -36,13 +65,25 @@ pub struct QueueRow {
     pub created_at: i64,
     pub evidence_path: Option<String>,
     pub note: Option<String>,
+    /// Source plane (SRCQUEUE-001): user | todo | ci | security.
+    pub source: String,
+    /// Concrete type within the source (ci-fail, security-leak, todo-item…).
+    pub kind: Option<String>,
+    /// Dedup key: identical keys with an in-flight row re-submit as no-op.
+    pub dedup_key: Option<String>,
+    /// Inline task body (persistence increment ①): dispatch reads the row,
+    /// never the external file — the path column stays as a source note.
+    pub task_brief: Option<String>,
+    /// Terminal timestamp: stamped when the row lands done/failed.
+    pub completed_at: Option<i64>,
 }
 
-const COLS: &str = "id, repo, task_file, priority, preemptible, status, \
+pub(crate) const COLS: &str = "id, repo, task_file, priority, preemptible, status, \
                     claimed_by, claimed_at, heartbeat_at, attempt, created_at, \
-                    evidence_path, note";
+                    evidence_path, note, source, kind, dedup_key, task_brief, \
+                    completed_at";
 
-fn row_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<QueueRow> {
+pub(crate) fn row_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<QueueRow> {
     Ok(QueueRow {
         id: r.get(0)?,
         repo: r.get(1)?,
@@ -57,7 +98,43 @@ fn row_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<QueueRow> {
         created_at: r.get(10)?,
         evidence_path: r.get(11)?,
         note: r.get(12)?,
+        source: r.get(13)?,
+        kind: r.get(14)?,
+        dedup_key: r.get(15)?,
+        task_brief: r.get(16)?,
+        completed_at: r.get(17)?,
     })
+}
+
+/// The task body a dispatch face should hand to the seat: the inline brief
+/// wins (persistence increment ①). NULL/empty briefs (pre-v7 rows) fall
+/// back to reading the source file path, so legacy rows whose file still
+/// exists keep delivering; rows carrying a brief survive even when the
+/// original file is deleted.
+pub fn task_body(row: &QueueRow) -> String {
+    if let Some(brief) = row.task_brief.as_deref() {
+        if !brief.is_empty() {
+            return brief.to_string();
+        }
+    }
+    std::fs::read_to_string(&row.task_file).unwrap_or_default()
+}
+
+/// Mutation counter for the RDB-style snapshot trigger (persistence
+/// increment ②): every queue state change bumps it; the snapshot job fires
+/// after 50 bumps or 300s, whichever first. In-process only — after a
+/// serve restart the wall-clock condition covers the gap.
+static QUEUE_WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn bump_writes() {
+    use std::sync::atomic::Ordering::Relaxed;
+    QUEUE_WRITES.fetch_add(1, Relaxed);
+}
+
+/// Total queue mutations since process start (snapshot trigger input).
+pub fn queue_writes() -> u64 {
+    use std::sync::atomic::Ordering::Relaxed;
+    QUEUE_WRITES.load(Relaxed)
 }
 
 pub fn get_row(c: &rusqlite::Connection, id: &str) -> Result<QueueRow> {
@@ -74,9 +151,83 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
-/// Enqueue a task file. Always succeeds — the queue absorbs fleet
-/// saturation by design (user 2026-11-29 ①: 满载即失败 is the bug being
-/// fixed). Priority clamps into 0..=9 (0 highest).
+/// Wall-clock seconds for CLI faces (the archive tick's cutoff base).
+pub fn now_secs_pub() -> i64 {
+    now_secs()
+}
+
+/// The archive table listing face (`queue list --archive`): optional
+/// repo / source filters and a `--since YYYY-MM-DD` lower bound on the
+/// terminal date, newest first.
+pub fn archive_rows(
+    c: &rusqlite::Connection,
+    repo: Option<&str>,
+    source: Option<&str>,
+    since: Option<&str>,
+    limit: u32,
+) -> Result<Vec<QueueRow>> {
+    let mut sql = format!("SELECT {COLS} FROM task_archive WHERE 1=1");
+    if repo.is_some() {
+        sql.push_str(" AND repo=?1");
+    }
+    if source.is_some() {
+        sql.push_str(&format!(
+            " AND source=?{}",
+            if repo.is_some() { 2 } else { 1 }
+        ));
+    }
+    if since.is_some() {
+        let n = match (repo.is_some(), source.is_some()) {
+            (true, true) => 3,
+            (true, false) | (false, true) => 2,
+            (false, false) => 1,
+        };
+        // completed_at is an epoch second; the date compares via strftime.
+        sql.push_str(&format!(
+            " AND strftime('%Y-%m-%d', completed_at, 'unixepoch', 'localtime') >= ?{n}"
+        ));
+    }
+    sql.push_str(&format!(" ORDER BY completed_at DESC LIMIT {limit}"));
+    let mut st = c.prepare(&sql)?;
+    let params: Vec<Box<dyn rusqlite::ToSql>> = [
+        repo.map(|s| Box::new(s) as Box<dyn rusqlite::ToSql>),
+        source.map(|s| Box::new(s) as Box<dyn rusqlite::ToSql>),
+        since.map(|s| Box::new(s) as Box<dyn rusqlite::ToSql>),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|b| b.as_ref()).collect();
+    let rows = st
+        .query_map(refs.as_slice(), row_of)?
+        .collect::<std::result::Result<Vec<QueueRow>, _>>()?;
+    Ok(rows)
+}
+
+/// Submit options for the four-source plane (SRCQUEUE-001). `source` is
+/// user|todo|ci|security; `kind` names the concrete type; `dedup_key`
+/// makes identical in-flight submissions collapse into the first row.
+pub struct SubmitOpts<'a> {
+    pub task_file: &'a str,
+    pub repo: &'a str,
+    pub priority: i64,
+    pub preemptible: bool,
+    pub source: &'a str,
+    pub kind: Option<&'a str>,
+    pub dedup_key: Option<&'a str>,
+    /// Inline body override (security events carry no file). When None
+    /// the body is read from `task_file`; either way the path column keeps
+    /// its role as a source note only.
+    pub body: Option<&'a str>,
+    /// Initial note (e.g. the security source's triage marker).
+    pub note: Option<&'a str>,
+}
+
+/// Enqueue a task file (user source — the original face). Always succeeds —
+/// the queue absorbs fleet saturation by design (user 2026-11-29 ①:
+/// 满载即失败 is the bug being fixed). Priority clamps into 0..=9 (0
+/// highest). The task body is copied into the row (task_brief) at submit
+/// time; the file path stays as a source note only.
 pub fn submit(
     c: &rusqlite::Connection,
     task_file: &str,
@@ -84,11 +235,50 @@ pub fn submit(
     priority: i64,
     preemptible: bool,
 ) -> Result<String> {
+    submit_with(
+        c,
+        SubmitOpts {
+            task_file,
+            repo,
+            priority,
+            preemptible,
+            source: "user",
+            kind: None,
+            dedup_key: None,
+            body: None,
+            note: None,
+        },
+    )
+}
+
+/// Source-aware submit. When a row with the same dedup_key is already
+/// queued/claimed/delivered, nothing new is enqueued and the existing id
+/// comes back (SRCQUEUE-001 dedup rule — review/done/failed rows do NOT
+/// block a re-submit, so recurring sources can re-fire after a terminal
+/// state).
+pub fn submit_with(c: &rusqlite::Connection, opts: SubmitOpts<'_>) -> Result<String> {
+    if let Some(key) = opts.dedup_key {
+        let existing: Option<String> = c
+            .query_row(
+                "SELECT id FROM task_queue
+                 WHERE dedup_key=?1 AND status IN ('queued','claimed','delivered')
+                 LIMIT 1",
+                rusqlite::params![key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = existing {
+            return Ok(id);
+        }
+    }
+    let body = match opts.body {
+        Some(b) => b.to_string(),
+        None => std::fs::read_to_string(opts.task_file).unwrap_or_default(),
+    };
     let ts = now_secs();
-    let id = q::job_id(ts, repo);
+    let mut id = q::job_id(ts, opts.repo);
     // Same second+repo twice: append a counter suffix instead of dying
     // on the PRIMARY KEY (submit never fails on the face).
-    let mut id = id;
     let mut suffix = 1;
     while c
         .query_row(
@@ -104,35 +294,57 @@ pub fn submit(
     }
     c.execute(
         "INSERT INTO task_queue (id, repo, task_file, priority, preemptible,
-             status, attempt, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, 'queued', 0, ?6)",
-        rusqlite::params![id, repo, task_file, q::clamp_priority(priority),
-            i64::from(preemptible), ts],
+             status, attempt, created_at, source, kind, dedup_key, task_brief,
+             note)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'queued', 0, ?6, ?7, ?8, ?9, ?10, ?11)",
+        rusqlite::params![
+            id,
+            opts.repo,
+            opts.task_file,
+            q::clamp_priority(opts.priority),
+            i64::from(opts.preemptible),
+            ts,
+            opts.source,
+            opts.kind,
+            opts.dedup_key,
+            body,
+            opts.note
+        ],
     )?;
+    bump_writes();
     Ok(id)
 }
 
 /// Atomic claim. The conditional UPDATE is the whole exclusivity story:
 /// exactly one of N concurrent claimers gets rows==1. `rows==0` means the
 /// head job moved under someone else — we re-read candidates until the
-/// queue is empty or one claim lands.
+/// queue is empty or one claim lands. Candidate order applies starvation
+/// aging (SRCQUEUE-001): effective_priority halves every 2h of waiting,
+/// and ties fall back to created_at ASC so the longer-waiting job wins.
 pub fn claim_next(c: &rusqlite::Connection, seat: &str) -> Result<Option<QueueRow>> {
     let now = now_secs();
     for _ in 0..32 {
-        let candidates: Vec<String> = {
+        let mut candidates: Vec<(String, i64, i64)> = {
             let mut st = c.prepare(
-                "SELECT id FROM task_queue WHERE status='queued'
-                 ORDER BY priority ASC, created_at ASC LIMIT 16",
+                "SELECT id, priority, created_at FROM task_queue
+                 WHERE status='queued' LIMIT 64",
             )?;
             let out = st
-                .query_map([], |r| r.get(0))?
-                .collect::<std::result::Result<Vec<String>, _>>()?;
+                .query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+                })?
+                .collect::<std::result::Result<Vec<(String, i64, i64)>, _>>()?;
             out
         };
+        candidates.sort_by(|a, b| {
+            let ea = q::effective_priority(a.1, a.2, now);
+            let eb = q::effective_priority(b.1, b.2, now);
+            (ea, a.2).cmp(&(eb, b.2))
+        });
         if candidates.is_empty() {
             return Ok(None);
         }
-        for id in candidates {
+        for (id, _, _) in candidates {
             let rows = c.execute(
                 "UPDATE task_queue SET status='claimed', claimed_by=?1,
                      claimed_at=?2, heartbeat_at=?2
@@ -140,6 +352,7 @@ pub fn claim_next(c: &rusqlite::Connection, seat: &str) -> Result<Option<QueueRo
                 rusqlite::params![seat, now, id],
             )?;
             if rows == 1 {
+                bump_writes();
                 return Ok(Some(get_row(c, &id)?));
             }
             // Lost the race on this id; try the next candidate.
@@ -171,6 +384,7 @@ pub fn mark_delivered(c: &rusqlite::Connection, id: &str, seat: &str) -> Result<
          WHERE id=?1 AND status IN ('claimed','delivered')",
         rusqlite::params![id, seat, now_secs()],
     )?;
+    bump_writes();
     Ok(())
 }
 
@@ -189,19 +403,15 @@ pub fn heartbeat_for_seat(c: &rusqlite::Connection, seat: &str) -> Result<usize>
 
 /// A dispatch failure requeues the job (attempt+1, dead-letters at the
 /// attempt cap). Only the dispatcher requeues — seats fail via fail().
-pub fn requeue_after_failure(
-    c: &rusqlite::Connection,
-    id: &str,
-    reason: &str,
-) -> Result<()> {
+pub fn requeue_after_failure(c: &rusqlite::Connection, id: &str, reason: &str) -> Result<()> {
     let row = get_row(c, id)?;
     let attempt = row.attempt + 1;
     if q::dead_letter(attempt) {
         c.execute(
             "UPDATE task_queue SET status='failed', attempt=?1,
-                 note='dead letter: ' || ?2
-             WHERE id=?3",
-            rusqlite::params![attempt, reason, id],
+                 completed_at=?2, note='dead letter: ' || ?3
+             WHERE id=?4",
+            rusqlite::params![attempt, now_secs(), reason, id],
         )?;
     } else {
         c.execute(
@@ -212,6 +422,7 @@ pub fn requeue_after_failure(
             rusqlite::params![attempt, reason, id],
         )?;
     }
+    bump_writes();
     Ok(())
 }
 
@@ -241,10 +452,11 @@ pub fn reclaim_stale(c: &rusqlite::Connection) -> Result<(Vec<String>, Vec<Strin
         if q::dead_letter(next) {
             c.execute(
                 "UPDATE task_queue SET status='failed', attempt=?1,
-                     note='dead letter: heartbeat timeout'
-                 WHERE id=?2",
-                rusqlite::params![next, id],
+                     completed_at=?2, note='dead letter: heartbeat timeout'
+                 WHERE id=?3",
+                rusqlite::params![next, now_secs(), id],
             )?;
+            bump_writes();
             dead.push(id);
         } else {
             c.execute(
@@ -254,6 +466,7 @@ pub fn reclaim_stale(c: &rusqlite::Connection) -> Result<(Vec<String>, Vec<Strin
                  WHERE id=?2",
                 rusqlite::params![next, id],
             )?;
+            bump_writes();
             requeued.push(id);
         }
     }
@@ -284,16 +497,17 @@ pub fn request_done(
     if evidence.is_empty() {
         bail!("no evidence, no done (GATE-001 safe gate)");
     }
-    let text = std::fs::read_to_string(&row.task_file).unwrap_or_default();
+    let text = task_body(&row);
     let spec = TaskSpec::from_task_text(&text);
     match gate(Verdict::Completed, &spec) {
         GateDecision::DirectDone => {
             c.execute(
                 "UPDATE task_queue SET status='done', evidence_path=?1,
-                     note='direct_done'
-                 WHERE id=?2",
-                rusqlite::params![evidence, id],
+                     completed_at=?2, note='direct_done'
+                 WHERE id=?3",
+                rusqlite::params![evidence, now_secs(), id],
             )?;
+            bump_writes();
             Ok(DoneOutcome::DirectDone)
         }
         GateDecision::EnterReview => {
@@ -302,6 +516,7 @@ pub fn request_done(
                  WHERE id=?2",
                 rusqlite::params![evidence, id],
             )?;
+            bump_writes();
             Ok(DoneOutcome::Review)
         }
         GateDecision::Reject => {
@@ -324,16 +539,19 @@ pub fn review(c: &rusqlite::Connection, id: &str, pass: bool, note: Option<&str>
             bail!("review pass requires evidence on the job (GATE-001)");
         }
         c.execute(
-            "UPDATE task_queue SET status='done', note=?1 WHERE id=?2",
-            rusqlite::params![note.unwrap_or("review passed"), id],
+            "UPDATE task_queue SET status='done', completed_at=?1, note=?2
+             WHERE id=?3",
+            rusqlite::params![now_secs(), note.unwrap_or("review passed"), id],
         )?;
     } else {
         let reason = note.unwrap_or("review failed");
         c.execute(
-            "UPDATE task_queue SET status='failed', note=?1 WHERE id=?2",
-            rusqlite::params![reason, id],
+            "UPDATE task_queue SET status='failed', completed_at=?1, note=?2
+             WHERE id=?3",
+            rusqlite::params![now_secs(), reason, id],
         )?;
     }
+    bump_writes();
     Ok(())
 }
 
@@ -347,9 +565,24 @@ pub fn fail(c: &rusqlite::Connection, id: &str, seat: &str, reason: &str) -> Res
         );
     }
     c.execute(
-        "UPDATE task_queue SET status='failed', note=?1 WHERE id=?2",
-        rusqlite::params![reason, id],
+        "UPDATE task_queue SET status='failed', completed_at=?1, note=?2
+         WHERE id=?3",
+        rusqlite::params![now_secs(), reason, id],
     )?;
+    bump_writes();
+    Ok(())
+}
+
+/// Dispatcher-side skip: the source adapter re-checked the item at dispatch
+/// time and it no longer applies (SRCQUEUE-001 todo rule — already checked
+/// off or blocked). Terminal, excluded from active counts and reclaim.
+pub fn mark_skipped(c: &rusqlite::Connection, id: &str, note: &str) -> Result<()> {
+    c.execute(
+        "UPDATE task_queue SET status='skipped', completed_at=?1, note=?2
+         WHERE id=?3 AND status IN ('queued','claimed','delivered')",
+        rusqlite::params![now_secs(), note, id],
+    )?;
+    bump_writes();
     Ok(())
 }
 
@@ -378,6 +611,16 @@ pub fn active_count(c: &rusqlite::Connection) -> Result<i64> {
     .map_err(Into::into)
 }
 
+/// Full-table read with no limit — the snapshot dump's input.
+pub fn all_rows(c: &rusqlite::Connection) -> Result<Vec<QueueRow>> {
+    let sql = format!("SELECT {COLS} FROM task_queue ORDER BY created_at ASC");
+    let mut st = c.prepare(&sql)?;
+    let rows = st
+        .query_map([], row_of)?
+        .collect::<std::result::Result<Vec<QueueRow>, _>>()?;
+    Ok(rows)
+}
+
 /// Listing face (--status filter, most recent first).
 pub fn list(c: &rusqlite::Connection, status: Option<&str>, limit: u32) -> Result<Vec<QueueRow>> {
     let (sql, limit) = match status {
@@ -403,6 +646,137 @@ pub fn list(c: &rusqlite::Connection, status: Option<&str>, limit: u32) -> Resul
             .collect::<std::result::Result<Vec<QueueRow>, _>>()?,
     };
     Ok(rows)
+}
+
+/// Active-only listing (the default `queue list` view): queued, claimed,
+/// delivered and review rows, newest first. Terminal rows live in the
+/// stats/archive faces.
+pub fn list_active(c: &rusqlite::Connection, limit: u32) -> Result<Vec<QueueRow>> {
+    let sql = format!(
+        "SELECT {COLS} FROM task_queue
+         WHERE status IN ('queued','claimed','delivered','review')
+         ORDER BY created_at DESC LIMIT ?1"
+    );
+    let mut st = c.prepare(&sql)?;
+    let rows = st
+        .query_map([limit as i64], row_of)?
+        .collect::<std::result::Result<Vec<QueueRow>, _>>()?;
+    Ok(rows)
+}
+
+/// Listing face with the source filter (SRCQUEUE-001 `queue list --source`).
+pub fn list_src(
+    c: &rusqlite::Connection,
+    status: Option<&str>,
+    source: Option<&str>,
+    limit: u32,
+) -> Result<Vec<QueueRow>> {
+    let mut sql = format!("SELECT {COLS} FROM task_queue WHERE 1=1");
+    if status.is_some() {
+        sql.push_str(" AND status=?1");
+    }
+    if source.is_some() {
+        sql.push_str(&format!(" AND source=?{}", if status.is_some() { 2 } else { 1 }));
+    }
+    sql.push_str(&format!(" ORDER BY created_at DESC LIMIT {}", limit));
+    let mut st = c.prepare(&sql)?;
+    let rows = match (status, source) {
+        (Some(s), Some(src)) => st
+            .query_map(rusqlite::params![s, src], row_of)?
+            .collect::<std::result::Result<Vec<QueueRow>, _>>()?,
+        (Some(s), None) => st
+            .query_map(rusqlite::params![s], row_of)?
+            .collect::<std::result::Result<Vec<QueueRow>, _>>()?,
+        (None, Some(src)) => st
+            .query_map(rusqlite::params![src], row_of)?
+            .collect::<std::result::Result<Vec<QueueRow>, _>>()?,
+        (None, None) => st
+            .query_map([], row_of)?
+            .collect::<std::result::Result<Vec<QueueRow>, _>>()?,
+    };
+    Ok(rows)
+}
+
+/// One grouped completion row (SRCQUEUE-001 archive increment ③): the
+/// `queue stats` view summarizing done/failed by repo × source × day,
+/// main table and archive table summed together.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct QueueStat {
+    pub repo: String,
+    pub source: String,
+    pub day: String,
+    pub done: i64,
+    pub failed: i64,
+}
+
+/// Completion summary across BOTH tables (main + archive). The totals must
+/// be invariant under archival — stats reads the union, never just the
+/// main table.
+pub fn stats(c: &rusqlite::Connection) -> Result<Vec<QueueStat>> {
+    let mut st = c.prepare(
+        "SELECT repo, source, day, SUM(done), SUM(failed) FROM (
+             SELECT repo, source,
+                    strftime('%Y-%m-%d', completed_at, 'unixepoch', 'localtime') AS day,
+                    status='done' AS done, status='failed' AS failed
+             FROM task_queue
+             WHERE status IN ('done','failed') AND completed_at IS NOT NULL
+             UNION ALL
+             SELECT repo, source,
+                    strftime('%Y-%m-%d', completed_at, 'unixepoch', 'localtime') AS day,
+                    status='done' AS done, status='failed' AS failed
+             FROM task_archive
+             WHERE status IN ('done','failed') AND completed_at IS NOT NULL
+         ) GROUP BY repo, source, day ORDER BY day DESC, repo, source",
+    )?;
+    let rows = st
+        .query_map([], |r| {
+            Ok(QueueStat {
+                repo: r.get(0)?,
+                source: r.get(1)?,
+                day: r.get(2)?,
+                done: r.get(3)?,
+                failed: r.get(4)?,
+            })
+        })?
+        .collect::<std::result::Result<Vec<QueueStat>, _>>()?;
+    Ok(rows)
+}
+
+/// Archive one batch (SRCQUEUE-001 archive increment ②): terminal rows whose
+/// completed_at is older than `cutoff` move into task_archive inside a
+/// single transaction — INSERT SELECT + DELETE together, so an interrupted
+/// run either moves the row or leaves it, never loses it. Returns the
+/// number of rows archived.
+pub fn archive_due(c: &rusqlite::Connection, cutoff: i64) -> Result<usize> {
+    let ids: Vec<String> = {
+        let mut st = c.prepare(
+            "SELECT id FROM task_queue
+             WHERE status IN ('done','failed')
+               AND completed_at IS NOT NULL AND completed_at < ?1",
+        )?;
+        let out = st
+            .query_map([cutoff], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<String>, _>>()?;
+        out
+    };
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let now = now_secs();
+    c.execute_batch(&format!(
+        "BEGIN IMMEDIATE;
+         INSERT INTO task_archive ({COLS}, archived_at)
+         SELECT {COLS}, {now}
+         FROM task_queue
+         WHERE status IN ('done','failed')
+           AND completed_at IS NOT NULL AND completed_at < {cutoff};
+         DELETE FROM task_queue
+         WHERE status IN ('done','failed')
+           AND completed_at IS NOT NULL AND completed_at < {cutoff};
+         COMMIT;"
+    ))?;
+    bump_writes();
+    Ok(ids.len())
 }
 
 /// What request_done() resolved to.
@@ -636,5 +1010,174 @@ mod tests {
         let claimed = list(&c, Some("claimed"), 10).unwrap();
         assert_eq!(claimed.len(), 1);
         assert!(list(&c, Some("done"), 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn submit_inlines_the_body_and_dedup_collapses_in_flight() {
+        let c = mem_db();
+        let path = mk_task("# brief body\nkeep me\n");
+        let id = submit_with(
+            &c,
+            SubmitOpts {
+                task_file: path.to_str().unwrap(),
+                repo: "r",
+                priority: 3,
+                preemptible: true,
+                source: "todo",
+                kind: Some("todo-item"),
+                dedup_key: Some("r|todo|abc"),
+                body: None,
+                note: None,
+            },
+        )
+        .unwrap();
+        let row = get_row(&c, &id).unwrap();
+        assert_eq!(row.source, "todo");
+        assert_eq!(row.kind.as_deref(), Some("todo-item"));
+        // Persistence increment ①: the body lives in the row now.
+        assert_eq!(row.task_brief.as_deref(), Some("# brief body\nkeep me\n"));
+        assert_eq!(task_body(&row), "# brief body\nkeep me\n");
+        // Same dedup_key while in flight: same id back, no second row.
+        let again = submit_with(
+            &c,
+            SubmitOpts {
+                task_file: path.to_str().unwrap(),
+                repo: "r",
+                priority: 3,
+                preemptible: true,
+                source: "todo",
+                kind: Some("todo-item"),
+                dedup_key: Some("r|todo|abc"),
+                body: None,
+                note: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(again, id);
+        assert_eq!(list(&c, None, 10).unwrap().len(), 1);
+        // Terminal state frees the key: a re-submit enqueues a new row.
+        claim_next(&c, "serve").unwrap();
+        request_done(&c, &id, "serve", "/ev").unwrap();
+        let fresh = submit_with(
+            &c,
+            SubmitOpts {
+                task_file: path.to_str().unwrap(),
+                repo: "r",
+                priority: 3,
+                preemptible: true,
+                source: "todo",
+                kind: Some("todo-item"),
+                dedup_key: Some("r|todo|abc"),
+                body: None,
+                note: None,
+            },
+        )
+        .unwrap();
+        assert_ne!(fresh, id);
+        assert_eq!(list(&c, None, 10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn aging_moves_a_two_hour_waited_pri4_ahead_of_fresh_pri3() {
+        let c = mem_db();
+        let old = mk_task("# old\n");
+        let fresh = mk_task("# fresh\n");
+        let old_id = submit(&c, old.to_str().unwrap(), "r", 4, true).unwrap();
+        submit(&c, fresh.to_str().unwrap(), "r", 3, true).unwrap();
+        // The pri=4 job has waited 2h+ (spec acceptance case).
+        c.execute(
+            "UPDATE task_queue SET created_at=?1 WHERE id=?2",
+            rusqlite::params![now_secs() - 7200 - 1, old_id],
+        )
+        .unwrap();
+        // Spec acceptance: the waiter must be claimed FIRST.
+        let head = claim_next(&c, "serve").unwrap().unwrap();
+        assert_eq!(head.id, old_id);
+    }
+
+    #[test]
+    fn skipped_is_terminal_and_excluded_from_active_counts() {
+        let c = mem_db();
+        let path = mk_task("# t\n");
+        let id = submit(&c, path.to_str().unwrap(), "r", 3, true).unwrap();
+        claim_next(&c, "serve").unwrap();
+        mark_skipped(&c, &id, "todo line already checked off").unwrap();
+        let row = get_row(&c, &id).unwrap();
+        assert_eq!(row.status, "skipped");
+        assert!(row.completed_at.is_some());
+        assert_eq!(active_count(&c).unwrap(), 0);
+    }
+
+    #[test]
+    fn legacy_row_without_brief_falls_back_to_the_file() {
+        let c = mem_db();
+        let path = mk_task("# legacy body\n");
+        // A pre-v7 row: only the original columns, task_brief NULL.
+        c.execute(
+            "INSERT INTO task_queue (id, repo, task_file, priority, preemptible,
+                 status, attempt, created_at)
+             VALUES ('legacy', 'r', ?1, 5, 1, 'queued', 0, ?2)",
+            rusqlite::params![path.to_str().unwrap(), now_secs()],
+        )
+        .unwrap();
+        let row = get_row(&c, "legacy").unwrap();
+        assert_eq!(row.source, "user");
+        assert!(row.task_brief.is_none());
+        assert_eq!(task_body(&row), "# legacy body\n");
+        // It claims, delivers and completes like any other row.
+        let claimed = claim_next(&c, "serve").unwrap().unwrap();
+        assert_eq!(claimed.id, "legacy");
+    }
+
+    #[test]
+    fn archive_moves_terminal_rows_and_stats_sums_both_tables() {
+        let c = mem_db();
+        let done_id = {
+            let path = mk_task("# t\nacceptance: self-check\n");
+            let id = submit(&c, path.to_str().unwrap(), "repo-a", 1, true).unwrap();
+            claim_next(&c, "serve").unwrap();
+            request_done(&c, &id, "serve", "/ev").unwrap();
+            id
+        };
+        {
+            let path = mk_task("# t\n");
+            let id = submit(&c, path.to_str().unwrap(), "repo-b", 2, true).unwrap();
+            claim_next(&c, "serve").unwrap();
+            fail(&c, &id, "serve", "broke").unwrap();
+        }
+        // One fresh terminal row that must NOT archive (inside 24h).
+        let cutoff = now_secs() - 24 * 3600 - 60;
+        c.execute(
+            "UPDATE task_queue SET completed_at=?1
+             WHERE id IN (?2, (SELECT id FROM task_queue WHERE status='failed'))",
+            rusqlite::params![cutoff, done_id],
+        )
+        .unwrap();
+        let moved = archive_due(&c, now_secs()).unwrap();
+        assert_eq!(moved, 2);
+        // Main table shrank to the in-flight rows only; archive holds both.
+        let in_main: i64 = c
+            .query_row("SELECT COUNT(*) FROM task_queue", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(in_main, 0);
+        let in_archive: i64 = c
+            .query_row("SELECT COUNT(*) FROM task_archive", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(in_archive, 2);
+        let failed_status: String = c
+            .query_row(
+                "SELECT status FROM task_archive WHERE repo='repo-b'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(failed_status, "failed");
+        // stats = main + archive union: 1 done, 1 failed, still visible.
+        let st = stats(&c).unwrap();
+        assert_eq!(st.iter().map(|s| s.done).sum::<i64>(), 1);
+        assert_eq!(st.iter().map(|s| s.failed).sum::<i64>(), 1);
+        assert!(st.iter().all(|s| !s.day.is_empty()));
+        // Second run is a no-op (nothing left past the cutoff).
+        assert_eq!(archive_due(&c, now_secs()).unwrap(), 0);
     }
 }

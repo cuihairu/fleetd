@@ -1,6 +1,8 @@
 //! fleetd-scheduler: events HTTP face, scheduler, headless runs, MCP, pyhost, SCM.
 //! 服务器面层——依赖 fleetd-core 的账本/派单原语。
 
+#[cfg(target_os = "windows")]
+pub mod afunix_win;
 pub mod attach;
 pub mod events;
 pub mod headless;
@@ -10,8 +12,7 @@ pub mod presence;
 pub mod pyhost;
 pub mod scheduler;
 pub mod selfupdate;
+pub mod sources;
 pub mod watch;
-#[cfg(target_os = "windows")]
-pub mod afunix_win;
 // The Windows SCM face moved to the `service` crate with the 2026-11-27
 // split; it is declared there (cfg-gated), not here.

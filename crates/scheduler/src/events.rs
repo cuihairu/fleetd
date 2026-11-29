@@ -70,8 +70,10 @@ pub fn parse_body(raw: &str) -> Result<SeatEvent> {
 
 /// R5 auto-continuation (2026-11-29 用户令「优先把 fleet 功能开发完成」):
 /// when a seat completes a round and its repo still has actionable todo
-/// items, submit the next item as a queued job automatically. Returns
-/// Some(job_id) when a follow-up was enqueued.
+/// items, submit the next item as a queued job automatically (now through
+/// the TodoSource adapter — SRCQUEUE-001: inline body, dedup on the item's
+/// hash, dispatch-time staleness re-check). Returns Some(job_id) when a
+/// follow-up was enqueued.
 fn auto_continue(c: &rusqlite::Connection, seat: &str, open: i64, blocked: i64) -> Option<String> {
     if open <= 0 || open <= blocked {
         return None; // nothing actionable
@@ -81,30 +83,8 @@ fn auto_continue(c: &rusqlite::Connection, seat: &str, open: i64, blocked: i64) 
         .join("todo.md");
     let content = std::fs::read_to_string(&todo).ok()?;
     // First non-blocked open item, verbatim, becomes the task body.
-    let item = content
-        .lines()
-        .find(|l| {
-            let t = l.trim();
-            t.starts_with("- [ ]")
-                && !t.to_lowercase().contains("blocked")
-                && !t.contains("⛔")
-                && !t.contains("阻塞")
-        })?
-        .trim()
-        .to_string();
-    // Materialize a task file the queue can hand to dispatch.
-    let dir = std::path::Path::new("/home/cui/.fleetd/queue");
-    std::fs::create_dir_all(dir).ok()?;
-    let task_file = dir.join(format!("auto-{}.md", std::process::id()));
-    std::fs::write(
-        &task_file,
-        format!(
-            "继续 {seat} todo.md 的下一项（自动续派,RELIABILITY R5）:\n\n{item}\n"
-        ),
-    )
-    .ok()?;
-    let id = store::queue::submit(&c, task_file.to_string_lossy().as_ref(), seat, 3, true).ok()?;
-    Some(id)
+    let item = crate::sources::first_actionable(&content)?;
+    crate::sources::submit_todo(c, seat, &item).ok()
 }
 
 /// Ingest one event into the ledger and return the verdict.

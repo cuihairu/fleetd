@@ -7,5 +7,6 @@ pub mod ledger;
 pub mod notify;
 pub mod oplog;
 pub mod queue;
-pub mod watch;
+pub mod queue_snapshot;
 pub mod resources;
+pub mod watch;

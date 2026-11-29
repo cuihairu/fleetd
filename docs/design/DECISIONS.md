@@ -52,3 +52,11 @@
 
 ## D-10 大文件红线（有效，2026-11-26 用户令）
 - 单文件 >2000 行须按职责拆分；>4000 行禁新增
+
+## D-11 统一任务队列四源与持久化（SRCQUEUE-001，有效 2026-11-30）
+- 一切排队走 task_queue；四源：user(CLI 默认 pri 1)/todo(pri 3, 派发时复核失效行落 skipped)/ci(主干红 2 分支红 3, 每仓 10 分钟限 1 条)/security(confirmed pri 0 不可抢占, suspected pri 2 带备注, 未知字段整单拒绝)
+- 去重：同 dedup_key 且 queued/claimed/delivered 在途 → 返回已有 id；review/终态释放 key
+- 老化：每等 2h 有效优先级升半级(floor 语义, 只影响排序不减到负)，饿单最终插队
+- 正文内联 task_brief 列，submit 即写，dispatch 读库不读外部文件(外部文件仅来源备注)；NULL 回退读文件兼容存量
+- 双层持久化：300s 或 50 写 dump 全表快照(bgsave 临时文件+原子 rename)；serve 启动探主库损坏(查表 b-tree 非 COUNT)自动恢复，深损把库改名 .corrupt-<ts> 旁置重建
+- 归档：终态写 completed_at(INTEGER epoch, 与 created_at 家族一致)；archive job 每 1h 迁超 24h 终态行入 task_archive(事务内)；queue list 默认活跃 --archive 翻归档，stats 按 repo×source×日 汇总两表合计

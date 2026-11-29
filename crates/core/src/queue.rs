@@ -59,6 +59,19 @@ pub fn dead_letter(attempt_after_increment: i64) -> bool {
     attempt_after_increment >= MAX_ATTEMPTS
 }
 
+/// Starvation aging (SRCQUEUE-001): the effective ordering priority drops
+/// half a level for every full 2h a job has waited, floored to an int.
+/// Stored priority never changes — this only feeds claim ordering, where
+/// ties fall back to created_at ASC so the older (longer-waiting) job wins.
+/// A pri=4 job that has waited 2h therefore orders as 3 and, on the tie,
+/// ahead of a freshly submitted pri=3.
+pub fn effective_priority(priority: i64, created_at: i64, now: i64) -> i64 {
+    let waited_secs = (now - created_at).max(0);
+    let two_hour_steps = waited_secs / 7200;
+    let aged = priority as f64 - 0.5 * two_hour_steps as f64;
+    aged.floor().max(0.0) as i64
+}
+
 /// What the dispatcher should do about a waiting high-priority job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreemptAction {
@@ -251,5 +264,23 @@ mod tests {
                 victim: "pinned".into()
             }
         );
+    }
+
+    #[test]
+    fn aging_halves_every_two_hours_and_floor_keeps_half_steps_visible() {
+        let now = 1_000_000;
+        // Fresh job: no aging.
+        assert_eq!(effective_priority(4, now, now), 4);
+        // Spec acceptance: 2h-waited pri=4 orders at 3 — tied with a fresh
+        // pri=3, where created_at ASC then puts the waiter first.
+        assert_eq!(effective_priority(4, now - 7200, now), 3);
+        // 4h: a full level. 6h: 1.5 levels floor to 2.
+        assert_eq!(effective_priority(4, now - 14_400, now), 3);
+        assert_eq!(effective_priority(4, now - 21_600, now), 2);
+        // Under 2h nothing moves; aging never goes negative.
+        assert_eq!(effective_priority(4, now - 7199, now), 4);
+        assert_eq!(effective_priority(0, now - 86_400, now), 0);
+        // Future timestamp (clock skew) must not create urgency.
+        assert_eq!(effective_priority(4, now + 3600, now), 4);
     }
 }

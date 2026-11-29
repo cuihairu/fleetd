@@ -58,7 +58,7 @@ pub const META_SCHEMA_VERSION: &str = "schema_version";
 pub const META_SCHEMA_HISTORY: &str = "schema_history";
 
 /// Latest schema version this binary knows how to write and read.
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// Baseline tables (schema v1). CREATE IF NOT EXISTS everywhere: v1 runs
 /// over both fresh databases and pre-versioning legacy databases, where the
@@ -277,6 +277,73 @@ fn m6_task_watch(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// m7 (SRCQUEUE-001 + persistence increments, 2026-11-30): task_queue gains
+/// the four-source plane (source/kind/dedup_key), the inline task body
+/// (task_brief — dispatch reads the row, the external file is only a source
+/// note) and the terminal timestamp (completed_at, stamped on done/failed).
+/// `task_archive` mirrors the table plus archived_at for rows whose
+/// terminal state is older than 24h (the queue-archive job moves them
+/// inside one transaction). In-flight legacy rows get their brief backfilled
+/// from the readable file; unreadable files stay NULL and dispatch falls
+/// back to the path, so nothing breaks on a machine where /tmp is gone.
+fn m7_queue_persistence(c: &Connection) -> Result<()> {
+    for col in [
+        "source TEXT NOT NULL DEFAULT 'user'",
+        "kind TEXT",
+        "dedup_key TEXT",
+        "task_brief TEXT",
+        "completed_at INTEGER",
+    ] {
+        add_column_if_missing(c, "task_queue", col)?;
+    }
+    c.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_task_queue_dedup
+             ON task_queue(dedup_key, status);
+         CREATE TABLE IF NOT EXISTS task_archive (
+            id TEXT PRIMARY KEY,
+            repo TEXT,
+            task_file TEXT NOT NULL,
+            priority INTEGER NOT NULL DEFAULT 5,
+            preemptible INTEGER NOT NULL DEFAULT 1,
+            status TEXT NOT NULL DEFAULT 'queued',
+            claimed_by TEXT,
+            claimed_at INTEGER,
+            heartbeat_at INTEGER,
+            attempt INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            evidence_path TEXT,
+            note TEXT,
+            source TEXT NOT NULL DEFAULT 'user',
+            kind TEXT,
+            dedup_key TEXT,
+            task_brief TEXT,
+            completed_at INTEGER,
+            archived_at INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_task_archive_dedup
+             ON task_archive(dedup_key, status);",
+    )?;
+    let pending: Vec<(String, String)> = {
+        let mut st =
+            c.prepare("SELECT id, task_file FROM task_queue WHERE task_brief IS NULL")?;
+        let out = st
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        out
+    };
+    for (id, file) in pending {
+        if let Ok(brief) = std::fs::read_to_string(&file) {
+            if !brief.is_empty() {
+                c.execute(
+                    "UPDATE task_queue SET task_brief=?1 WHERE id=?2",
+                    rusqlite::params![brief, id],
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The ordered migration list. New schema changes append entries with
 /// version = previous + 1; existing entries are frozen history.
 static MIGRATIONS: &[Migration] = &[
@@ -309,6 +376,12 @@ static MIGRATIONS: &[Migration] = &[
         version: 6,
         description: "task_watch: per-task watchdog state (progress head, stall count)",
         up: m6_task_watch,
+    },
+    Migration {
+        version: 7,
+        description: "task_queue: four-source columns (source/kind/dedup_key) + inline \
+                      task_brief + completed_at; task_archive table",
+        up: m7_queue_persistence,
     },
 ];
 

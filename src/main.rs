@@ -660,7 +660,19 @@ fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
              [fleetd-job] liveness: fleetd queue heartbeat {} <seat>\n\n",
             job.id, job.repo, job.id, job.id
         );
-        let original = std::fs::read_to_string(&job.task_file).unwrap_or_default();
+        // TodoSource dispatch-time re-check (SRCQUEUE-001): the line may
+        // have been checked off or blocked since the scan — stale items
+        // land skipped, never re-dispatched.
+        if job.source == "todo"
+            && !scheduler::sources::todo_still_actionable(&job.repo, &store::queue::task_body(&job))
+        {
+            store::queue::mark_skipped(c, &job.id, "todo line no longer actionable at dispatch")?;
+            eprintln!("QUEUE skip: {} (todo item stale)", job.id);
+            continue;
+        }
+        // The inline brief is the body of truth (persistence increment ①):
+        // dispatch works even after the original file path is gone.
+        let original = store::queue::task_body(&job);
         let tmp = dirs::home_dir()
             .unwrap_or_else(|| std::path::PathBuf::from("."))
             .join(".fleetd/queue")
@@ -902,7 +914,7 @@ fn main() -> Result<()> {
                     fleetd_core::context::check_context(task_file, repo)?;
                     let priority = flag("--priority")
                         .and_then(|v| v.parse::<i64>().ok())
-                        .unwrap_or(5);
+                        .unwrap_or(1);
                     let preemptible = !args.iter().any(|a| a == "--no-preempt");
                     let id = store::queue::submit(&c, task_file, repo, priority, preemptible)?;
                     // FLEETD-TASKWATCH-001: submit registers its own
@@ -938,9 +950,9 @@ fn main() -> Result<()> {
                                 "[fleetd-job] liveness: fleetd queue heartbeat {} {seat}",
                                 job.id
                             );
-                            if let Ok(text) = std::fs::read_to_string(&job.task_file) {
-                                println!("{text}");
-                            }
+                            // The inline brief is the body of truth; the
+                            // file is only a fallback for pre-v7 rows.
+                            println!("{}", store::queue::task_body(&job));
                         }
                         None => println!("NO-JOB"),
                     }
@@ -1015,25 +1027,134 @@ fn main() -> Result<()> {
                     println!("HEARTBEAT {id}");
                 }
                 Some("list") => {
-                    let status = flag("--status");
                     let limit = flag("-n").and_then(|v| v.parse::<u32>().ok()).unwrap_or(20);
-                    for job in store::queue::list(&c, status.as_deref(), limit)? {
+                    let repo = flag("--repo");
+                    let source = flag("--source");
+                    if args.iter().any(|a| a == "--archive") {
+                        // SRCQUEUE-001 archive increment ③: the terminal
+                        // history lives in task_archive.
+                        let since = flag("--since");
+                        let rows = store::queue::archive_rows(
+                            &c,
+                            repo.as_deref(),
+                            source.as_deref(),
+                            since.as_deref(),
+                            limit,
+                        )?;
+                        if rows.is_empty() {
+                            println!("(archive empty for this filter)");
+                        }
+                        for job in rows {
+                            println!(
+                                "{} src={} pri={} {} at={} ev={}",
+                                job.id,
+                                job.source,
+                                job.priority,
+                                job.status,
+                                job.completed_at
+                                    .and_then(|t| {
+                                        chrono::DateTime::from_timestamp(t, 0).map(|d| {
+                                            d.with_timezone(&chrono::Local)
+                                                .format("%Y-%m-%d %H:%M")
+                                                .to_string()
+                                        })
+                                    })
+                                    .unwrap_or_else(|| "-".to_string()),
+                                job.evidence_path.as_deref().unwrap_or("-")
+                            );
+                        }
+                    } else {
+                        // Default view: active rows only (SRCQUEUE-001);
+                        // --status opts into a specific slice.
+                        let status = flag("--status");
+                        let rows = if status.is_some() || source.is_some() {
+                            store::queue::list_src(
+                                &c,
+                                status.as_deref(),
+                                source.as_deref(),
+                                limit,
+                            )?
+                        } else {
+                            store::queue::list_active(&c, limit)?
+                        };
+                        for job in rows {
+                            println!(
+                                "{} src={} pri={} att={} {} by={} ev={}",
+                                job.id,
+                                job.source,
+                                job.priority,
+                                job.attempt,
+                                job.status,
+                                job.claimed_by.as_deref().unwrap_or("-"),
+                                job.evidence_path.as_deref().unwrap_or("-")
+                            );
+                        }
+                    }
+                }
+                // SRCQUEUE-001 archive increment ③: completion summary by
+                // repo × source × day, main table + archive summed.
+                Some("stats") => {
+                    println!(
+                        "{:<12} {:<10} {:<12} {:>6} {:>7}",
+                        "REPO", "SOURCE", "DAY", "DONE", "FAILED"
+                    );
+                    for s in store::queue::stats(&c)? {
                         println!(
-                            "{} pri={} att={} {} by={} ev={}",
-                            job.id,
-                            job.priority,
-                            job.attempt,
-                            job.status,
-                            job.claimed_by.as_deref().unwrap_or("-"),
-                            job.evidence_path.as_deref().unwrap_or("-")
+                            "{:<12} {:<10} {:<12} {:>6} {:>7}",
+                            s.repo, s.source, s.day, s.done, s.failed
                         );
                     }
+                }
+                // Persistence increment ②: the RDB-style snapshot job body
+                // (fleetd job `queue-snapshot` runs this every 1m; the
+                // 300s/50-write gate lives inside).
+                Some("snapshot-tick") => {
+                    let line = store::queue_snapshot::snapshot_tick(&c)?;
+                    println!("SNAPSHOT {line}");
+                }
+                // Archive increment ②: move terminal rows older than 24h
+                // into task_archive inside one transaction.
+                Some("archive-tick") => {
+                    let cutoff = store::queue::now_secs_pub() - 24 * 3600;
+                    let moved = store::queue::archive_due(&c, cutoff)?;
+                    println!("ARCHIVED {moved}");
+                }
+                // SRCQUEUE-001 CiSource: `fleetd queue sync-ci <repo>`.
+                Some("sync-ci") => {
+                    let repo = args
+                        .get(3)
+                        .context("usage: fleetd queue sync-ci <repo>")?;
+                    let id = scheduler::sources::sync_ci(&c, repo)?;
+                    println!("QUEUED id={id} repo={repo} source=ci");
+                }
+                // SRCQUEUE-001 SecuritySource: `fleetd queue ingest-security
+                // <file|->` (stdin when -).
+                Some("ingest-security") => {
+                    use std::io::Read;
+                    let target = args.get(3).context(
+                        "usage: fleetd queue ingest-security <file|->  (repo via --repo <name>, default local)",
+                    )?;
+                    let repo = flag("--repo").unwrap_or_else(|| "local".to_string());
+                    let text = if target == "-" {
+                        let mut buf = String::new();
+                        std::io::stdin().read_to_string(&mut buf)?;
+                        buf
+                    } else {
+                        std::fs::read_to_string(target)
+                            .with_context(|| format!("read {target}"))?
+                    };
+                    let id = scheduler::sources::ingest_security(&c, &repo, &text)?;
+                    println!("QUEUED id={id} repo={repo} source=security");
                 }
                 _ => println!(
                     "fleetd queue: submit <task.md> <repo> [--priority N] [--no-preempt] | \
                      claim <seat> | done <id> <seat> --evidence <path> | \
                      fail <id> <seat> <reason> | review <id> pass|fail [--note s] | \
-                     heartbeat <id> <seat> | list [--status s] [-n N]"
+                     heartbeat <id> <seat> | \
+                     list [--status s] [--source s] [-n N] | \
+                     list --archive [--repo r] [--source s] [--since YYYY-MM-DD] [-n N] | \
+                     stats | sync-ci <repo> | ingest-security <file|-> [--repo r] | \
+                     snapshot-tick | archive-tick"
                 ),
             }
         }
@@ -2788,6 +2909,15 @@ fn main() -> Result<()> {
 /// loopback < config `[serve] bind` < CLI flags. Config load is best-effort —
 /// serve must not depend on fleet.toml being valid.
 fn run_serve_cli(args: &[String]) -> Result<()> {
+    // Queue durability gate (SRCQUEUE-001 persistence increment ②): before
+    // any other face touches the ledger, probe task_queue through a raw
+    // connection — a corrupt table recovers from the newest snapshot here,
+    // at boot, while no other connection holds the db.
+    match store::queue_snapshot::restore_if_corrupt() {
+        Ok(true) => eprintln!("fleetd serve: task queue recovered from snapshot"),
+        Ok(false) => {}
+        Err(e) => eprintln!("fleetd serve: queue corruption probe skipped: {e:#}"),
+    }
     let mut port: u16 = 3790;
     let mut bind = "127.0.0.1".to_string();
     let parse_bind = |b: &str| -> Option<(String, u16)> {
@@ -2832,6 +2962,32 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
                 scheduler::jobs::tick(&c)
             });
         });
+        // Built-in queue jobs (SRCQUEUE-001 persistence + archive): the
+        // RDB-style snapshot (300s or 50 writes, gated inside) and the
+        // 24h-terminal archiver. job_add upserts, so the command's exe
+        // path refreshes on every boot — a selfupdate never leaves the
+        // cron pointing at a dead binary.
+        if let Ok(c) = store::ledger::open() {
+            let exe = std::env::current_exe()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| "fleetd".to_string());
+            if let Err(e) = scheduler::jobs::job_add(
+                &c,
+                "queue-snapshot",
+                "every 1m",
+                &format!("{exe} queue snapshot-tick"),
+            ) {
+                eprintln!("fleetd serve: queue-snapshot job registration failed: {e:#}");
+            }
+            if let Err(e) = scheduler::jobs::job_add(
+                &c,
+                "queue-archive",
+                "every 60m",
+                &format!("{exe} queue archive-tick"),
+            ) {
+                eprintln!("fleetd serve: queue-archive job registration failed: {e:#}");
+            }
+        }
         // Global task queue loop (FLEETD-QUEUE-001): every 5 s reclaim
         // dead claims and drain the queue by priority. Shares the
         // scheduler kill switch; ships without fleet.toml simply skip it.

@@ -231,7 +231,9 @@ fn declared_evidence(row: &task_queue::QueueRow) -> Option<String> {
             return Some(p.to_string());
         }
     }
-    let text = std::fs::read_to_string(&row.task_file).ok()?;
+    // Inline brief first (SRCQUEUE-001 persistence): the task text lives
+    // in the row; the file path is only a fallback for pre-v7 rows.
+    let text = task_queue::task_body(row);
     fleetd_core::gate::parse_evidence(&text)
 }
 
