@@ -13,6 +13,7 @@ pub mod hostexec;
 pub mod machine;
 pub mod presence;
 pub mod queue;
+pub mod reviewer;
 pub mod singleinstance;
 pub mod schedule;
 pub mod topology;
