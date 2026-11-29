@@ -338,6 +338,43 @@ pub fn hash8(s: &str) -> String {
     format!("{:08x}", (h & 0xffff_ffff) as u32)
 }
 
+/// Run with automatic reconnect retries (D-14, 2026-11-29 user order:
+/// "断线了立马重新连接"): flapping ZT/LAN links get an immediate 3-attempt
+/// retry ladder (2s/5s/15s backoff) so a short link outage no longer fails
+/// the operation. Only connection-class failures retry — a command that
+/// genuinely ran and exited non-zero is returned as-is.
+pub fn run_with_retry(host: &Host, cmd: &str, timeout_secs: u64) -> Result<RunOutcome> {
+    let mut last: Option<anyhow::Error> = None;
+    for (attempt, delay) in [0u64, 2, 5, 15].into_iter().enumerate() {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_secs(delay));
+        }
+        match run_checked(host, cmd, timeout_secs) {
+            Ok(out) => return Ok(out),
+            Err(e) => {
+                let msg = format!("{e:#}");
+                let conn_failure = msg.contains("timed out")
+                    || msg.contains("TIMEOUT")
+                    || msg.contains("No route")
+                    || msg.contains("Connection refused")
+                    || msg.contains("Connection closed")
+                    || msg.contains("unreachable");
+                if !conn_failure {
+                    return Err(e);
+                }
+                eprintln!(
+                    "host retry {}/3 on {} (link flap): {}",
+                    attempt + 1,
+                    host.name,
+                    msg.lines().next().unwrap_or("")
+                );
+                last = Some(e);
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| anyhow::anyhow!("retry exhausted")))
+}
+
 // ---------------------------------------------------------------------------
 // file transfer (put/get) — scp wrappers with path conventions
 // ---------------------------------------------------------------------------

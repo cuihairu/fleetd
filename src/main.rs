@@ -1222,7 +1222,8 @@ fn main() -> Result<()> {
                         .context("usage: fleetd host run <host> <cmd...>")?)?;
                     let cmd = rest[1..].join(" ");
                     anyhow::ensure!(!cmd.is_empty(), "empty command");
-                    let out = fleetd_core::hostexec::run(&host, &cmd, timeout)?;
+                    // D-14: auto-reconnect on flapping links (2s/5s/15s ladder)
+                    let out = fleetd_core::hostexec::run_with_retry(&host, &cmd, timeout)?;
                     let combined = if out.stderr.is_empty() {
                         out.stdout.clone()
                     } else {
