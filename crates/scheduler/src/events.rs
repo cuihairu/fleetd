@@ -68,6 +68,45 @@ pub fn parse_body(raw: &str) -> Result<SeatEvent> {
     Ok(ev)
 }
 
+/// R5 auto-continuation (2026-11-29 用户令「优先把 fleet 功能开发完成」):
+/// when a seat completes a round and its repo still has actionable todo
+/// items, submit the next item as a queued job automatically. Returns
+/// Some(job_id) when a follow-up was enqueued.
+fn auto_continue(c: &rusqlite::Connection, seat: &str, open: i64, blocked: i64) -> Option<String> {
+    if open <= 0 || open <= blocked {
+        return None; // nothing actionable
+    }
+    let todo = std::path::Path::new("/home/cui/workspaces")
+        .join(seat)
+        .join("todo.md");
+    let content = std::fs::read_to_string(&todo).ok()?;
+    // First non-blocked open item, verbatim, becomes the task body.
+    let item = content
+        .lines()
+        .find(|l| {
+            let t = l.trim();
+            t.starts_with("- [ ]")
+                && !t.to_lowercase().contains("blocked")
+                && !t.contains("⛔")
+                && !t.contains("阻塞")
+        })?
+        .trim()
+        .to_string();
+    // Materialize a task file the queue can hand to dispatch.
+    let dir = std::path::Path::new("/home/cui/.fleetd/queue");
+    std::fs::create_dir_all(dir).ok()?;
+    let task_file = dir.join(format!("auto-{}.md", std::process::id()));
+    std::fs::write(
+        &task_file,
+        format!(
+            "继续 {seat} todo.md 的下一项（自动续派,RELIABILITY R5）:\n\n{item}\n"
+        ),
+    )
+    .ok()?;
+    let id = store::queue::submit(&c, task_file.to_string_lossy().as_ref(), seat, 3, true).ok()?;
+    Some(id)
+}
+
 /// Ingest one event into the ledger and return the verdict.
 pub fn ingest(raw: &str) -> Result<String> {
     let ev = parse_body(raw)?;
@@ -95,9 +134,18 @@ pub fn ingest_and_dispatch(raw: &str, auto: bool) -> Result<(String, String)> {
     // No queued tag source yet (queue lands later); nudge todo when open.
     let decision =
         fleetd_core::dispatcher::decide(v, open, blocked, None, dirty, true, true, false);
+    // R5 execution (2026-11-29 用户令): when a round completes and the repo
+    // still has actionable todo items, auto-enqueue the next one. This is
+    // the "completion -> continuation" loop that ends manual re-dispatch.
+    let mut executed = String::new();
+    if matches!(v, fleetd_core::verdict::Verdict::Completed) && open > blocked {
+        if let Some(job_id) = auto_continue(&c, &ev.seat, open, blocked) {
+            executed = format!(" auto-queued {job_id}");
+        }
+    }
     let summary = match &decision {
-        fleetd_core::dispatcher::Decision::Noop { reason } => format!("noop: {reason}"),
-        _ => format!("would: {:?}", decision),
+        fleetd_core::dispatcher::Decision::Noop { reason } => format!("noop: {reason}{executed}"),
+        _ => format!("would: {:?}{executed}", decision),
     };
     Ok((verdict.as_str().into(), summary))
 }
