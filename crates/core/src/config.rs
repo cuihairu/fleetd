@@ -262,7 +262,10 @@ mod tests {
     #[test]
     fn zero_running_picks_first() {
         let c = cfg(vec![host("a", 2, "linux"), host("b", 2, "linux")]);
-        assert_eq!(c.pick(&[("a".into(), 0), ("b".into(), 0)]).unwrap().name, "a");
+        assert_eq!(
+            c.pick(&[("a".into(), 0), ("b".into(), 0)]).unwrap().name,
+            "a"
+        );
     }
 
     /// FLEETD-WORKDIR-001 regression: a host absent from `running` is NOT a
