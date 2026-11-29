@@ -1076,14 +1076,34 @@ pub fn serve_on_unix(sock_path: &std::path::Path) -> Result<()> {
     crate::afunix_win::serve(sock_path)
 }
 
-/// Socket 路径约定:~/.fleetd/flagship.sock(全平台同一规则)。
+/// Socket 路径约定(unix=~/.fleetd/flagship.sock;windows=%PROGRAMDATA%\fleetd\
+/// flagship.sock)。windows 不能跟 home:the flagship may run as the
+/// LocalSystem service (systemprofile) while the tray runs as the console
+/// user — those homes differ, ProgramData is the one machine-global spot
+/// both sides agree on (2026-11-29, imac service shape 实测抓到断裂)。
+/// FLEETD_FLAGSHIP_SOCK overrides on every platform.
 pub fn flagship_socket_path() -> std::path::PathBuf {
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .unwrap_or_else(|_| ".".into());
-    std::path::Path::new(&home)
-        .join(".fleetd")
-        .join("flagship.sock")
+    if let Ok(p) = std::env::var("FLEETD_FLAGSHIP_SOCK") {
+        if !p.is_empty() {
+            return std::path::PathBuf::from(p);
+        }
+    }
+    #[cfg(unix)]
+    {
+        let home = std::env::var("HOME")
+            .or_else(|_| std::env::var("USERPROFILE"))
+            .unwrap_or_else(|_| ".".into());
+        std::path::Path::new(&home)
+            .join(".fleetd")
+            .join("flagship.sock")
+    }
+    #[cfg(windows)]
+    {
+        let base = std::env::var("PROGRAMDATA").unwrap_or_else(|_| r"C:\ProgramData".into());
+        std::path::Path::new(&base)
+            .join("fleetd")
+            .join("flagship.sock")
+    }
 }
 
 pub fn serve_on(bind_addr: &str, port: u16) -> Result<()> {

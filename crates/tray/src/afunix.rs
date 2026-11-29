@@ -39,12 +39,13 @@ pub fn socket_path() -> Option<String> {
             return Some(p);
         }
     }
-    let home = std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
-        .ok()?;
+    // Same rule as the serve side (events::flagship_socket_path): the
+    // flagship service runs as LocalSystem, the tray as the console user —
+    // homes differ, so the shared spot is ProgramData, not a profile.
+    let base = std::env::var("PROGRAMDATA").unwrap_or_else(|_| r"C:\ProgramData".into());
     Some(format!(
-        "{}\\.fleetd\\flagship.sock",
-        home.trim_end_matches('\\')
+        "{}\\fleetd\\flagship.sock",
+        base.trim_end_matches('\\')
     ))
 }
 

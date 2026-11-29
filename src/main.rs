@@ -2376,7 +2376,6 @@ fn main() -> Result<()> {
             if args.get(2).map(String::as_str) != Some("status") {
                 anyhow::bail!("usage: fleetd selfupdate <status>");
             }
-            let cfg = FleetConfig::load(None)?;
             println!("{:<14} {:<30} {}", "HOST", "VERSION", "STATE");
             match scheduler::selfupdate::check() {
                 Ok(c) => println!(
@@ -2400,49 +2399,57 @@ fn main() -> Result<()> {
                     format!("origin unreachable: {e:#}"),
                 ),
             }
-            for h in &cfg.hosts {
-                if h.name == "local" {
-                    continue;
-                }
-                let row = match fleetd_core::hostexec::resolve(&cfg, &h.name) {
-                    Ok(host) => {
-                        let cmd = if host.os == "windows" {
-                            r"C:\Users\cui\.fleetd\fleetd.exe --version"
-                        } else {
-                            ".fleetd/fleetd --version"
-                        };
-                        match fleetd_core::hostexec::run(&host, cmd, 15) {
-                            Ok(out) if out.ok() => {
-                                let v = out.stdout.lines().next().unwrap_or("").trim();
-                                format!("{:<14} {:<30} {}", h.name, v, "installed")
-                            }
-                            Ok(out) => format!(
-                                "{:<14} {:<30} {}",
-                                h.name,
-                                "-",
-                                format!(
-                                    "probe failed (exit {})",
-                                    out.exit_code
-                                        .map(|c| c.to_string())
-                                        .unwrap_or_else(|| "?".into())
-                                ),
-                            ),
-                            Err(e) => format!(
-                                "{:<14} {:<30} {}",
-                                h.name,
-                                "-",
-                                format!("unreachable: {e:#}")
-                            ),
-                        }
+            // hosts=[] ships (the imac flagship has exactly that) — an
+            // unreadable config degrades to the local row, it never bails.
+            let loaded = FleetConfig::load(None);
+            if let Err(e) = &loaded {
+                println!("config unreadable ({e:#}) — local row only");
+            }
+            if let Ok(cfg) = loaded {
+                for h in &cfg.hosts {
+                    if h.name == "local" {
+                        continue;
                     }
-                    Err(e) => format!(
-                        "{:<14} {:<30} {}",
-                        h.name,
-                        "-",
-                        format!("resolve failed: {e:#}")
-                    ),
-                };
-                println!("{row}");
+                    let row = match fleetd_core::hostexec::resolve(&cfg, &h.name) {
+                        Ok(host) => {
+                            let cmd = if host.os == "windows" {
+                                r"C:\Users\cui\.fleetd\fleetd.exe --version"
+                            } else {
+                                ".fleetd/fleetd --version"
+                            };
+                            match fleetd_core::hostexec::run(&host, cmd, 15) {
+                                Ok(out) if out.ok() => {
+                                    let v = out.stdout.lines().next().unwrap_or("").trim();
+                                    format!("{:<14} {:<30} {}", h.name, v, "installed")
+                                }
+                                Ok(out) => format!(
+                                    "{:<14} {:<30} {}",
+                                    h.name,
+                                    "-",
+                                    format!(
+                                        "probe failed (exit {})",
+                                        out.exit_code
+                                            .map(|c| c.to_string())
+                                            .unwrap_or_else(|| "?".into())
+                                    ),
+                                ),
+                                Err(e) => format!(
+                                    "{:<14} {:<30} {}",
+                                    h.name,
+                                    "-",
+                                    format!("unreachable: {e:#}")
+                                ),
+                            }
+                        }
+                        Err(e) => format!(
+                            "{:<14} {:<30} {}",
+                            h.name,
+                            "-",
+                            format!("resolve failed: {e:#}")
+                        ),
+                    };
+                    println!("{row}");
+                }
             }
         }
         Some("update") => {
