@@ -46,12 +46,12 @@ fn count_claude(h: &Host) -> Result<usize> {
         }
     } else if h.os == "windows" {
         Command::new("ssh")
-            .args(["-o", "ConnectTimeout=8", &h.ssh])
+            .args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", &h.ssh])
             .arg("tasklist /fi \"imagename eq claude.exe\"")
             .output()?
     } else {
         Command::new("ssh")
-            .args(["-o", "ConnectTimeout=8", &h.ssh])
+            .args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", &h.ssh])
             .arg("pgrep -c claude || true")
             .output()?
     };
@@ -155,7 +155,7 @@ fn detect_os(h: &Host) -> Result<String> {
         return Ok("linux".into());
     }
     let out = Command::new("ssh")
-        .args(["-o", "ConnectTimeout=8", &h.ssh])
+        .args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", &h.ssh])
         .arg("uname -s 2>/dev/null || echo Windows_NT")
         .output()?;
     let s = String::from_utf8_lossy(&out.stdout);
@@ -313,7 +313,7 @@ fn cleanup(cfg: &FleetConfig) -> Result<()> {
                 )
             };
             let _ = Command::new("ssh")
-                .args(["-o", "ConnectTimeout=8", &h.ssh])
+                .args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", &h.ssh])
                 .arg(&cmd)
                 .status();
             println!("{}: cleaned {} (>{}h)", h.name, scratch, h.cleanup_hours);
@@ -527,7 +527,7 @@ fn dispatch_legacy(cfg: &FleetConfig, task_file: &str, repo: &str, gated: &[Stri
             format!("mkdir -p '{}' '{}'", scratch, workdir)
         };
         let _ = Command::new("ssh")
-            .args(["-o", "ConnectTimeout=8", &host.ssh])
+            .args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", &host.ssh])
             .arg(&mkdir_cmd)
             .status();
     }
@@ -548,7 +548,7 @@ fn dispatch_legacy(cfg: &FleetConfig, task_file: &str, repo: &str, gated: &[Stri
         // copy task file then run in workdir
         let remote_path = format!("{}/fleetd-{}.md", scratch, repo);
         let scp_ok = Command::new("scp")
-            .args(["-o", "ConnectTimeout=8", &task_file])
+            .args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", &task_file])
             .arg(format!("{}:{}", host.ssh, remote_path))
             .status()?
             .success();
@@ -578,7 +578,7 @@ fn dispatch_legacy(cfg: &FleetConfig, task_file: &str, repo: &str, gated: &[Stri
             std::fs::write(&launcher_local, launcher)?;
             let launcher_remote = format!("{}/fleetd-{}-launch.ps1", scratch, repo);
             let lscp_ok = Command::new("scp")
-                .args(["-o", "ConnectTimeout=8", &launcher_local.to_string_lossy()])
+                .args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", &launcher_local.to_string_lossy()])
                 .arg(format!("{}:{}", host.ssh, launcher_remote))
                 .status()?
                 .success();
@@ -596,7 +596,7 @@ fn dispatch_legacy(cfg: &FleetConfig, task_file: &str, repo: &str, gated: &[Stri
             )
         };
         let status = Command::new("ssh")
-            .args(["-o", "ConnectTimeout=8", &host.ssh])
+            .args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", &host.ssh])
             .arg(&remote_cmd)
             .status()?;
         if !status.success() {
