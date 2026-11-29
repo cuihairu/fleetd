@@ -694,6 +694,12 @@ fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
 }
 
 fn main() -> Result<()> {
+    // Single-instance lock (D-12, 2026-11-29 用户令): a second serve/tray
+    // must refuse to start — duplicate faces confuse dispatch and the tray.
+    if let Err(reason) = fleetd_core::singleinstance::acquire("serve") {
+        eprintln!("fleetd: {reason}");
+        std::process::exit(75);
+    }
     // SCM dispatch: when started by the Windows service controller
     // (`sc start FleetD` → binPath has --service), main must hand control to
     // the service dispatcher immediately or the 30 s start clock kills us

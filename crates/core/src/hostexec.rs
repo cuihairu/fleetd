@@ -177,15 +177,24 @@ pub fn clean_text(s: &str) -> String {
 /// LogLevel=ERROR suppresses client-side chatter (post-quantum warnings,
 /// MOTD) that would otherwise pollute the cleaned output.
 fn ssh_base(host: &Host) -> Vec<String> {
-    vec![
+    let mut base = vec![
         "-o".into(),
         "ConnectTimeout=8".into(),
         "-o".into(),
         "BatchMode=yes".into(),
         "-o".into(),
         "LogLevel=ERROR".into(),
-        host.ssh.clone(),
-    ]
+    ];
+    // Jump-host routing (D-13, 2026-11-29 user order): `ssh -J bastion target`
+    // when the host declares a jump — used when the direct ZT/LAN path flaps
+    // but the bastion has a stable LAN path to the target (e.g. work-runner
+    // via cuihaitao at 0ms).
+    if !host.jump.is_empty() {
+        base.push("-J".into());
+        base.push(host.jump.clone());
+    }
+    base.push(host.ssh.clone());
+    base
 }
 
 /// Run `cmd` on `host` (ssh for remote, direct process for ssh=="local").
@@ -207,9 +216,12 @@ pub fn run(host: &Host, cmd: &str, timeout_secs: u64) -> Result<RunOutcome> {
         // chcp 65001: remote cmd builtins emit OEM codepage (GBK on zh
         // Windows) — the "mojibake" of the hand-rolled era. UTF-8 codepage
         // applies to this connection only and decodes cleanly.
+        // cmd /c wrapper (2026-11-29): hosts whose default shell is
+        // PowerShell (openclaw) reject cmd syntax (`&&` → AmpersandNotAllowed);
+        // forcing cmd makes the command surface identical across windows hosts.
         let mut c = Command::new("ssh");
         c.args(ssh_base(host));
-        c.arg(format!("chcp 65001>nul & {cmd}"));
+        c.arg(format!("cmd /c \"chcp 65001>nul & {cmd}\""));
         c
     } else {
         let mut c = Command::new("ssh");

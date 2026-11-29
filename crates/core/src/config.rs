@@ -23,6 +23,11 @@ pub struct Host {
     /// Delete scratch entries older than this many hours (0 = never clean).
     #[serde(default)]
     pub cleanup_hours: u64,
+    /// SSH jump host alias (2026-11-29 user order): when direct ZT/LAN paths
+    /// flap, route through a stable bastion (e.g. jump="cuihaitao" reaches
+    /// work-runner over its LAN at 0ms). Empty = direct connect.
+    #[serde(default)]
+    pub jump: String,
 }
 
 fn default_max_concurrent() -> usize {
