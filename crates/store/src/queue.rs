@@ -619,7 +619,7 @@ mod tests {
         assert_eq!(active_count(&c).unwrap(), 0);
         claim_next(&c, "serve").unwrap();
         assert_eq!(active_count(&c).unwrap(), 1);
-        mark_delivered(&c, &id).unwrap();
+        mark_delivered(&c, &id, "serve").unwrap();
         assert_eq!(running_rows(&c).unwrap().len(), 1);
         request_done(&c, &id, "serve", "/ev").unwrap();
         // self-check lands done immediately: no longer active.
