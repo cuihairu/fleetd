@@ -578,7 +578,13 @@ fn dispatch_legacy(cfg: &FleetConfig, task_file: &str, repo: &str, gated: &[Stri
             std::fs::write(&launcher_local, launcher)?;
             let launcher_remote = format!("{}/fleetd-{}-launch.ps1", scratch, repo);
             let lscp_ok = Command::new("scp")
-                .args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", &launcher_local.to_string_lossy()])
+                .args([
+                    "-o",
+                    "ConnectTimeout=8",
+                    "-o",
+                    "BatchMode=yes",
+                    &launcher_local.to_string_lossy(),
+                ])
                 .arg(format!("{}:{}", host.ssh, launcher_remote))
                 .status()?
                 .success();
@@ -890,6 +896,10 @@ fn main() -> Result<()> {
                         std::path::Path::new(task_file).exists(),
                         "task file not found: {task_file}"
                     );
+                    // FLEETD-CTX-001: one seat owns one repo. Refuse a task
+                    // whose body references another repo's workspace before
+                    // it ever enters the queue (the chirp/fishpond mix-up).
+                    fleetd_core::context::check_context(task_file, repo)?;
                     let priority = flag("--priority")
                         .and_then(|v| v.parse::<i64>().ok())
                         .unwrap_or(5);
