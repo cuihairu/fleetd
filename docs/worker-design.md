@@ -1,6 +1,6 @@
 # Worker 节点抽象设计
 
-状态：设计定稿（2026-11-27，用户批准方向）。日期：2026-11-27。
+状态：模型已落地（`[[workers]]` 配置 + executor 维度已实装；`--requires` 能力路由待演进）。日期：2026-11-27。
 背景：fleetd 的 `hosts` 概念目前绑死了 coding agent（`max_concurrent`
 = claude 并发数、`workdir` = repo checkout 根）。实际舰队里每台机器
 的能力不同：dev 是 flagship+网关、work-runner 是纯执行机、imac/openclaw
@@ -80,12 +80,12 @@ fleetd dispatch --executor shell "cmd"          # 通用命令
 
 ## 实现顺序（每步独立可验收）
 
-1. **模型落地**：fleet.toml 支持 `[[workers]]`（旧 hosts 兼容映射），
+1. 模型落地：fleet.toml 支持 `[[workers]]`（旧 hosts 兼容映射），
    `fleetd fleet ships` 列出 worker 与能力清单。
-2. **Executor trait 合并**：agent.rs 收编 + shell executor 第一版；
+2. Executor trait 合并：agent.rs 收编 + shell executor 第一版；
    dispatch 路由按 executor 余量选。
-3. **能力路由**：`--requires` 标签匹配 + `--executor` 直选。
-4. **relay F2**：channel=agent 的 worker 心跳上线（vault 分发同通道）。
+3. 能力路由：`--requires` 标签匹配 + `--executor` 直选。
+4. relay F2：channel=agent 的 worker 心跳上线（vault 分发同通道）。
 
 ## 明确不做
 

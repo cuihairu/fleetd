@@ -36,13 +36,13 @@ work-runner **cannot run the Android emulator**:
 Options (need user decision; the task designates ws2019 as the alternate
 and requires an explicit user order for it):
 
-1. **ws2019 (home.63)** — the task's designated alternate host (user order
+1. ws2019 (home.63) — the task's designated alternate host (user order
    required). Windows + WHPX/AEHD runs the emulator natively; scrcpy-mcp
    would mount there instead.
-2. **imac** — likely has VT-x; enabling WHPX is a Windows-feature admin
+2. imac — likely has VT-x; enabling WHPX is a Windows-feature admin
    action (possible reboot; imac is running Godot/sibling work — not
    touched without approval).
-3. **Windows side of work-runner** — enable WSL2 interop / or install the
+3. Windows side of work-runner — enable WSL2 interop / or install the
    emulator on the Windows host directly (needs action by whoever holds
    that box's Windows session).
 4. Physical Android device over adb (wifi) — sidesteps emulation entirely.

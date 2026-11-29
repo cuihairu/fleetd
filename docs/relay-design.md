@@ -1,6 +1,6 @@
 # fleetd 公网中继角色（dev 机）设计
 
-状态：设计定稿，待实现。日期：2026-11-26。
+状态：部分落地（agent 心跳端点、30s 心跳环、workers 配置已实装；dev 反代/多 URL 切换/F4 守护仍属设计）。日期：2026-11-26。
 背景：舰队连通性 100% 依赖 ZeroTier；ZT 断线即全舰队失联。
 用户令：公网角色放 dev（唯一公网机），舰主动出站连接，SSH 不作为依赖
 （部分 Windows 不开 SSH）。
@@ -9,10 +9,10 @@
 
 dev 是 **fleetd 公网接入点（Public Relay / Rendezvous）**，不是第二个 flagship：
 
-1. **通道中继**：flagship 与舰都只做出站连接到 dev；dev 把两边的流量对上号。
-2. **保底路径**：ZT 内网直连为主（快路径），dev 公网为备（慢路径），
+1. 通道中继：flagship 与舰都只做出站连接到 dev；dev 把两边的流量对上号。
+2. 保底路径：ZT 内网直连为主（快路径），dev 公网为备（慢路径），
    断线自动切换、恢复自动回内网。
-3. **不做业务**：dev 不存台账、不派单、不跑 job——台账永远只在 flagship。
+3. 不做业务：dev 不存台账、不派单、不跑 job——台账永远只在 flagship。
    dev 宕机的后果 = 退化回"只有 ZT 在线时可用"，不丢数据。
 
 ## 需要的功能清单（按实现顺序）
@@ -23,6 +23,8 @@ dev 是 **fleetd 公网接入点（Public Relay / Rendezvous）**，不是第二
 - 鉴权：共享 token（`FLEETD_RELAY_TOKEN`），agent 心跳/拉单必带，dev 只转发不解析。
 
 ### F2. 舰端 agent 模式（fleetd agent，出站 only）
+舰端要点：
+
 - `fleetd agent --flagship <url> [--flagship <url2> ...] --name <seat> --workdir <dir>`
 - 多 flagship URL 按序试：主 ZT 内网 → 备 dev 公网；失败自动切换、恢复自动回主。
 - 心跳（默认 30s）：POST `/v1/agent/heartbeat` 带 {seat, head, dirty, ver}。

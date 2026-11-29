@@ -6,8 +6,9 @@ fleetd 把你的机器群组织成一支舰队:一台 **flagship**(主舰/控制
 
 ```bash
 # flagship(控制中心)——常驻 serve
-fleetd service install      # 写入本机原生服务(systemd/schtasks/launchd)
-fleetd serve --port 3790
+fleetd service install      # 写入本机原生服务并启动(含 --http 的 serve)
+# service install 已起常驻服务;手动前台调试才需要:
+fleetd serve --http --port 3790
 
 # ship(成员舰)——心跳入队,只出站流量
 fleetd agent --flagship http://<flagship-ip>:3790 --token <token> --seat <ship-name>

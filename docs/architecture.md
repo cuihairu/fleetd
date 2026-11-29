@@ -8,23 +8,23 @@
 一台机器（flagship 角色）控制多台机器（ship 角色）上的编码 agent
 （claude / codex / opencode）：
 
-1. **派单**：任务文件 → 席位 → agent 执行
-2. **感知**：知道每个 agent 活着/推进/空闲/卡死
-3. **止损**：可停席、禁席、查台账
-4. **留痕**：每次派单的结果可追溯（谁、什么时候、什么结论、有没有推送）
-5. **无人值守**：定时任务 + headless 派发，不依赖人的屏幕
+1. 派单：任务文件 → 席位 → agent 执行
+2. 感知：知道每个 agent 活着/推进/空闲/卡死
+3. 止损：可停席、禁席、查台账
+4. 留痕：每次派单的结果可追溯（谁、什么时候、什么结论、有没有推送）
+5. 无人值守：定时任务 + headless 派发，不依赖人的屏幕
 
 ## 2. 角色与功能组合
 
 | 角色 | 功能组合 | 进程形态 |
 |---|---|---|
 | **flagship（默认本机部署）** | 调度器 + agent | 两个进程：`fleetd serve`（调度器）+ `fleetd agent`（本机席位心跳/执行环） |
-| **flagship（纯控制面）** | 只跑调度器，**agent 功能关闭** | 只有 `fleetd serve --no-agent`（规划），不跑本机 agent 环 |
+| **flagship（纯控制面）** | 只跑调度器，**agent 功能关闭** | 规划中：`fleetd serve --no-agent`（未实现），当前 serve 无此开关 |
 | **ship** | 只跑 agent | 只有 `fleetd agent --flagship <url>` |
 
 - flagship/ship 是**角色名**，不是 crate 名；同一二进制跑不同子命令。
-- 关闭 agent 功能（规划）：`fleetd serve --no-agent` 或配置
-  `[flagship] agent_enabled = false`；默认本机部署两者都开。
+- 关闭 agent 功能（**未实现**）：规划形态为 `fleetd serve --no-agent` 或配置
+  `[flagship] agent_enabled = false`；两者在源码中均无，默认本机部署两者都开。
 - tray 是 Windows 桌面附加物（`fleetd tray`），登录会话里独立进程。
 
 ## 3. 功能域（按用户能感知的能力划分）
@@ -43,6 +43,13 @@
 | 托盘 | Windows 桌面上能看到它在跑 | `tray` |
 | MCP | 让 agent 自己调用舰队能力 | MCP server |
 | 脚本宿主 | 让钩子用真 Python 写，不用 shell 拼 | 内嵌 CPython |
+| 任务队列 | 持久排队、原子认领、死席回收、watchdog | `queue`、`taskwatch` |
+| 对抗复核 | 完成前必过 review + evidence | `review list/pass/fail`、`mcp fleet_review_*` |
+| 机器池 | 按机器能力路由负载、满则改道 | `machines`、`/v1/machines` |
+| 远程执行 | 受控远程 run/ps1/shot/log/put/get | `host` |
+| 自我更新 | 全舰队版本对账 + hash 比对 + 回滚 + nightly | `update`、`selfupdate status` |
+| 会话接入 | attach 快照/tail、fleet memory | `attach`、`memory` |
+| 设施探测 | 注册机活性翻转 → events + ntfy 推送 | `infra-check`、`infra_down` |
 
 ## 4. 进程关系图
 
@@ -51,7 +58,7 @@
 ┌───────────────────────────────────────────────────────┐
 │  fleetd serve（调度器进程，SYSTEM 服务/开机自启）        │
 │  ├─ 调度循环（cron 式 job tick）                        │
-│  ├─ 事件摄入（:3790 HTTP + ~/.fleetd/flagship.sock）    │
+│  ├─ 事件摄入（HTTP --http/bind + flagship.sock）       │
 │  ├─ headless 派发（每任务一个 agent 子进程）             │
 │  │    └─ codex exec / claude -p / opencode run          │
 │  ├─ 心跳登记簿（register：ship agent_seen）             │
@@ -59,12 +66,12 @@
 │  ├─ 内嵌 Python（pyhost：钩子脚本）                      │
 │  └─ 台账 ledger.db（seats/dispatches/events/jobs）      │
 │                                                         │
-│  fleetd agent（agent 进程；--no-agent 时不跑）           │
+│  fleetd agent（agent 进程；关停开关未实现）             │
 │  └─ 心跳环：向 serve 登记 + 领任务 + 驱动本机席位          │
 │       └─ tmux/claude 席位（interactive 模式）            │
 │                                                         │
 │  fleetd tray（Windows 桌面托盘，登录会话）                │
-│  └─ 拉状态：~/.fleetd/flagship.sock（AF_UNIX）           │
+│  └─ 拉状态：本机 flagship.sock（AF_UNIX，见通信面）     │
 └───────────────────────────────────────────────────────┘
                     ▲ 心跳+领任务        ▲ 事件上报
                     │                    │（Stop hook → event 端点）
@@ -76,8 +83,12 @@
 ```
 
 **通信面**：
-- serve ↔ tray：`~/.fleetd/flagship.sock`（AF_UNIX，全平台；Windows 10 1803+）
-- serve ↔ 外部/跨机：`:3790` HTTP（`--http` 显式开启；跨机 relay 用）
+- serve ↔ tray：本机 AF_UNIX `flagship.sock`。
+  Unix = `~/.fleetd/flagship.sock`；Windows = `%PROGRAMDATA%\fleetd\flagship.sock`
+  （服务跑 LocalSystem、tray 在用户会话，home 不同，共用 ProgramData；
+  `FLEETD_FLAGSHIP_SOCK` 可覆盖）
+- serve ↔ 外部/跨机：`:3790` HTTP（`--http` 或 `[serve] bind` 显式开启；跨机 relay 用）。
+  Windows 本机另有 named pipe `\\.\pipe\flagship` 供 machines CLI。
 - ship agent ↔ flagship serve：心跳 + 领任务（relay 协议）
 - Stop hook → serve：`fleetd event`（CLI 回退）或 curl 到事件端点
 
@@ -100,16 +111,16 @@ L0 领域模型  core（config/topology/agent/schedule/dispatcher/verdict）
 
 | crate | 内容 | 职能 | 不许做的事 |
 |---|---|---|---|
-| `core` | config、topology、agent 抽象、schedule 解析、dispatcher 决策、verdict 分类 | 纯逻辑零 IO | 不碰 SQLite/网络/进程 |
-| `store` | ledger（SQLite 台账）、dispatch_io（派单副作用） | 持久化 + 写副作用 | 不做网络/调度 |
-| `probe` | probe、resources | 机器事实采集 | 不写台账 |
+| `core` | config、topology、agent 抽象、schedule 解析、dispatcher 决策、verdict 分类、gate、presence、executor、machine | 纯逻辑零 IO | 不碰 SQLite/网络/进程 |
+| `store` | ledger（SQLite 台账）、dispatch_io（派单副作用）、queue（任务队列）、oplog（操作日志）、notify（infra_down→ntfy 推送）、watch、resources | 持久化 + 写副作用 | 不做调度 |
+| `probe` | probe | 机器事实采集 | 不写台账 |
 | `register` | registry | ship 心跳登记/存活 | — |
 | `relay` | forward、relay | 任务队列投递/取件 | — |
-| `scheduler` | scheduler 循环、jobs、events、headless、pyhost | 调度执行面 | 不装服务（归 service） |
+| `scheduler` | scheduler 循环、jobs、events、headless、pyhost、selfupdate（自我更新+6h auto_tick）、attach、infra（设施探测）、machines、review | 调度执行面 | 不装服务（归 service） |
 | `report` | summary、fleet_view | 只读聚合/视图 | 不写任何状态 |
 | `service` | service 定义生成、scm_service | 服务安装/SCM 握手 | 不做调度（serve 入口用回调注入） |
 | `mcp` | mcp_server、tools | agent 调用舰队能力 | — |
-| `tray` | tray、tray_frames | Windows 托盘 | — |
+| `tray` | tray、tray_frames、afunix（Windows AF_UNIX 客户端） | Windows 托盘 | — |
 | `agent` | agent_loop | ship 心跳/领任务/驱动席位 | — |
 
 ### 依赖边（目标态）
@@ -130,6 +141,8 @@ core       → (无)
 ```
 
 ### 依赖规则
+
+约束清单：
 
 - 只允许 L6→L5→L4→L3→L2→L1→L0 单向
 - L0 不 use 任何上层
@@ -159,4 +172,4 @@ core       → (无)
 | transcript 增量监听 | 无 | 无法用介质活性判断 running/idle/stuck |
 | 周期对账 | 只有 headless 模式读 stream.jsonl | interactive 席位无兜底 |
 | flagship 关 agent | 规划：`--no-agent` / 配置开关 | serve 路由分支 + 文档 |
-| tray 回退 | 已走 AF_UNIX（Windows 10 1803+） | 更旧系统回退策略待定 |
+| tray 通道 | 已走 AF_UNIX（Windows raw WinSock）；Unix=home，Windows=ProgramData | 更旧系统回退策略待定 |

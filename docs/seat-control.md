@@ -2,7 +2,7 @@
 
 用户令（2026-11-26 深夜）：claude 席位必须完全受 fleetd 控制，杜绝
 「用户说停了席位还在跑/会话被自动重建」这类失控。falcon 事件已定性：
-席位会话脱离控制自主 commit+push，停止令没有执行闭环。
+席位会话脱离控制自主 commit+push，停止令没有被执行。
 
 ## 目标：一个控制面，两种权力
 
@@ -61,8 +61,7 @@ fleetd seat list             # 全席位 + 闸门状态
 验收：`seat stop falcon` 后 —— 无 tmux 会话、无进程、台账 disabled、
 任何自动路径不点火、`seat list` 显示 disabled。复测 24h 无复活。
 
-## 实现顺序
-1. seats 表迁移 + 三层斩 stop（今日）
-2. start/enable/disable/list 命令面（今日）
-3. 巡检/idle-watch/名单元数据清理 falcon 引用（今日）
-4. 自动化面统一查闸（跟 agent pull 模式一起）
+## 落地状态
+已实装：`crates/store/src/ledger.rs:196-198` 的 stopped_by/stopped_at/executor 列；
+`src/main.rs:1426-1456` 的 stop/start/enable/disable/list 命令面。
+自动化面统一查闸随 agent pull 模式演进。

@@ -61,6 +61,8 @@
 
 ## 5. 检查面
 
+复核命令面：
+
 - `fleetd review list`：全部 review 态任务（席位/任务/baseline→head/工作区状态）
 - `fleetd review pass|fail`：过闸/打回
 - MCP：`fleet.review.list` / `fleet.review.decide`（编排方程序化过闸）

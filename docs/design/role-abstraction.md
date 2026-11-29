@@ -67,7 +67,7 @@ pub enum ReviewVerdict {
 
 ## 5. 施工切分（待用户拍板）
 
-- **ROLE-001（下一单）**：Reviewer trait + TestGate + HumanReviewer（最小闭环，
+- **ROLE-001（下一单）**：Reviewer trait + TestGate + HumanReviewer（最小可验，
   GATE-001 的 review 态从"等编排方"变成"TestGate 自动审 + 编排方只处理 Escalate"）
 - **ROLE-002**：CodexReview/VisualCheck/BuildGate 接入 + review-by 链式策略
 - **ROLE-003**：ClaimSource trait 收编（todo 扫描/webhook/cron 四源统一）

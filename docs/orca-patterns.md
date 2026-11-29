@@ -1,8 +1,12 @@
 # What fleetd should adopt from Orca (stablyai/orca)
 
-Source: https://gitflagship.com/stablyai/orca — 139k stars, MIT, Electron + pnpm
+Source: https://github.com/stablyai/orca — 139k stars, MIT, Electron + pnpm
 monorepo. Researched 2026-11-26 against fleetd's actual situation
 (multi-machine headless fleet, WeChat control plane, ZeroTier network).
+
+All "Adopt" items below are proposals, not current behavior. Verified
+existing surfaces are limited to what the source links cite; numbers from
+the research snapshot (e.g. state.db row counts) are not fleetd facts.
 
 ## Fit verdict (what NOT to copy)
 

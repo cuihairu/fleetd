@@ -1,5 +1,5 @@
 //! Build script (FLEETD-SELFUPDATE-001): stamp the git short hash into the
-//! binary so `fleetd --version` reads `0.2.0+g<hash>` — the hash is the
+//! binary so `fleetd --version` reads `0.1.0+g<hash>` — the hash is the
 //! version identity the update flow compares against origin/main.
 use std::process::Command;
 

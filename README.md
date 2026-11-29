@@ -19,8 +19,9 @@ observes every machine it owns.
   pane-died detection, structured event log (`events` table).
 - **Resource plane**: per-machine facts (executors/tools/devices/runtime) via
   probe, queryable via CLI / HTTP (`/v1/*`) / MCP.
-- **Scheduler**: built-in job scheduler (nightly builds, resource guard,
-  infra watchdog) with a SQLite ledger.
+- **Scheduler**: built-in job scheduler (resource guard, infra watchdog)
+  with a SQLite ledger; nightly binaries are published by the Windows
+  GitHub Actions schedule, not by the scheduler.
 - **MCP face**: `fleetd mcp` exposes dispatch/review/memory tools to coding
   agents over stdio.
 
@@ -28,7 +29,7 @@ observes every machine it owns.
 
 ```bash
 cargo build --release
-./target/release/fleetd serve          # control plane on 127.0.0.1:3790
+./target/release/fleetd serve --http  # UDS socket + TCP 127.0.0.1:3790
 ./target/release/fleetd seat list      # see seats
 ./target/release/fleetd dispatch-file task.md repo-name
 ./target/release/fleetd seat send kode "continue with task 3"
