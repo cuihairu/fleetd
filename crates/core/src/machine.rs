@@ -506,13 +506,13 @@ impl HeadlessExecutor {
             format!("mkdir -p '{}' '{}'", scratch, workdir)
         };
         let _ = Command::new("ssh")
-            .args(["-o", "ConnectTimeout=8", &self.host])
+            .args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", &self.host])
             .arg(&mkdir_cmd)
             .status();
 
         let remote_path = format!("{}/fleetd-{}.md", scratch, job.seat);
         let scp_ok = Command::new("scp")
-            .args(["-o", "ConnectTimeout=8", &task_file])
+            .args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", &task_file])
             .arg(format!("{}:{}", self.host, remote_path))
             .status()
             .map_err(|e| format!("scp: {e}"))?
@@ -521,9 +521,48 @@ impl HeadlessExecutor {
             return Err(format!("scp to {} failed", self.host));
         }
         let remote_cmd = if self.os == "windows" {
+            // cmd has no $(...) substitution, and any tree started over ssh
+            // dies with the session (job-object kill-on-close). Ship a
+            // launcher PS1 that pipes the task file into claude's stdin and
+            // detaches via WMI — same shape as the legacy dispatch path.
+            // 2026-11-29: the old `$(type ...)` form handed cmd the literal
+            // substitution text; claude answered a prompt that was just `$(`.
+            let wd = workdir.replace('/', "\\");
+            let task = remote_path.replace('/', "\\");
+            let log = format!("{}/fleetd-{}.log", scratch, job.seat).replace('/', "\\");
+            let launcher = format!(
+                "$claude = (Get-Command claude.exe -ErrorAction Stop).Source\n\
+                 $cmd = 'cmd /c cd /d {wd} && type {task} | \"' + $claude + '\" -p --dangerously-skip-permissions --permission-mode bypassPermissions > {log} 2>&1'\n\
+                 $out = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{{ CommandLine = $cmd }}\n\
+                 if (-not $out -or $out.ReturnValue -ne 0) {{ Write-Output 'LAUNCH-FAIL'; exit 1 }}\n\
+                 Write-Output ('LAUNCH-OK ' + $out.ProcessId)\n",
+                wd = wd,
+                task = task,
+                log = log
+            );
+            let launcher_local =
+                std::env::temp_dir().join(format!("fleetd-{}-launch.ps1", job.seat));
+            std::fs::write(&launcher_local, launcher)
+                .map_err(|e| format!("launcher write: {e}"))?;
+            let launcher_remote = format!("{}/fleetd-{}-launch.ps1", scratch, job.seat);
+            let lscp_ok = Command::new("scp")
+                .args([
+                    "-o",
+                    "ConnectTimeout=8",
+                    "-o",
+                    "BatchMode=yes",
+                    &launcher_local.to_string_lossy(),
+                ])
+                .arg(format!("{}:{}", self.host, launcher_remote))
+                .status()
+                .map_err(|e| format!("scp launcher: {e}"))?
+                .success();
+            if !lscp_ok {
+                return Err(format!("scp launcher to {} failed", self.host));
+            }
             format!(
-                "cmd /c \"cd /d {} && claude -p --dangerously-skip-permissions --permission-mode bypassPermissions \\\"$(type {})\\\" > {}\\fleetd-{}.log 2>&1\"",
-                workdir, remote_path, scratch, job.seat
+                "powershell -NoProfile -ExecutionPolicy Bypass -File {}",
+                launcher_remote
             )
         } else {
             format!(
@@ -532,7 +571,7 @@ impl HeadlessExecutor {
             )
         };
         let ok = Command::new("ssh")
-            .args(["-o", "ConnectTimeout=8", &self.host])
+            .args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", &self.host])
             .arg(&remote_cmd)
             .status()
             .map_err(|e| format!("remote launch: {e}"))?
