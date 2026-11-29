@@ -431,7 +431,10 @@ mod tests {
     #[test]
     fn version_string_carries_hash_suffix() {
         let v = version_string();
-        assert!(v.starts_with("fleetd 0.2.0+g"), "got: {v}");
+        // Release-gate rule (2026-11-29 用户令): fleetd has no published
+        // release yet — dev builds are always 0.1.0+g<hash> until the user
+        // cuts a real release. Never bump the workspace version preemptively.
+        assert!(v.starts_with("fleetd 0.1.0+g"), "got: {v}");
         // The hash part is 7 hex chars when the build tree was a git repo.
         let hash = v.rsplit("+g").next().unwrap();
         assert!(hash.len() == 7 || hash == "unknown", "got: {hash}");

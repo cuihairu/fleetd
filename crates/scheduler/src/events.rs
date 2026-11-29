@@ -711,6 +711,44 @@ pub(crate) fn looks_like_http(first: &[u8]) -> bool {
     METHODS.iter().any(|m| first.starts_with(m))
 }
 
+/// Replays a captured prefix before the live connection. The accept loop
+/// sniffs the protocol with a plain `read` (UDS peek is nightly-only,
+/// unix_socket_peek #76923) and must not lose those bytes — whatever bytes
+/// it read are served back to the chosen handler first, the stream after.
+struct PrefixStream<S> {
+    prefix: Vec<u8>,
+    pos: usize,
+    inner: S,
+}
+
+impl<S: Read> Read for PrefixStream<S> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.pos < self.prefix.len() {
+            let n = (self.prefix.len() - self.pos).min(buf.len());
+            buf[..n].copy_from_slice(&self.prefix[self.pos..self.pos + n]);
+            self.pos += n;
+            return Ok(n);
+        }
+        self.inner.read(buf)
+    }
+}
+
+impl<S: Write> Write for PrefixStream<S> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl<S: PeerAddr> PeerAddr for PrefixStream<S> {
+    fn peer_addr(&self) -> std::io::Result<Option<std::net::SocketAddr>> {
+        self.inner.peer_addr()
+    }
+}
+
 /// One command line in, one JSON document out, connection closes
 /// (FLEETD-TRAY-002). Commands: `status` | `summary` | `seats [state]` |
 /// `dispatches [limit]` | `events [limit]` | `board` (status + seats +
@@ -800,10 +838,27 @@ pub fn serve_on_unix(sock_path: &std::path::Path) -> Result<()> {
     for stream in listener.incoming() {
         match stream {
             Ok(mut s) => {
-                // HTTP format always: the tray speaks the same request lines
-                // over the socket, so no peek-based protocol sniffing needed
-                // (peek on UDS is nightly-only — unix_socket_peek #76923).
-                let res = handle_stream(&mut s, relay_token.as_deref());
+                // Sniff with a plain read (UDS peek is nightly-only,
+                // unix_socket_peek #76923): HTTP clients keep handle_stream,
+                // everything else (the tray) gets the line protocol. The
+                // sniffed bytes are replayed to the handler via PrefixStream.
+                let mut probe = [0u8; 4];
+                let n = s.read(&mut probe).unwrap_or(0);
+                let res = if looks_like_http(&probe[..n.min(4)]) {
+                    let mut buffered = PrefixStream {
+                        prefix: probe[..n].to_vec(),
+                        pos: 0,
+                        inner: s,
+                    };
+                    handle_stream(&mut buffered, relay_token.as_deref())
+                } else {
+                    let mut buffered = PrefixStream {
+                        prefix: probe[..n].to_vec(),
+                        pos: 0,
+                        inner: s,
+                    };
+                    handle_line_conn(&mut buffered)
+                };
                 if let Err(e) = res {
                     eprintln!("event handling error: {e:#}");
                 }

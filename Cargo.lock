@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "agent"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -280,7 +280,7 @@ checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
 
 [[package]]
 name = "fleetd"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "agent",
  "anyhow",
@@ -307,7 +307,7 @@ dependencies = [
 
 [[package]]
 name = "fleetd-core"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -583,7 +583,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "mcp"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -670,7 +670,7 @@ checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
 
 [[package]]
 name = "probe"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "rusqlite",
@@ -822,7 +822,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "register"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "fleetd-core",
@@ -832,7 +832,7 @@ dependencies = [
 
 [[package]]
 name = "relay"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -847,7 +847,7 @@ dependencies = [
 
 [[package]]
 name = "report"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "fleetd-core",
@@ -932,7 +932,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "scheduler"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1043,7 +1043,7 @@ dependencies = [
 
 [[package]]
 name = "service"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "windows-service",
@@ -1100,7 +1100,7 @@ dependencies = [
 
 [[package]]
 name = "store"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1305,7 +1305,7 @@ dependencies = [
 
 [[package]]
 name = "tray"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "windows-sys 0.59.0",
 ]
