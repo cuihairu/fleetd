@@ -83,6 +83,29 @@ pub fn parse_acceptance(text: &str) -> Option<Acceptance> {
     found
 }
 
+/// Scan task text for an `evidence: <path>` declaration — the artifact the
+/// watchdog's acceptance probe checks (same convention as `acceptance:`:
+/// last declaration wins, list markers tolerated, backticks stripped).
+/// The path is used verbatim; a relative path is resolved against the
+/// probe's cwd (declare absolute or repo-relative-from-workspaces).
+pub fn parse_evidence(text: &str) -> Option<String> {
+    let mut found = None;
+    for line in text.lines() {
+        let t = line.trim().trim_start_matches('-').trim_start_matches('*');
+        let t = t.trim();
+        if let Some(rest) = t
+            .strip_prefix("evidence:")
+            .or_else(|| t.strip_prefix("evidence："))
+        {
+            let rest = rest.trim().trim_matches('`').trim();
+            if !rest.is_empty() {
+                found = Some(rest.to_string());
+            }
+        }
+    }
+    found
+}
+
 /// What the gate decides when a seat reports a verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateDecision {
@@ -159,6 +182,30 @@ mod tests {
             gate(Verdict::Completed, &TaskSpec::default()),
             GateDecision::EnterReview
         );
+    }
+
+    #[test]
+    fn evidence_declaration_parsed_from_task_text() {
+        let t = "evidence: docs/acceptance-evidence/x.md\n";
+        assert_eq!(
+            parse_evidence(t),
+            Some("docs/acceptance-evidence/x.md".into())
+        );
+        // list marker + backticks + fullwidth colon all tolerated
+        assert_eq!(
+            parse_evidence("- evidence: `docs/ev/y.md`"),
+            Some("docs/ev/y.md".into())
+        );
+        assert_eq!(
+            parse_evidence("evidence：docs/ev/z.md"),
+            Some("docs/ev/z.md".into())
+        );
+        // last declaration wins
+        let t2 = "evidence: docs/old.md\nlater: stuff\nevidence: docs/new.md";
+        assert_eq!(parse_evidence(t2), Some("docs/new.md".into()));
+        // empty value and absent declaration are None
+        assert_eq!(parse_evidence("evidence:"), None);
+        assert_eq!(parse_evidence("no declaration here"), None);
     }
 
     #[test]

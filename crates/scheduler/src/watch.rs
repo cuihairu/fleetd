@@ -7,9 +7,11 @@
 //!    stays in the queue tick; the watchdog only announces).
 //! 2. progress — the task repo's git HEAD; no change for 3 consecutive
 //!    checks (~45min) → STALL event (never auto-kill; a human decides).
-//! 3. acceptance — declared evidence present → auto `request_done` through
-//!    the SAME GATE as a seat would take (self-check → done, adversarial →
-//!    review); declared but missing → BLOCKED event.
+//! 3. acceptance — the task declares its evidence (`evidence: <path>` in
+//!    the task text, or the row field a done attempt left); probe passes →
+//!    auto `request_done` through the SAME GATE as a seat would take
+//!    (self-check → done, adversarial/user-verify → review); probe fails
+//!    while the seat is also gone → BLOCKED event.
 //!
 //! Watchdogs observe, notify (events + optional ntfy hook), and clean up
 //! after themselves: a finished/cancelled job's cron entry is removed on
@@ -94,7 +96,19 @@ pub fn run(c: &Connection, job_id: &str) -> Result<String> {
             .map(|hb| unix_now() - hb > HEARTBEAT_STALE_SECS)
             .unwrap_or(false);
         if stale {
-            if watch::get(c, job_id)?.map(|w| w.last_state) != Some("dead".into()) {
+            // dead and blocked each announce on their own transition, so
+            // they share the state cell as a composite ("dead", or
+            // "dead+blocked" when the corpse also lost its deliverable) —
+            // one column, two independent latches.
+            let prev = watch::get(c, job_id)?
+                .map(|w| w.last_state)
+                .unwrap_or_default();
+            let announce_dead = !prev.contains("dead");
+            let (ev_missing, announce_blocked) = match declared_evidence(&row) {
+                Some(ev) if !evidence_declared(&ev) => (Some(ev), !prev.contains("blocked")),
+                _ => (None, false),
+            };
+            if announce_dead {
                 emit(
                     c,
                     "dead",
@@ -105,9 +119,29 @@ pub fn run(c: &Connection, job_id: &str) -> Result<String> {
                         row.claimed_by.as_deref().unwrap_or("-")
                     ),
                 )?;
-                watch::mark_state(c, job_id, "dead")?;
             }
-            return Ok(format!("{job_id}: DEAD (heartbeat stale), reclaim is the queue tick's job"));
+            if let (Some(evidence), true) = (&ev_missing, announce_blocked) {
+                emit(
+                    c,
+                    "blocked",
+                    job_id,
+                    &row,
+                    &format!("seat gone and declared evidence '{evidence}' missing/empty on disk"),
+                )?;
+            }
+            let mut state = String::from("dead");
+            if prev.contains("blocked") || announce_blocked {
+                state.push_str("+blocked");
+            }
+            watch::mark_state(c, job_id, &state)?;
+            let mut verdict =
+                format!("{job_id}: DEAD (heartbeat stale), reclaim is the queue tick's job");
+            if let Some(evidence) = ev_missing {
+                verdict = format!(
+                    "{verdict}; BLOCKED (declared evidence '{evidence}' never materialized)"
+                );
+            }
+            return Ok(verdict);
         }
     }
 
@@ -151,47 +185,54 @@ pub fn run(c: &Connection, job_id: &str) -> Result<String> {
         }
     }
 
-    // --- check 3: acceptance probe (claimed/delivered only; review waits
-    // for the orchestrator, done/dead tear down above) ---
+    // --- check 3: acceptance probe (claimed/delivered with a live
+    // heartbeat; dead seats never get here — check 1 returned). The
+    // declared evidence is the completion signal: present → auto
+    // request_done through the SAME gate a seat takes. Missing evidence on
+    // a live seat is just work in progress — the STALL check above covers
+    // "no progress", and the corpse path in check 1 covers "died without
+    // the deliverable". ---
     if matches!(row.status.as_str(), "claimed" | "delivered") {
-        let evidence = row.evidence_path.clone().unwrap_or_default();
-        let evidence = evidence.trim();
-        if !evidence.is_empty() {
-            if evidence_declared(evidence) {
+        if let Some(evidence) = declared_evidence(&row) {
+            if evidence_declared(&evidence) {
                 // The watchdog marks done ON BEHALF OF the owner — the
                 // GATE still decides (self-check → done, adversarial →
                 // review), so no gate authority is bypassed here.
                 let owner = row.claimed_by.clone().unwrap_or_default();
-                match task_queue::request_done(c, job_id, &owner, evidence) {
+                match task_queue::request_done(c, job_id, &owner, &evidence) {
                     Ok(DoneOutcome::DirectDone) => {
                         deregister(c, job_id)?;
                         return Ok(format!("{job_id}: evidence verified, auto-done (watchdog)"));
                     }
                     Ok(DoneOutcome::Review) => {
-                        return Ok(format!("{job_id}: evidence present, gate sends it to review"));
+                        return Ok(format!(
+                            "{job_id}: evidence present, gate sends it to review"
+                        ));
                     }
                     Err(e) => {
                         // Not the owner / wrong status: report, never force.
-                        return Ok(format!("{job_id}: auto-done refused ({e}; fallback blocked)"));
+                        return Ok(format!("{job_id}: auto-done refused ({e})"));
                     }
                 }
-            } else {
-                if watch::get(c, job_id)?.map(|w| w.last_state) != Some("blocked".into()) {
-                    emit(
-                        c,
-                        "blocked",
-                        job_id,
-                        &row,
-                        &format!("evidence declared at '{evidence}' but missing/empty on disk"),
-                    )?;
-                    watch::mark_state(c, job_id, "blocked")?;
-                }
-                return Ok(format!("{job_id}: BLOCKED (evidence missing)"));
             }
         }
     }
 
     Ok(format!("{job_id}: watching (status {})", row.status))
+}
+
+/// The declared evidence path for a job: an explicit `queue done` attempt
+/// wins (row field), else the task text may declare `evidence: <path>`
+/// (same convention as `acceptance:`). None = nothing to probe.
+fn declared_evidence(row: &task_queue::QueueRow) -> Option<String> {
+    if let Some(p) = row.evidence_path.as_deref() {
+        let p = p.trim();
+        if !p.is_empty() {
+            return Some(p.to_string());
+        }
+    }
+    let text = std::fs::read_to_string(&row.task_file).ok()?;
+    fleetd_core::gate::parse_evidence(&text)
 }
 
 /// The evidence probe: the path must exist and carry content (a file with
@@ -227,7 +268,10 @@ fn repo_head(repo: &str) -> Option<String> {
     if !out.status.success() {
         return None;
     }
-    String::from_utf8_lossy(&out.stdout).trim().to_string().into()
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .to_string()
+        .into()
 }
 
 fn home_workspaces() -> std::path::PathBuf {
@@ -377,7 +421,11 @@ mod tests {
         let out2 = run(&c, &id).unwrap();
         assert!(out2.contains("DEAD"), "{out2}");
         let n: i64 = c
-            .query_row("SELECT COUNT(*) FROM events WHERE kind='task.watch.dead'", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM events WHERE kind='task.watch.dead'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(n, 1, "dead announces on transition only");
     }
@@ -402,9 +450,16 @@ mod tests {
         run(&c, &id).unwrap(); // stall 1
         run(&c, &id).unwrap(); // stall 2
         let out4 = run(&c, &id).unwrap(); // stall 3 → announce
-        assert!(out4.contains("STALL") || out4.contains("watching"), "{out4}");
+        assert!(
+            out4.contains("STALL") || out4.contains("watching"),
+            "{out4}"
+        );
         let n: i64 = c
-            .query_row("SELECT COUNT(*) FROM events WHERE kind='task.watch.stall'", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM events WHERE kind='task.watch.stall'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(n, 1, "stall announces once per episode");
 
@@ -451,7 +506,9 @@ mod tests {
         let out = run(&c, &id).unwrap();
         assert!(out.contains("auto-done"), "{out}");
         let status: String = c
-            .query_row("SELECT status FROM task_queue WHERE id=?1", [&id], |r| r.get(0))
+            .query_row("SELECT status FROM task_queue WHERE id=?1", [&id], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(status, "done");
         assert!(!jobs::job_exists(&c, &cron_name(&id)).unwrap());
@@ -475,7 +532,9 @@ mod tests {
         let out = run(&c, &id).unwrap();
         assert!(out.contains("review"), "{out}");
         let status: String = c
-            .query_row("SELECT status FROM task_queue WHERE id=?1", [&id], |r| r.get(0))
+            .query_row("SELECT status FROM task_queue WHERE id=?1", [&id], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(status, "review");
     }
@@ -491,6 +550,25 @@ mod tests {
             rusqlite::params!["/nonexistent/evidence/path.md", &id],
         )
         .unwrap();
+        // A LIVE seat without evidence is just still working — no BLOCKED.
+        let out = run(&c, &id).unwrap();
+        assert!(out.contains("watching"), "{out}");
+        let n0: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM events WHERE kind='task.watch.blocked'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n0, 0, "live seat must not be blocked for missing evidence");
+
+        // Seat dies (heartbeat stale) with the declared evidence still
+        // missing → BLOCKED announces, on transition only.
+        c.execute(
+            "UPDATE task_queue SET heartbeat_at=?1 WHERE id=?2",
+            rusqlite::params![unix_now() - 400, &id],
+        )
+        .unwrap();
         run(&c, &id).unwrap();
         run(&c, &id).unwrap();
         let n: i64 = c
@@ -504,17 +582,76 @@ mod tests {
     }
 
     #[test]
+    fn task_text_evidence_auto_dones_without_row_field() {
+        // The live path: the TASK declares evidence, the seat produces the
+        // artifact, the watchdog verifies — no row field, no human.
+        let c = mem_db();
+        let dir = std::env::temp_dir();
+        let ev = dir.join(format!("ev-tasktext-{}.md", unix_now()));
+        std::fs::write(&ev, "# proof\n").unwrap();
+        let id = submit_job(
+            &c,
+            &dir,
+            "demo",
+            &format!("acceptance: self-check\nevidence: {}\n", ev.display()),
+        );
+        force_claim(&c, &id, "seat-g");
+        let out = run(&c, &id).unwrap();
+        assert!(out.contains("auto-done"), "{out}");
+        let status: String = c
+            .query_row("SELECT status FROM task_queue WHERE id=?1", [&id], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(status, "done");
+    }
+
+    #[test]
+    fn user_verify_never_auto_dones() {
+        // Hard gate: user-verify evidence reaching the probe still lands in
+        // review — the user verifies in person, the watchdog never closes it.
+        let c = mem_db();
+        let dir = std::env::temp_dir();
+        let ev = dir.join(format!("ev-uv-{}.png", unix_now()));
+        std::fs::write(&ev, b"png").unwrap();
+        let id = submit_job(
+            &c,
+            &dir,
+            "demo",
+            &format!("acceptance: user-verify\nevidence: {}\n", ev.display()),
+        );
+        force_claim(&c, &id, "seat-h");
+        let out = run(&c, &id).unwrap();
+        assert!(out.contains("review"), "{out}");
+        let status: String = c
+            .query_row("SELECT status FROM task_queue WHERE id=?1", [&id], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(status, "review");
+    }
+
+    #[test]
     fn unobservable_repo_never_stalls() {
         let c = mem_db();
         let dir = std::env::temp_dir();
-        let id = submit_job(&c, &dir, "no-such-repo-anywhere", "acceptance: self-check\n");
+        let id = submit_job(
+            &c,
+            &dir,
+            "no-such-repo-anywhere",
+            "acceptance: self-check\n",
+        );
         force_claim(&c, &id, "seat-f");
         for _ in 0..5 {
             let out = run(&c, &id).unwrap();
             assert!(out.contains("watching"), "{out}");
         }
         let n: i64 = c
-            .query_row("SELECT COUNT(*) FROM events WHERE kind LIKE 'task.watch.%'", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM events WHERE kind LIKE 'task.watch.%'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(n, 0, "unobservable repo fabricates no events");
     }
