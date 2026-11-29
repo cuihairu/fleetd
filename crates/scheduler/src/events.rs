@@ -875,11 +875,19 @@ pub fn serve_on_unix(sock_path: &std::path::Path) -> Result<()> {
 /// （TRAY-001 曾绕道 loopback TCP，违背 D-1，本函数是其纠正）。
 #[cfg(windows)]
 pub fn serve_on_named_pipe(pipe_name: &str) -> Result<()> {
-    use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE, CloseHandle};
-    use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE};
-    use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_ACCESS_DUPLEX, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT, PIPE_UNLIMITED_INSTANCES};
-    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
     use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+    use windows_sys::Win32::Storage::FileSystem::{
+        ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE,
+    };
+    use windows_sys::Win32::System::Pipes::{
+        ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
+        PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    };
 
     const PIPE: &str = "\\\\.\\pipe\\flagship";
     let _ = pipe_name; // reserved for future multi-instance naming
@@ -889,7 +897,9 @@ pub fn serve_on_named_pipe(pipe_name: &str) -> Result<()> {
         lpSecurityDescriptor: std::ptr::null_mut(),
         bInheritHandle: 0,
     };
-    let relay_token = std::env::var("FLEETD_RELAY_TOKEN").ok().filter(|t| !t.is_empty());
+    let relay_token = std::env::var("FLEETD_RELAY_TOKEN")
+        .ok()
+        .filter(|t| !t.is_empty());
     eprintln!("fleetd flagship named pipe: {PIPE} (local tray face)");
     loop {
         let handle = unsafe {
@@ -989,10 +999,12 @@ impl PeerAddr for NamedPipeStream {
 /// request, read the whole response. Mirrors fetch_machines_via_socket.
 #[cfg(windows)]
 pub fn fetch_via_pipe(request: &str) -> Option<String> {
-    use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL};
-    use windows_sys::Win32::System::Pipes::PIPE_ACCESS_DUPLEX;
-    use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE, CloseHandle};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+    };
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+    use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL};
     const PIPE: &str = "\\\\.\\pipe\\flagship";
     let wide: Vec<u16> = PIPE.encode_utf16().chain(std::iter::once(0)).collect();
     let sa = SECURITY_ATTRIBUTES {
@@ -1016,13 +1028,27 @@ pub fn fetch_via_pipe(request: &str) -> Option<String> {
     }
     let mut wrote: u32 = 0;
     unsafe {
-        WriteFile(handle as *mut _, request.as_ptr().cast(), request.len() as u32, &mut wrote, std::ptr::null_mut());
+        WriteFile(
+            handle as *mut _,
+            request.as_ptr().cast(),
+            request.len() as u32,
+            &mut wrote,
+            std::ptr::null_mut(),
+        );
     }
     let mut buf = Vec::new();
     let mut tmp = [0u8; 4096];
     loop {
         let mut got: u32 = 0;
-        let ok = unsafe { ReadFile(handle as *mut _, tmp.as_mut_ptr().cast(), tmp.len() as u32, &mut got, std::ptr::null_mut()) };
+        let ok = unsafe {
+            ReadFile(
+                handle as *mut _,
+                tmp.as_mut_ptr().cast(),
+                tmp.len() as u32,
+                &mut got,
+                std::ptr::null_mut(),
+            )
+        };
         if ok == 0 || got == 0 {
             break;
         }
@@ -1037,7 +1063,8 @@ pub fn fetch_via_pipe(request: &str) -> Option<String> {
 
 #[cfg(windows)]
 pub fn fetch_machines_via_pipe() -> Option<Vec<MachineStat>> {
-    let raw = fetch_via_pipe("GET /v1/machines HTTP/1.1\r\nHost: fleetd\r\nConnection: close\r\n\r\n")?;
+    let raw =
+        fetch_via_pipe("GET /v1/machines HTTP/1.1\r\nHost: fleetd\r\nConnection: close\r\n\r\n")?;
     let body = raw.split("\r\n\r\n").nth(1)?.trim().to_string();
     serde_json::from_str(&body).ok()
 }

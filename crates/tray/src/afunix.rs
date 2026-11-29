@@ -8,8 +8,7 @@
 #![cfg(target_os = "windows")]
 
 use windows_sys::Win32::Networking::WinSock::{
-    closesocket, recv, send, connect, setsockopt, socket, WSADATA, WSASocketW, WSAStartup,
-    SOCKADDR,
+    closesocket, connect, recv, send, setsockopt, socket, WSAStartup, SOCKADDR, WSADATA,
 };
 
 // Local protocol constants — same reasoning as the serve-side module: no
@@ -43,7 +42,10 @@ pub fn socket_path() -> Option<String> {
     let home = std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
         .ok()?;
-    Some(format!("{}\\.fleetd\\flagship.sock", home.trim_end_matches('\\')))
+    Some(format!(
+        "{}\\.fleetd\\flagship.sock",
+        home.trim_end_matches('\\')
+    ))
 }
 
 /// AF_UNIX address (ws2def/afunix.h shape).
@@ -98,7 +100,14 @@ pub fn fetch(cmd: &str) -> Option<String> {
     cmd_b.push(b'\n');
     let mut sent = 0usize;
     while sent < cmd_b.len() {
-        let n = unsafe { send(sock as _, cmd_b[sent..].as_ptr(), (cmd_b.len() - sent) as i32, 0) };
+        let n = unsafe {
+            send(
+                sock as _,
+                cmd_b[sent..].as_ptr(),
+                (cmd_b.len() - sent) as i32,
+                0,
+            )
+        };
         if n <= 0 {
             unsafe { closesocket(sock as _) };
             return None;

@@ -2,6 +2,7 @@
 
 #![cfg(target_os = "windows")]
 
+pub mod afunix;
 pub mod tray;
 
 pub use tray::spawn;

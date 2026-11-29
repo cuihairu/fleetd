@@ -11,6 +11,14 @@
 //! no PNG/zlib decoder at runtime. Only the Windows build compiles this; other
 //! platforms run fleetd headless. Any tray failure is silent — the daemon must
 //! never die because of the tray.
+//!
+//! Data plane (FLEETD-TRAY-002, 2026-11-29 用户定案否决 loopback HTTP):
+//! everything the tray shows is read from the flagship's local AF_UNIX
+//! socket (`flagship.sock`) with a one-line command protocol — no TCP, no
+//! ports, no HTTP anywhere on this wire. The gear spins by live in-flight
+//! count; a dead flagship grays the gear and the tray recovers on its own
+//! when serve comes back. The panel is a native window drawn from the same
+//! socket — no browser, no URL.
 
 // Windows-only desktop face. serve is a pure service on every platform;
 // macOS/Linux desktop indicators are future UDS-socket faces (not "tray").
@@ -18,10 +26,11 @@
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
-use windows_sys::Win32::Foundation::{HWND, POINT};
+use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    DIB_RGB_COLORS, HGDIOBJ,
+    BeginPaint, CreateBitmap, CreateDIBSection, CreateSolidBrush, DeleteObject, DrawTextW,
+    EndPaint, FillRect, InvalidateRect, SelectObject, SetBkMode, SetTextColor, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBRUSH, HDC, HGDIOBJ, PAINTSTRUCT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{
@@ -30,11 +39,14 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
-    DestroyMenu, DispatchMessageW, GetCursorPos, GetMessageW, KillTimer, PostQuitMessage,
-    RegisterClassExW, SetForegroundWindow, SetTimer, TrackPopupMenu, TranslateMessage, HICON,
-    HMENU, ICONINFO, MF_DISABLED, MF_SEPARATOR, MF_STRING, MSG, TPM_BOTTOMALIGN, TPM_RIGHTBUTTON,
-    WM_COMMAND, WM_DESTROY, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
+    DestroyMenu, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW,
+    KillTimer, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetTimer, TrackPopupMenu,
+    TranslateMessage, CS_HREDRAW, CS_VREDRAW, HICON, HMENU, ICONINFO, MF_DISABLED, MF_SEPARATOR,
+    MF_STRING, MSG, TPM_BOTTOMALIGN, TPM_RIGHTBUTTON, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_PAINT,
+    WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
 };
+
+use crate::afunix;
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 64;
@@ -43,7 +55,11 @@ const FRAME_COUNT: usize = 24;
 const FRAME_DATA: &[u8] = include_bytes!("tray_frames/frames.bin");
 
 const TIMER_ID: usize = 1;
+const PANEL_TIMER_ID: usize = 2;
 const WM_APP: u32 = 0x8000;
+/// Retry cadence while the flagship socket is unreachable — gentle polling,
+/// never a retry storm (FLEETD-TRAY-002 断连行为).
+const RETRY_MS: u32 = 5000;
 
 /// Rotation cadence by in-flight dispatch count (2026-11-27 用户令「任务越多
 /// 转动越快，最快也要看得清」): 0 tasks = idle drift (1.2 s/frame), each
@@ -62,17 +78,23 @@ fn cadence_ms(in_flight: i64) -> u32 {
 
 static G_NID: AtomicIsize = AtomicIsize::new(0);
 static G_EXIT: AtomicBool = AtomicBool::new(false);
+/// Live socket link state: drives the gray-out and the tooltip.
+static G_CONNECTED: AtomicBool = AtomicBool::new(false);
+static G_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 
 // --- Right-click menu (2026-11-27 用户令「右键能看状态」) -------------------
-// Status line lives in a global set by the serve thread (UTF-16 ready); the
-// status row is disabled with id 0 (never matched in WM_COMMAND), menu ids
-// are small consts so WM_COMMAND can act on them.
+// Status line lives in a global set by the tick (UTF-16 ready); the status
+// row is disabled with id 0 (never matched in WM_COMMAND), menu ids are
+// small consts so WM_COMMAND can act on them.
 const MENU_OPEN_PANEL: usize = 101;
 const MENU_QUIT: usize = 102;
 
 /// Status text shown as the disabled first row of the menu, e.g.
-/// "fleetd 0.1.0 — flagship :3790". Written by serve before the menu opens.
+/// "fleetd 0.1.0 — 2 在飞". Written by the tick before the menu opens.
 static G_STATUS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Panel body lines, rebuilt from the `board` socket answer every refresh.
+static G_PANEL_LINES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 pub fn set_status(line: String) {
     if let Ok(mut slot) = G_STATUS.lock() {
@@ -82,6 +104,73 @@ pub fn set_status(line: String) {
 
 fn utf16(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Parse the `status` socket answer. Pure so the windows-only tests can pin
+/// the tray's one critical JSON contract.
+fn parse_status(json: &str) -> Option<(String, i64)> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let version = v.get("version")?.as_str()?.to_string();
+    let in_flight = v.get("in_flight")?.as_i64()?;
+    Some((version, in_flight))
+}
+
+/// Build the native panel's text from one `board` socket answer. Pure for
+/// the same reason; the panel is plain text rows, socket data straight in.
+fn board_lines(json: &str) -> Vec<String> {
+    let v: serde_json::Value = match serde_json::from_str(json) {
+        Ok(v) => v,
+        Err(_) => return vec!["flagship 未运行 — flagship.sock 无应答".into()],
+    };
+    let mut lines = Vec::new();
+    let version = v["status"]["version"].as_str().unwrap_or("?");
+    let busy = v["status"]["in_flight"].as_i64().unwrap_or(0);
+    lines.push(format!("fleetd {version} — {busy} 在飞"));
+    lines.push(String::new());
+    lines.push("── 席位 ──".into());
+    if let Some(arr) = v["seats"].as_array() {
+        if arr.is_empty() {
+            lines.push("（无席位）".into());
+        }
+        for s in arr {
+            lines.push(format!(
+                "{:<14} {:<10} open:{} blocked:{} notes:{} review:{}",
+                s["seat"].as_str().unwrap_or("?"),
+                s["state"].as_str().unwrap_or("?"),
+                s["open"].as_i64().unwrap_or(0),
+                s["blocked"].as_i64().unwrap_or(0),
+                s["notes"].as_i64().unwrap_or(0),
+                s["review"].as_i64().unwrap_or(0),
+            ));
+        }
+    }
+    lines.push(String::new());
+    lines.push("── 派单（最近）──".into());
+    if let Some(arr) = v["dispatches"].as_array() {
+        for d in arr.iter().take(12) {
+            let id = match &d["id"] {
+                serde_json::Value::Number(n) => n.to_string(),
+                serde_json::Value::String(s) => s.clone(),
+                _ => "?".into(),
+            };
+            lines.push(format!(
+                "{:<18} {:<12} {:<8} {}",
+                id,
+                d["repo"].as_str().unwrap_or("?"),
+                d["status"].as_str().unwrap_or("?"),
+                d["seat"].as_str().unwrap_or("-"),
+            ));
+        }
+    }
+    lines.push(String::new());
+    lines.push("── 事件（最近）──".into());
+    if let Some(arr) = v["events"].as_array() {
+        for e in arr.iter().take(10) {
+            let note: String = e["note"].as_str().unwrap_or("").chars().take(56).collect();
+            lines.push(format!("{}  {}", e["kind"].as_str().unwrap_or("?"), note));
+        }
+    }
+    lines
 }
 
 /// Build the context menu. Returns (menu, handled); caller destroys the menu.
@@ -107,183 +196,152 @@ unsafe fn build_menu() -> HMENU {
     menu
 }
 
-/// Native panel (D-2, 2026-11-29 用户令): no browser, no URL. Pull the fleet
-/// summary over local IPC (named pipe / unix socket) and show it in a native
-/// message box. The future upgrade path is a custom-drawn window; the IPC
-/// data face is already browser-free here.
-fn open_panel() {
-    let body = fetch_via_pipe(
-        "GET /v1/fleet/summary HTTP/1.1\r\nHost: fleetd\r\nConnection: close\r\n\r\n",
-    )
-    .or_else(|| {
-        #[cfg(not(windows))]
-        {
-            unix_panel_body()
-        }
-        #[cfg(windows)]
-        {
-            None
-        }
-    })
-    .and_then(|resp| resp.split("\r\n\r\n").nth(1).map(String::from))
-    .unwrap_or_else(|| "flagship 未运行 (no IPC face)".into());
-    let wide = utf16(&body);
-    unsafe {
-        use windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW;
-        MessageBoxW(
-            std::ptr::null_mut(),
-            wide.as_ptr(),
-            utf16("fleetd 面板").as_ptr(),
-            0x40, // MB_ICONINFORMATION
-        );
+/// Open the native panel window (FLEETD-TRAY-002: socket data drawn by the
+/// process itself — no browser, no URL, nothing to shell out to).
+unsafe fn open_panel() {
+    if G_PANEL_OPEN.load(Ordering::SeqCst) {
+        return; // one panel at a time
     }
-}
-
-/// unix-side panel body (local IPC face for cross-platform builds).
-#[cfg(not(windows))]
-fn unix_panel_body() -> Option<String> {
-    use std::io::{Read as _, Write as _};
-    let mut stream = std::os::unix::net::UnixStream::connect(status_socket_path()).ok()?;
-    let _ = stream.write_all(
-        b"GET /v1/fleet/summary HTTP/1.1\r\nHost: fleetd\r\nConnection: close\r\n\r\n",
-    );
-    let mut buf = Vec::new();
-    let _ = std::io::Read::read_to_end(&mut stream, &mut buf);
-    Some(String::from_utf8_lossy(&buf).to_string())
-}
-
-/// GET /v1/status → in_flight count; any failure = 0 (idle).
-fn fetch_in_flight() -> i64 {
-    fetch_status_field("in_flight")
-        .and_then(|v| v.parse::<i64>().ok())
-        .unwrap_or(0)
-}
-
-/// GET /v1/status → the human status line for the menu's first row.
-fn fetch_status_line() -> Option<String> {
-    let busy = fetch_status_field("in_flight")?;
-    let version = fetch_status_field("version")?;
-    // D-1: no ports/URLs in the tray — the local IPC face has no address.
-    Some(format!("fleetd {version} — flagship ({busy} 在飞)"))
-}
-
-/// Tray↔flagship IPC client (windows): connect `\\.\pipe\flagship`, write one
-/// HTTP-format request, read the whole response. Same wire format the serve
-/// face parses via handle_stream — only the transport differs (pipe, no port).
-#[cfg(windows)]
-fn fetch_via_pipe(request: &str) -> Option<String> {
-    use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_ATTRIBUTE_NORMAL};
-    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
-
-    const PIPE: &str = "\\\\.\\pipe\\flagship";
-    let wide: Vec<u16> = PIPE.encode_utf16().chain(std::iter::once(0)).collect();
-    let sa = SECURITY_ATTRIBUTES {
-        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: std::ptr::null_mut(),
-        bInheritHandle: 0,
-    };
-    let handle = unsafe {
-        CreateFileW(
-            wide.as_ptr(),
-            GENERIC_READ | GENERIC_WRITE,
-            0,
-            &sa,
-            3, // OPEN_EXISTING
-            FILE_ATTRIBUTE_NORMAL,
-            std::ptr::null_mut(),
-        )
-    };
-    if handle == INVALID_HANDLE_VALUE || handle.is_null() {
-        return None;
-    }
-    let mut wrote: u32 = 0;
-    unsafe {
-        windows_sys::Win32::Storage::FileSystem::WriteFile(
-            handle,
-            request.as_ptr().cast(),
-            request.len() as u32,
-            &mut wrote,
-            std::ptr::null_mut(),
-        );
-    }
-    let mut buf = Vec::new();
-    let mut tmp = [0u8; 4096];
-    loop {
-        let mut got: u32 = 0;
-        let ok = unsafe {
-            windows_sys::Win32::Storage::FileSystem::ReadFile(
-                handle,
-                tmp.as_mut_ptr().cast(),
-                tmp.len() as u32,
-                &mut got,
-                std::ptr::null_mut(),
-            )
+    static REGISTERED: AtomicBool = AtomicBool::new(false);
+    let class_name: Vec<u16> = "FleetdPanelHost\0".encode_utf16().collect();
+    if !REGISTERED.swap(true, Ordering::SeqCst) {
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(panel_wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: GetModuleHandleW(std::ptr::null()),
+            hIcon: std::ptr::null_mut(),
+            hCursor: std::ptr::null_mut(),
+            hbrBackground: std::ptr::null_mut(),
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: class_name.as_ptr(),
+            hIconSm: std::ptr::null_mut(),
         };
-        if ok == 0 || got == 0 {
-            break;
+        RegisterClassExW(&wc);
+    }
+    let title: Vec<u16> = "fleetd 面板\0".encode_utf16().collect();
+    let hwnd = CreateWindowExW(
+        0,
+        class_name.as_ptr(),
+        title.as_ptr(),
+        0x00CF_0000, // WS_OVERLAPPEDWINDOW
+        80,
+        80,
+        760,
+        520,
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+        GetModuleHandleW(std::ptr::null()),
+        std::ptr::null(),
+    );
+    if hwnd.is_null() {
+        return;
+    }
+    G_PANEL_OPEN.store(true, Ordering::SeqCst);
+    refresh_panel(hwnd);
+    // First repaint lands immediately; the timer keeps the data fresh.
+    SetTimer(hwnd, PANEL_TIMER_ID, RETRY_MS, None);
+}
+
+/// Pull one `board` answer off the socket and queue a repaint. Runs on the
+/// UI thread (the socket answers in milliseconds locally; the 2 s recv
+/// timeout is the worst case while the flagship is down).
+unsafe fn refresh_panel(hwnd: HWND) {
+    let lines = match afunix::fetch("board") {
+        Some(json) => board_lines(&json),
+        None => vec![
+            "flagship 未运行 — 5 秒后重试 flagship.sock".into(),
+            String::new(),
+            "（serve 起来后面板自动恢复，无需重开窗口）".into(),
+        ],
+    };
+    if let Ok(mut slot) = G_PANEL_LINES.lock() {
+        *slot = lines;
+    }
+    InvalidateRect(hwnd, std::ptr::null(), 1);
+}
+
+/// The panel's own window proc: text drawn straight from socket data.
+unsafe extern "system" fn panel_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+) -> isize {
+    match msg {
+        WM_TIMER if wparam == PANEL_TIMER_ID => {
+            refresh_panel(hwnd);
+            0
         }
-        buf.extend_from_slice(&tmp[..got as usize]);
-        if buf.len() > 256 * 1024 {
-            break;
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc: HDC = BeginPaint(hwnd, &mut ps);
+            let white = CreateSolidBrush(0x00FF_FFFF); // COLORREF 0x00BBGGRR
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
+            FillRect(hdc, &rc, white as HBRUSH);
+            DeleteObject(white as HGDIOBJ);
+            let font = windows_sys::Win32::Graphics::Gdi::GetStockObject(17); // DEFAULT_GUI_FONT
+            let old = SelectObject(hdc, font);
+            SetBkMode(hdc, 1); // TRANSPARENT
+            SetTextColor(hdc, 0x0020_1010);
+            let lines = G_PANEL_LINES
+                .lock()
+                .ok()
+                .map(|s| s.clone())
+                .unwrap_or_default();
+            for (i, line) in lines.iter().enumerate() {
+                let wide = utf16(line);
+                let mut rc_line = RECT {
+                    left: 16,
+                    top: 12 + (i as i32) * 20,
+                    right: rc.right - 16,
+                    bottom: 12 + (i as i32) * 20 + 20,
+                };
+                DrawTextW(
+                    hdc,
+                    wide.as_ptr(),
+                    (wide.len() as i32) - 1, // drop the trailing NUL
+                    &mut rc_line,
+                    0x0000_0020, // DT_SINGLELINE
+                );
+            }
+            SelectObject(hdc, old);
+            EndPaint(hwnd, &ps);
+            0
         }
-    }
-    unsafe { CloseHandle(handle) };
-    Some(String::from_utf8_lossy(&buf).to_string())
-}
-
-/// One-line local-IPC GET returning a JSON numeric/string field.
-/// Tray↔flagship transport (D-1, 2026-11-29 用户令): local IPC only —
-/// named pipe `\\.\pipe\flagship` on windows, unix socket on unix.
-/// HTTP-over-TCP to 127.0.0.1:3790 was a TRAY-001 deviation, reverted:
-/// no ports, no URLs in the tray.
-fn fetch_status_field(field: &str) -> Option<String> {
-    #[cfg(windows)]
-    {
-        let body = fetch_via_pipe(
-            "GET /v1/status HTTP/1.1\r\nHost: fleetd\r\nConnection: close\r\n\r\n",
-        )?;
-        let json = body.split("\r\n\r\n").nth(1).unwrap_or("");
-        parse_json_field(json, field)
-    }
-    #[cfg(not(windows))]
-    {
-        use std::io::{Read as _, Write as _};
-        let mut stream = std::os::unix::net::UnixStream::connect(status_socket_path()).ok()?;
-        stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-            .ok();
-        let _ = stream.write_all(
-            b"GET /v1/status HTTP/1.1\r\nHost: fleetd\r\nConnection: close\r\n\r\n",
-        );
-        let mut body = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut stream, &mut body);
-        let raw = String::from_utf8_lossy(&body);
-        let json = raw.split("\r\n\r\n").nth(1).unwrap_or("");
-        parse_json_field(json, field)
+        WM_CLOSE => {
+            KillTimer(hwnd, PANEL_TIMER_ID);
+            G_PANEL_OPEN.store(false, Ordering::SeqCst);
+            DestroyWindow(hwnd);
+            0
+        }
+        WM_DESTROY => {
+            // No PostQuitMessage: the panel dies, the tray keeps living.
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
 
-/// Pull one `"field": value` out of a flat JSON body (quotes stripped).
-fn parse_json_field(json: &str, field: &str) -> Option<String> {
-    let pat = format!("\"{}\"", field);
-    let start = json.find(&pat)? + pat.len();
-    let rest = &json[start..];
-    let rest = rest.trim_start_matches([':', ' ']);
-    let end = rest.find([',', '}']).unwrap_or(rest.len());
-    let value = rest[..end].trim_matches('"').to_string();
-    if value.is_empty() {
-        None
-    } else {
-        Some(value)
-    }
+/// Pull version + in-flight off the flagship socket. None = disconnected.
+fn fetch_status() -> Option<(String, i64)> {
+    afunix::fetch("status").and_then(|json| parse_status(&json))
 }
 
-/// Local IPC endpoint path (D-1): ~/.fleetd/flagship.sock on unix.
-#[cfg(not(windows))]
-fn status_socket_path() -> std::path::PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    std::path::Path::new(&home).join(".fleetd").join("flagship.sock")
+/// Write a UTF-16 tooltip (NUL-terminated, 127 chars max) into the tray icon.
+unsafe fn set_tooltip(nid: &mut NOTIFYICONDATAW, tip: &str) {
+    let wide: Vec<u16> = tip
+        .encode_utf16()
+        .take(127)
+        .chain(std::iter::once(0))
+        .collect();
+    for (i, w) in wide.iter().enumerate().take(128) {
+        nid.szTip[i] = *w;
+    }
+    Shell_NotifyIconW(NIM_MODIFY, nid);
 }
 
 /// One frame's raw RGBA pixels (top-down rows, as PIL writes them).
@@ -294,13 +352,22 @@ pub fn frame(idx: usize) -> &'static [u8] {
 
 /// Build an HICON from one frame: RGBA -> BGRA, blit into a 32-bit DIB section,
 /// then CreateIconIndirect with a 1bpp AND mask (alpha drives transparency).
-fn rgba_to_icon(rgba: &[u8]) -> HICON {
+/// `gray` desaturates the pixels first — the disconnected face (FLEETD-TRAY-002:
+/// socket unreachable → the gear visibly stops, no color, no rotation).
+fn rgba_to_icon(rgba: &[u8], gray: bool) -> HICON {
     let mut bgra = vec![0u8; FRAME_LEN];
     for (src, dst) in rgba.chunks_exact(4).zip(bgra.chunks_exact_mut(4)) {
-        dst[0] = src[2]; // B
-        dst[1] = src[1]; // G
-        dst[2] = src[0]; // R
-        dst[3] = src[3]; // A
+        let (r, g, b, a) = (src[0], src[1], src[2], src[3]);
+        let (r, g, b) = if gray {
+            let y = ((r as u32 * 77 + g as u32 * 151 + b as u32 * 28) >> 8) as u8;
+            (y, y, y)
+        } else {
+            (r, g, b)
+        };
+        dst[0] = b; // B
+        dst[1] = g; // G
+        dst[2] = r; // R
+        dst[3] = a;
     }
     unsafe {
         let mut bmi: BITMAPINFO = std::mem::zeroed();
@@ -350,34 +417,54 @@ unsafe extern "system" fn tray_wnd_proc(
     match msg {
         WM_TIMER if wparam == TIMER_ID => {
             let nid_ptr = G_NID.load(Ordering::SeqCst) as *mut NOTIFYICONDATAW;
-            if !nid_ptr.is_null() {
-                // Rotate: advance frame, swap HICON, free the previous one.
-                static FRAME_IDX: AtomicIsize = AtomicIsize::new(0);
-                let idx = (FRAME_IDX.load(Ordering::SeqCst) + 1) as usize % FRAME_COUNT;
-                FRAME_IDX.store(idx as isize, Ordering::SeqCst);
-                let next = rgba_to_icon(frame(idx));
-                if !next.is_null() {
-                    let nid = &mut *nid_ptr;
-                    let old = nid.hIcon;
-                    nid.hIcon = next;
-                    Shell_NotifyIconW(NIM_MODIFY, nid);
-                    if !old.is_null() {
-                        DestroyIcon(old);
+            if nid_ptr.is_null() {
+                return 0;
+            }
+            let nid = &mut *nid_ptr;
+            // One socket round trip drives everything: rotation speed,
+            // tooltip, menu status line. The tray must never die because
+            // the flagship hiccuped — failure just means "disconnected".
+            match fetch_status() {
+                Some((version, busy)) => {
+                    G_CONNECTED.store(true, Ordering::SeqCst);
+                    // Rotate: advance frame, swap HICON, free the previous one.
+                    static FRAME_IDX: AtomicIsize = AtomicIsize::new(0);
+                    let idx = (FRAME_IDX.load(Ordering::SeqCst) + 1) as usize % FRAME_COUNT;
+                    FRAME_IDX.store(idx as isize, Ordering::SeqCst);
+                    let next = rgba_to_icon(frame(idx), false);
+                    if !next.is_null() {
+                        let old = nid.hIcon;
+                        nid.hIcon = next;
+                        Shell_NotifyIconW(NIM_MODIFY, nid);
+                        if !old.is_null() {
+                            DestroyIcon(old);
+                        }
                     }
+                    let line = format!("fleetd {version} — {busy} 在飞");
+                    set_tooltip(nid, &line);
+                    set_status(line);
+                    SetTimer(hwnd, TIMER_ID, cadence_ms(busy), None);
+                }
+                None => {
+                    if G_CONNECTED.swap(false, Ordering::SeqCst) {
+                        // just went down: gray the gear once, stop rotating
+                        let gray = rgba_to_icon(frame(0), true);
+                        if !gray.is_null() {
+                            let old = nid.hIcon;
+                            nid.hIcon = gray;
+                            Shell_NotifyIconW(NIM_MODIFY, nid);
+                            if !old.is_null() {
+                                DestroyIcon(old);
+                            }
+                        }
+                        let line = "fleetd — flagship 未运行 (flagship.sock 未连)".to_string();
+                        set_tooltip(nid, &line);
+                        set_status(line);
+                    }
+                    // Gentle retry cadence, no rotation, no retry storm.
+                    SetTimer(hwnd, TIMER_ID, RETRY_MS, None);
                 }
             }
-            // Pull status over the loopback HTTP face: tray ↔ serve talk over
-            // the local status endpoint instead of shared process memory, so
-            // the tray survives serve moving to another process. Any failure
-            // reads as idle — the tray must never die because the flagship
-            // hiccuped.
-            let busy = fetch_in_flight();
-            if let Some(line) = fetch_status_line() {
-                if let Ok(mut slot) = G_STATUS.lock() {
-                    *slot = Some(line);
-                }
-            }
-            SetTimer(hwnd, TIMER_ID, cadence_ms(busy), None);
             0
         }
         // Tray icon callback: low word of lparam = mouse message.
@@ -476,7 +563,7 @@ pub fn spawn() -> Option<StopHandle> {
             nid.uID = 1;
             nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
             nid.uCallbackMessage = WM_APP + 1;
-            nid.hIcon = rgba_to_icon(frame(0));
+            nid.hIcon = rgba_to_icon(frame(0), false);
             let tip: Vec<u16> = "fleetd - ship running\0".encode_utf16().collect();
             for (i, &w) in tip.iter().enumerate().take(127) {
                 nid.szTip[i] = w;
@@ -580,5 +667,63 @@ mod tests {
             })
             .count();
         assert!(woodish > 500, "expected wood pixels, got {woodish}");
+    }
+
+    #[test]
+    fn status_json_contract_is_pinned() {
+        assert_eq!(
+            parse_status(r#"{"version":"0.1.0","in_flight":3}"#),
+            Some(("0.1.0".into(), 3))
+        );
+        assert_eq!(parse_status("not json"), None);
+        assert_eq!(parse_status(r#"{"error":"x"}"#), None);
+        assert_eq!(parse_status(r#"{"version":"0.1.0"}"#), None);
+    }
+
+    #[test]
+    fn board_lines_renders_all_sections() {
+        let json = r#"{
+            "status": {"version":"0.1.0","in_flight":2},
+            "seats": [{"seat":"fleetd","state":"busy","open":1,"blocked":0,
+                       "notes":3,"review":0,"executor":"tmux"}],
+            "dispatches": [{"id":181,"repo":"fleetd","status":"delivered","seat":"fleetd"}],
+            "events": [{"kind":"task.watch.stall","note":"job=x no progress"}]
+        }"#;
+        let lines = board_lines(json);
+        assert!(lines[0].contains("fleetd 0.1.0"), "{lines:?}");
+        assert!(lines[0].contains("2 在飞"));
+        assert!(lines.iter().any(|l| l.contains("席位")));
+        assert!(lines
+            .iter()
+            .any(|l| l.contains("fleetd") && l.contains("busy")));
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("181") && l.contains("delivered")),
+            "{lines:?}"
+        );
+        assert!(lines.iter().any(|l| l.contains("task.watch.stall")));
+    }
+
+    #[test]
+    fn board_lines_garbage_reads_as_disconnected() {
+        let lines = board_lines("<html>not ours</html>");
+        assert!(lines[0].contains("未运行"), "{lines:?}");
+    }
+
+    #[test]
+    fn socket_path_follows_the_userprofile_rule() {
+        // The path rule is %USERPROFILE%\.fleetd\flagship.sock (same file the
+        // serve side binds). The env override wins when set.
+        std::env::set_var("FLEETD_FLAGSHIP_SOCK", "Z:\\tmp\\probe.sock");
+        assert_eq!(
+            afunix::socket_path().as_deref(),
+            Some("Z:\\tmp\\probe.sock")
+        );
+        std::env::remove_var("FLEETD_FLAGSHIP_SOCK");
+        if let Ok(home) = std::env::var("USERPROFILE") {
+            let expected = format!("{}\\.fleetd\\flagship.sock", home.trim_end_matches('\\'));
+            assert_eq!(afunix::socket_path().as_deref(), Some(expected.as_str()));
+        }
     }
 }

@@ -637,15 +637,16 @@ fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
                 // Ownership handoff: the seat becomes the claim owner so its
                 // stop-hook heartbeats match claimed_by (heartbeat-fix).
                 store::queue::mark_delivered(c, &job.id, &job.repo)?;
-                eprintln!(
-                    "QUEUE dispatch: {} repo={} -> delivered",
-                    job.id, job.repo
-                );
+                eprintln!("QUEUE dispatch: {} repo={} -> delivered", job.id, job.repo);
                 running += 1;
                 dispatched += 1;
             }
             Err(e) => {
-                store::queue::requeue_after_failure(c, &job.id, &format!("dispatch failed: {e:#}"))?;
+                store::queue::requeue_after_failure(
+                    c,
+                    &job.id,
+                    &format!("dispatch failed: {e:#}"),
+                )?;
                 eprintln!("QUEUE dispatch failed: {} ({e:#}); requeued", job.id);
                 break;
             }
@@ -844,12 +845,12 @@ fn main() -> Result<()> {
             };
             match args.get(2).map(String::as_str) {
                 Some("submit") => {
-                    let task_file = args
-                        .get(3)
-                        .context("usage: fleetd queue submit <task.md> <repo> [--priority N] [--no-preempt]")?;
-                    let repo = args
-                        .get(4)
-                        .context("usage: fleetd queue submit <task.md> <repo> [--priority N] [--no-preempt]")?;
+                    let task_file = args.get(3).context(
+                        "usage: fleetd queue submit <task.md> <repo> [--priority N] [--no-preempt]",
+                    )?;
+                    let repo = args.get(4).context(
+                        "usage: fleetd queue submit <task.md> <repo> [--priority N] [--no-preempt]",
+                    )?;
                     anyhow::ensure!(
                         std::path::Path::new(task_file).exists(),
                         "task file not found: {task_file}"
@@ -869,7 +870,9 @@ fn main() -> Result<()> {
                         Ok(()) => println!("WATCHDOG {} (every 15m)", watch::cron_name(&id)),
                         Err(e) => eprintln!("watchdog registration skipped: {e:#}"),
                     }
-                    println!("QUEUED id={id} repo={repo} priority={priority} preemptible={preemptible}");
+                    println!(
+                        "QUEUED id={id} repo={repo} priority={priority} preemptible={preemptible}"
+                    );
                 }
                 Some("claim") => {
                     let seat = args
@@ -898,8 +901,12 @@ fn main() -> Result<()> {
                     }
                 }
                 Some("done") => {
-                    let id = args.get(3).context("usage: fleetd queue done <id> <seat> --evidence <path>")?;
-                    let seat = args.get(4).context("usage: fleetd queue done <id> <seat> --evidence <path>")?;
+                    let id = args
+                        .get(3)
+                        .context("usage: fleetd queue done <id> <seat> --evidence <path>")?;
+                    let seat = args
+                        .get(4)
+                        .context("usage: fleetd queue done <id> <seat> --evidence <path>")?;
                     let evidence = flag("--evidence").unwrap_or_default();
                     let out = store::queue::request_done(&c, id, seat, &evidence)?;
                     match out {
@@ -910,12 +917,18 @@ fn main() -> Result<()> {
                             let _ = watch::deregister(&c, id);
                             println!("DONE {id} (direct_done)")
                         }
-                        store::queue::DoneOutcome::Review => println!("REVIEW {id} (awaiting orchestrator pass)"),
+                        store::queue::DoneOutcome::Review => {
+                            println!("REVIEW {id} (awaiting orchestrator pass)")
+                        }
                     }
                 }
                 Some("fail") => {
-                    let id = args.get(3).context("usage: fleetd queue fail <id> <seat> <reason>")?;
-                    let seat = args.get(4).context("usage: fleetd queue fail <id> <seat> <reason>")?;
+                    let id = args
+                        .get(3)
+                        .context("usage: fleetd queue fail <id> <seat> <reason>")?;
+                    let seat = args
+                        .get(4)
+                        .context("usage: fleetd queue fail <id> <seat> <reason>")?;
                     let reason: String = if let Some(r) = flag("--note") {
                         r
                     } else {
@@ -929,7 +942,9 @@ fn main() -> Result<()> {
                     println!("FAILED {id}");
                 }
                 Some("review") => {
-                    let id = args.get(3).context("usage: fleetd queue review <id> pass|fail [--note s]")?;
+                    let id = args
+                        .get(3)
+                        .context("usage: fleetd queue review <id> pass|fail [--note s]")?;
                     let pass = match args.get(4).map(String::as_str) {
                         Some("pass") => true,
                         Some("fail") => false,
@@ -942,8 +957,12 @@ fn main() -> Result<()> {
                     println!("REVIEW-{} {id}", if pass { "PASS" } else { "FAIL" });
                 }
                 Some("heartbeat") => {
-                    let id = args.get(3).context("usage: fleetd queue heartbeat <id> <seat>")?;
-                    let seat = args.get(4).context("usage: fleetd queue heartbeat <id> <seat>")?;
+                    let id = args
+                        .get(3)
+                        .context("usage: fleetd queue heartbeat <id> <seat>")?;
+                    let seat = args
+                        .get(4)
+                        .context("usage: fleetd queue heartbeat <id> <seat>")?;
                     anyhow::ensure!(
                         store::queue::heartbeat(&c, id, seat)?,
                         "heartbeat refused: {id} is not claimed by {seat}"
@@ -952,9 +971,7 @@ fn main() -> Result<()> {
                 }
                 Some("list") => {
                     let status = flag("--status");
-                    let limit = flag("-n")
-                        .and_then(|v| v.parse::<u32>().ok())
-                        .unwrap_or(20);
+                    let limit = flag("-n").and_then(|v| v.parse::<u32>().ok()).unwrap_or(20);
                     for job in store::queue::list(&c, status.as_deref(), limit)? {
                         println!(
                             "{} pri={} att={} {} by={} ev={}",
@@ -1151,7 +1168,9 @@ fn main() -> Result<()> {
             let report = |out: &fleetd_core::hostexec::RunOutcome| {
                 eprintln!(
                     "[host] exit {} in {}ms{}",
-                    out.exit_code.map(|c| c.to_string()).unwrap_or_else(|| "?".into()),
+                    out.exit_code
+                        .map(|c| c.to_string())
+                        .unwrap_or_else(|| "?".into()),
                     out.duration_ms,
                     if out.timed_out { " TIMEOUT" } else { "" }
                 );
@@ -1160,31 +1179,41 @@ fn main() -> Result<()> {
             // row + full-output file on this ship; --log PATH additionally
             // saves a plain copy (the redirection ask). Best effort — a
             // capture failure warns, it never fails the operation itself.
-            let capture = |host: &str, op: &str, cmd_desc: &str, output: &str, exit: i64, ms: u128| {
-                if let Some(p) = &log_copy {
-                    match std::fs::write(p, output.as_bytes()) {
-                        Ok(()) => eprintln!("[host] log copy -> {}", p.display()),
-                        Err(e) => eprintln!("[host] log copy failed: {e}"),
+            let capture =
+                |host: &str, op: &str, cmd_desc: &str, output: &str, exit: i64, ms: u128| {
+                    if let Some(p) = &log_copy {
+                        match std::fs::write(p, output.as_bytes()) {
+                            Ok(()) => eprintln!("[host] log copy -> {}", p.display()),
+                            Err(e) => eprintln!("[host] log copy failed: {e}"),
+                        }
                     }
-                }
-                if let Err(e) = ledger::open()
-                    .and_then(|c| store::oplog::record(&c, host, op, cmd_desc, output, exit, ms as i64))
-                {
-                    eprintln!("[host] oplog capture skipped: {e:#}");
-                }
-            };
+                    if let Err(e) = ledger::open().and_then(|c| {
+                        store::oplog::record(&c, host, op, cmd_desc, output, exit, ms as i64)
+                    }) {
+                        eprintln!("[host] oplog capture skipped: {e:#}");
+                    }
+                };
             match sub {
                 "hosts" => {
-                    println!("{:<14} {:<12} {:<8} {:<28} {}", "NAME", "SSH", "OS", "WORKDIR", "SCRATCH");
+                    println!(
+                        "{:<14} {:<12} {:<8} {:<28} {}",
+                        "NAME", "SSH", "OS", "WORKDIR", "SCRATCH"
+                    );
                     for h in &cfg.hosts {
                         println!(
                             "{:<14} {:<12} {:<8} {:<28} {}",
-                            h.name, h.ssh, h.os, h.workdir_or_home(), h.scratch_dir()
+                            h.name,
+                            h.ssh,
+                            h.os,
+                            h.workdir_or_home(),
+                            h.scratch_dir()
                         );
                     }
                 }
                 "run" => {
-                    let host = h(rest.first().context("usage: fleetd host run <host> <cmd...>")?)?;
+                    let host = h(rest
+                        .first()
+                        .context("usage: fleetd host run <host> <cmd...>")?)?;
                     let cmd = rest[1..].join(" ");
                     anyhow::ensure!(!cmd.is_empty(), "empty command");
                     let out = fleetd_core::hostexec::run(&host, &cmd, timeout)?;
@@ -1210,10 +1239,11 @@ fn main() -> Result<()> {
                     std::process::exit(out.exit_code.unwrap_or(1));
                 }
                 "ps1" => {
-                    let host = h(rest.first().context("usage: fleetd host ps1 <host> <script.ps1> [--timeout N]")?)?;
-                    let script = std::path::PathBuf::from(
-                        rest.get(1).context("missing script path")?,
-                    );
+                    let host = h(rest
+                        .first()
+                        .context("usage: fleetd host ps1 <host> <script.ps1> [--timeout N]")?)?;
+                    let script =
+                        std::path::PathBuf::from(rest.get(1).context("missing script path")?);
                     let out = fleetd_core::hostexec::ps1(&host, &script, timeout)?;
                     let combined = if out.stderr.is_empty() {
                         out.stdout.clone()
@@ -1244,11 +1274,15 @@ fn main() -> Result<()> {
                     std::process::exit(out.exit_code.unwrap_or(1));
                 }
                 "shot" => {
-                    let host = h(rest.first().context("usage: fleetd host shot <host> [out.png]")?)?;
+                    let host = h(rest
+                        .first()
+                        .context("usage: fleetd host shot <host> [out.png]")?)?;
                     let out_path = rest
                         .get(1)
                         .map(std::path::PathBuf::from)
-                        .unwrap_or_else(|| std::path::PathBuf::from(format!("{}-shot.png", host.name)));
+                        .unwrap_or_else(|| {
+                            std::path::PathBuf::from(format!("{}-shot.png", host.name))
+                        });
                     let started = std::time::Instant::now();
                     match fleetd_core::hostexec::shot(&host, &out_path, timeout) {
                         Ok(()) => {
@@ -1277,7 +1311,9 @@ fn main() -> Result<()> {
                     }
                 }
                 "log" => {
-                    let host = h(rest.first().context("usage: fleetd host log <host> <path> [--tail N]")?)?;
+                    let host = h(rest
+                        .first()
+                        .context("usage: fleetd host log <host> <path> [--tail N]")?)?;
                     let path = rest.get(1).context("missing log path")?;
                     let n = rest
                         .iter()
@@ -1290,25 +1326,47 @@ fn main() -> Result<()> {
                     println!("{text}");
                 }
                 "put" => {
-                    let host = h(rest.first().context("usage: fleetd host put <host> <local> [remote]")?)?;
-                    let local = std::path::PathBuf::from(rest.get(1).context("missing local path")?);
+                    let host = h(rest
+                        .first()
+                        .context("usage: fleetd host put <host> <local> [remote]")?)?;
+                    let local =
+                        std::path::PathBuf::from(rest.get(1).context("missing local path")?);
                     let started = std::time::Instant::now();
-                    let remote = fleetd_core::hostexec::put(&host, &local, rest.get(2).map(String::as_str))?;
+                    let remote =
+                        fleetd_core::hostexec::put(&host, &local, rest.get(2).map(String::as_str))?;
                     let status = format!("{} -> {}:{}", local.display(), host.name, remote);
-                    capture(&host.name, "put", &status, &status, 0, started.elapsed().as_millis());
+                    capture(
+                        &host.name,
+                        "put",
+                        &status,
+                        &status,
+                        0,
+                        started.elapsed().as_millis(),
+                    );
                     eprintln!("[host] put {status}");
                 }
                 "get" => {
-                    let host = h(rest.first().context("usage: fleetd host get <host> <remote> [local]")?)?;
+                    let host = h(rest
+                        .first()
+                        .context("usage: fleetd host get <host> <remote> [local]")?)?;
                     let remote = rest.get(1).context("missing remote path")?;
                     let local = rest.get(2).map(std::path::PathBuf::from);
                     let started = std::time::Instant::now();
                     let got = fleetd_core::hostexec::get(&host, remote, local.as_deref())?;
                     let status = format!("{}:{} -> {}", host.name, remote, got.0.display());
-                    capture(&host.name, "get", &status, &status, 0, started.elapsed().as_millis());
+                    capture(
+                        &host.name,
+                        "get",
+                        &status,
+                        &status,
+                        0,
+                        started.elapsed().as_millis(),
+                    );
                     eprintln!("[host] get {status}");
                 }
-                other => anyhow::bail!("unknown host subcommand {other:?} (run|ps1|shot|log|put|get|hosts)"),
+                other => anyhow::bail!(
+                    "unknown host subcommand {other:?} (run|ps1|shot|log|put|get|hosts)"
+                ),
             }
         }
         // --- resource plane (hosts/tools/devices facts) ---
@@ -1465,8 +1523,11 @@ fn main() -> Result<()> {
                     // verify composer → Enter → verify accepted (spinner OR queued
                     // message), retry once on silent failure. Replaces ad-hoc
                     // shell scripts the orchestrator used to hand-roll.
-                    let name = args.get(3).context("usage: fleetd seat send <seat> <message>")?;
-                    let msg = args.get(4..)
+                    let name = args
+                        .get(3)
+                        .context("usage: fleetd seat send <seat> <message>")?;
+                    let msg = args
+                        .get(4..)
                         .map(|rest| rest.join(" "))
                         .context("usage: fleetd seat send <seat> <message>")?;
                     tmux_paste(name, &msg)?;
@@ -1509,7 +1570,9 @@ fn main() -> Result<()> {
                         if accepted { "SENT" } else { "SENT-UNVERIFIED" }
                     );
                 }
-                _ => println!("usage: fleetd seat stop|disable|enable|fire|send|list|gate-check [name]"),
+                _ => println!(
+                    "usage: fleetd seat stop|disable|enable|fire|send|list|gate-check [name]"
+                ),
             }
         }
         Some("blocked") => {
@@ -2678,7 +2741,9 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
             });
         }
         // hold the main thread on the pipe loop; it never returns normally.
-        events::serve_on_named_pipe("\\\\.\\pipe\\flagship")
+        if let Err(e) = events::serve_on_named_pipe("\\\\.\\pipe\\flagship") {
+            eprintln!("fleetd named pipe face: {e:#}");
+        }
     }
     Ok(())
 }
