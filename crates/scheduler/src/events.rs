@@ -566,7 +566,8 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
                         .clamp(1, 500);
                     let host = query_param(request_line, "host").filter(|s| !s.is_empty());
                     let kind = query_param(request_line, "kind").filter(|s| !s.is_empty());
-                    match store::ledger::open().and_then(|c| store::oplog::list(&c, n, host.as_deref(), kind.as_deref()))
+                    match store::ledger::open()
+                        .and_then(|c| store::oplog::list(&c, n, host.as_deref(), kind.as_deref()))
                     {
                         Ok(rows) => match serde_json::to_string(&rows) {
                             Ok(j) => (200, j),

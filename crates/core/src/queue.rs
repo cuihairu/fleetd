@@ -183,7 +183,10 @@ mod tests {
             PreemptAction::QueueJump
         );
         // Empty running list reads as not-full.
-        assert_eq!(preempt_decision(0, 9999, false, &[]), PreemptAction::QueueJump);
+        assert_eq!(
+            preempt_decision(0, 9999, false, &[]),
+            PreemptAction::QueueJump
+        );
     }
 
     #[test]
@@ -191,7 +194,10 @@ mod tests {
         // Gap 8 with preemptible victim crosses into tier 3 once the wait
         // threshold passes; below the threshold nothing happens at all.
         let running = vec![run("low", 8, true)];
-        assert_eq!(preempt_decision(0, 119, true, &running), PreemptAction::Wait);
+        assert_eq!(
+            preempt_decision(0, 119, true, &running),
+            PreemptAction::Wait
+        );
         assert_eq!(
             preempt_decision(0, 120, true, &running),
             PreemptAction::ProcessKill {
@@ -206,16 +212,17 @@ mod tests {
         let running = vec![run("a", 4, true), run("b", 5, true), run("c", 4, true)];
         assert_eq!(
             preempt_decision(2, 300, true, &running),
-            PreemptAction::SessionEvict {
-                victim: "b".into()
-            }
+            PreemptAction::SessionEvict { victim: "b".into() }
         );
     }
 
     #[test]
     fn tier2_skips_equal_or_better_runners() {
         let running = vec![run("peer", 5, true), run("better", 2, true)];
-        assert_eq!(preempt_decision(5, 300, true, &running), PreemptAction::Wait);
+        assert_eq!(
+            preempt_decision(5, 300, true, &running),
+            PreemptAction::Wait
+        );
     }
 
     #[test]

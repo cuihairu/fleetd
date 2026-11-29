@@ -217,7 +217,10 @@ pub fn run(host: &Host, cmd: &str, timeout_secs: u64) -> Result<RunOutcome> {
         c.arg(cmd);
         c
     };
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     // Own process group so a TTY Ctrl-C on the fleetd side never leaves the
     // child orphaned mid-write; also lets the timeout kill be unambiguous.
     #[cfg(unix)]
@@ -234,7 +237,9 @@ pub fn run(host: &Host, cmd: &str, timeout_secs: u64) -> Result<RunOutcome> {
     // exit — try_wait never sees it finish and the timeout kills healthy
     // work (2000-line tails, verbose builds). Pump threads read to EOF
     // concurrently; EOF arrives the moment the child exits (or is killed).
-    fn drain<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
+    fn drain<R: std::io::Read + Send + 'static>(
+        pipe: Option<R>,
+    ) -> std::thread::JoinHandle<Vec<u8>> {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             if let Some(mut r) = pipe {
@@ -299,7 +304,9 @@ pub fn run_checked(host: &Host, cmd: &str, timeout_secs: u64) -> Result<RunOutco
     if out.exit_code != Some(0) {
         bail!(
             "exit {} on {}: {}\nstdout:\n{}\nstderr:\n{}",
-            out.exit_code.map(|c| c.to_string()).unwrap_or_else(|| "?".into()),
+            out.exit_code
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "?".into()),
             host.name,
             cmd,
             out.stdout,
@@ -429,7 +436,11 @@ fn shellexpand_home(p: &str) -> Result<std::path::PathBuf> {
 /// script body is NOT otherwise modified.
 pub fn ps1(host: &Host, local_script: &std::path::Path, timeout_secs: u64) -> Result<RunOutcome> {
     if host.os != "windows" {
-        bail!("ps1 face targets windows hosts ({} is {})", host.name, host.os);
+        bail!(
+            "ps1 face targets windows hosts ({} is {})",
+            host.name,
+            host.os
+        );
     }
     let body = std::fs::read_to_string(local_script)
         .with_context(|| format!("read script {}", local_script.display()))?;
@@ -505,8 +516,7 @@ pub fn shot(host: &Host, local_out: &std::path::Path, timeout_secs: u64) -> Resu
             put(host, &tmp, Some(&remote_script))?;
             let _ = std::fs::remove_file(&tmp);
             let remote_bat = format!("fleetd-shot-{tag}.bat");
-            let bat_tmp =
-                std::env::temp_dir().join(format!("fleetd-shot-{tag}.bat"));
+            let bat_tmp = std::env::temp_dir().join(format!("fleetd-shot-{tag}.bat"));
             // %USERPROFILE% absolute path INSIDE the bat: schtasks tasks
             // start in system32, so a relative -File never resolves. Quotes
             // are safe here — the bat is parsed by cmd directly, no ssh in
@@ -523,10 +533,7 @@ pub fn shot(host: &Host, local_out: &std::path::Path, timeout_secs: u64) -> Resu
             // Interactive scheduled task, then trigger it.
             let create = run_checked(
                 host,
-                &format!(
-                    "schtasks {}",
-                    schtask_create_args(&remote_bat).join(" ")
-                ),
+                &format!("schtasks {}", schtask_create_args(&remote_bat).join(" ")),
                 20,
             );
             if let Err(e) = create {
@@ -554,9 +561,16 @@ pub fn shot(host: &Host, local_out: &std::path::Path, timeout_secs: u64) -> Resu
             }
             // Cleanup regardless; then transfer if we got a shot.
             let _ = run(host, "schtasks /Delete /F /TN fleetd-shot", 10);
-            let _ = run(host, &format!("cmd /c del /q {remote_script} {remote_bat}"), 10);
+            let _ = run(
+                host,
+                &format!("cmd /c del /q {remote_script} {remote_bat}"),
+                10,
+            );
             if !landed {
-                bail!("screenshot never landed on {} (interactive session idle?)", host.name);
+                bail!(
+                    "screenshot never landed on {} (interactive session idle?)",
+                    host.name
+                );
             }
             let g = get(host, png_remote, Some(local_out))?;
             let _ = run(host, "cmd /c del /q fleetd-shot.png", 10);
@@ -722,11 +736,18 @@ ssh = "local"
     fn schtask_args_use_single_token_runner() {
         let a = schtask_create_args("fleetd-shot-x.bat");
         assert!(a.contains(&"/IT".to_string()), "interactive channel");
-        assert!(a.windows(2).any(|w| w[0] == "/SC" && w[1] == "ONCE"), "mandatory /SC ONCE");
+        assert!(
+            a.windows(2).any(|w| w[0] == "/SC" && w[1] == "ONCE"),
+            "mandatory /SC ONCE"
+        );
         let tr_pos = a.iter().position(|s| s == "fleetd-shot-x.bat").unwrap();
         assert_eq!(a[tr_pos - 1], "/TR");
         // Single token: no spaces/quotes to be stripped by ssh->cmd.
-        assert!(!a[tr_pos].contains([' ', '"']), "runner is one token: {}", a[tr_pos]);
+        assert!(
+            !a[tr_pos].contains([' ', '"']),
+            "runner is one token: {}",
+            a[tr_pos]
+        );
     }
 
     #[test]

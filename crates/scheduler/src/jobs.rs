@@ -69,11 +69,9 @@ pub fn job_enable(c: &Connection, name: &str, enabled: bool) -> Result<()> {
 
 /// Does a cron entry exist? (watchdog deregistration checks)
 pub fn job_exists(c: &Connection, name: &str) -> Result<bool> {
-    let n: i64 = c.query_row(
-        "SELECT COUNT(*) FROM jobs WHERE name=?1",
-        [name],
-        |r| r.get(0),
-    )?;
+    let n: i64 = c.query_row("SELECT COUNT(*) FROM jobs WHERE name=?1", [name], |r| {
+        r.get(0)
+    })?;
     Ok(n > 0)
 }
 
