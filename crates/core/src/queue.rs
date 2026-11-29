@@ -11,7 +11,7 @@
 /// A claim older than this without a heartbeat is a dead seat: the job
 /// goes back to queued for automatic re-dispatch (the kode 2h-idle
 /// lesson, RELIABILITY R5's execution path).
-pub const RECLAIM_TIMEOUT_SECS: i64 = 300;
+pub const RECLAIM_TIMEOUT_SECS: i64 = 45 * 60;
 
 /// Re-dispatch attempts before a job dead-letters (manual intervention).
 pub const MAX_ATTEMPTS: i64 = 3;
