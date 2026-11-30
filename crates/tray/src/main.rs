@@ -49,10 +49,7 @@ fn single_instance(role: &str) -> bool {
                     let alive = std::process::Command::new("tasklist")
                         .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV"])
                         .output()
-                        .map(|o| {
-                            String::from_utf8_lossy(&o.stdout)
-                                .contains(&format!("\"{pid}\""))
-                        })
+                        .map(|o| String::from_utf8_lossy(&o.stdout).contains(&format!("\"{pid}\"")))
                         .unwrap_or(true);
                     if alive {
                         return false; // genuinely owned by a live process

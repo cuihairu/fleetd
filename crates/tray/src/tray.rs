@@ -88,6 +88,8 @@ static G_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 // small consts so WM_COMMAND can act on them.
 const MENU_OPEN_PANEL: usize = 101;
 const MENU_QUIT: usize = 102;
+const MENU_LOCAL_BOARD: usize = 103;
+const MENU_GLOBAL_BOARD: usize = 104;
 
 /// Status text shown as the disabled first row of the menu, e.g.
 /// "fleetd 0.1.0 — 2 在飞". Written by the tick before the menu opens.
@@ -173,6 +175,32 @@ fn board_lines(json: &str) -> Vec<String> {
     lines
 }
 
+// --- Browser board entries (TRAY-001, 2026-11-30) ---------------------------
+// Board URL contract (user 2026-11-30 ruling): bare roots, no URL params —
+// serve knows this machine's own host identity. The local board is this
+// machine's own serve; the global board is the flagship's. `?host=<name>` is
+// a remote/phone concern (peering into one machine), never the tray's.
+// Addresses: a tiny override file wins, then the serve default — the pure
+// builders live in board.rs (tested on every platform); this side only
+// shells out to the browser.
+
+/// Open a URL in the default browser. ShellExecuteW with "open" — the
+/// shell picks the user's browser; no browser process is spawned here.
+#[cfg(target_os = "windows")]
+unsafe fn open_url(url: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let verb = utf16("open");
+    let file = utf16(url);
+    windows_sys::Win32::UI::Shell::ShellExecuteW(
+        std::ptr::null_mut(),
+        verb.as_ptr(),
+        file.as_ptr(),
+        std::ptr::null(),
+        std::ptr::null(),
+        SW_SHOWNORMAL as _,
+    );
+}
+
 /// Build the context menu. Returns (menu, handled); caller destroys the menu.
 unsafe fn build_menu() -> HMENU {
     let menu = CreatePopupMenu();
@@ -191,6 +219,12 @@ unsafe fn build_menu() -> HMENU {
     AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
     let open_label = utf16("打开面板 (fleet overview)");
     AppendMenuW(menu, MF_STRING, MENU_OPEN_PANEL, open_label.as_ptr());
+    // Board entries (TRAY-001): the browser, not the native panel — the
+    // web board carries the dual views + host drilldown (DASH-3a).
+    let local_label = utf16("打开本机看板 (this machine)");
+    AppendMenuW(menu, MF_STRING, MENU_LOCAL_BOARD, local_label.as_ptr());
+    let global_label = utf16("打开全局看板 (flagship)");
+    AppendMenuW(menu, MF_STRING, MENU_GLOBAL_BOARD, global_label.as_ptr());
     let quit_label = utf16("退出 fleetd");
     AppendMenuW(menu, MF_STRING, MENU_QUIT, quit_label.as_ptr());
     menu
@@ -492,6 +526,14 @@ unsafe extern "system" fn tray_wnd_proc(
         WM_COMMAND => {
             match wparam & 0xffff {
                 MENU_OPEN_PANEL => open_panel(),
+                MENU_LOCAL_BOARD => {
+                    let (local, _) = crate::board::resolve_urls();
+                    unsafe { open_url(&local) };
+                }
+                MENU_GLOBAL_BOARD => {
+                    let (_, global) = crate::board::resolve_urls();
+                    unsafe { open_url(&global) };
+                }
                 MENU_QUIT => {
                     G_EXIT.store(true, Ordering::SeqCst);
                     // Ask the whole process to leave: tray is advisory only,

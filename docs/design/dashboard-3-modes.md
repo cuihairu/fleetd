@@ -41,8 +41,9 @@
 ### ⑦ Windows Tray ✅ 可行（fleetd 仓已有 crates/tray！）
 - 仓库现状：`crates/tray/src/main.rs` 存在（Windows tray 原型已有代码）
 - 方案：tray 常驻托盘→右键菜单：
-  - 「打开本机看板」→ 默认浏览器开 `http://<本机>:<port>/?view=host&host=<本机名>`
-  - 「打开全局看板」→ `http://<flagship>:<port>/?view=tasks`
+  - 「打开本机看板」→ 默认浏览器开 `http://127.0.0.1:<port>/`（serve 就在本机，server 端自知 host 身份，**不需要 host 参数**）
+  - 「打开全局看板」→ `http://<flagship>:<port>/`（全局视图，无需参数）
+  - 仅"远程指定某台机器"的场景才需要 `?host=<name>`（如从手机看 cuihaitao）；tray 两个菜单项都不带参数
   - 「席位状态」「队列概览」等快捷项（可选二期）
 - 本机看板 vs 全局看板：同一个 serve 的页面，URL 参数区分（本机模式锁定 host=自己；全局=flagship 上的 serve）
 - Windows 打包：现有 cargo-wix/nightly 管道复用
