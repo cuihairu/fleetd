@@ -149,7 +149,19 @@ pub fn run_update(host: &str, shape: Shape, restart: bool) -> Result<Swap> {
 pub fn built_binary() -> std::path::PathBuf {
     // target/<profile>/fleetd relative to the manifest dir at runtime is not
     // knowable portably; use current_exe, which for CLI runs IS this binary.
-    std::env::current_exe().unwrap_or_else(|_| "fleetd".into())
+    on_disk_path(std::env::current_exe().unwrap_or_else(|_| "fleetd".into()))
+}
+
+/// `/proc/self/exe` answers "<path> (deleted)" once the file behind the
+/// running image has been replaced — which is exactly what `update --all`
+/// does between the local rebuild and the linux ships (first live run: scp
+/// was handed `.../fleetd (deleted)` and the ship failed). The path on disk
+/// is the freshly built binary the ships are meant to receive.
+pub fn on_disk_path(exe: std::path::PathBuf) -> std::path::PathBuf {
+    match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
+        Some(live) => std::path::PathBuf::from(live),
+        None => exe,
+    }
 }
 
 /// Read origin/main's tip. Explicit network failure — `--check` must say so
@@ -495,6 +507,11 @@ fn windows_swap_script() -> String {
     // stray serve started outside the service (observed live: PID from the
     // previous day) keeps fleetd.exe locked and Stop-Service never touches
     // it — bounded wait, then a hard kill so the swap always proceeds.
+    // The version probes run through Start-Process (CreateProcess), never
+    // the call operator: `& fleetd.exe.bak` is refused by PowerShell — a
+    // path whose extension is not in PATHEXT is a "document", not a program
+    // (observed live 2026-12-01: every windows read-back said `bak ?`).
+    // Each probe waits at most 10 s and kills a hung binary.
     format!(
         "$ErrorActionPreference='Stop'; \
          $d='C:/Users/cui/.fleetd'; \
@@ -516,8 +533,18 @@ fn windows_swap_script() -> String {
              Start-Service FleetD }}; \
          Write-Output ('stop_window_ms=' + [int]$t.TotalMilliseconds); \
          (Get-Service FleetD).Status; \
-         try {{ Write-Output ('bak ' + (& \"$d/fleetd.exe.bak\" --version)) }} catch {{ Write-Output 'bak ?' }}; \
-         try {{ Write-Output ('new ' + (& \"$d/fleetd.exe\" --version)) }} catch {{ Write-Output 'new ?' }}"
+         $tmp = [System.IO.Path]::GetTempFileName(); \
+         try {{ \
+             $p = Start-Process -FilePath \"$d/fleetd.exe.bak\" -ArgumentList '--version' -NoNewWindow -PassThru -RedirectStandardOutput $tmp -ErrorAction Stop; \
+             if (-not $p.WaitForExit(10000)) {{ $p.Kill(); throw 'bak probe timed out' }}; \
+             Write-Output ('bak ' + ((Get-Content $tmp -Raw) -replace '\\s+$', '')) \
+         }} catch {{ Write-Output 'bak ?' }}; \
+         try {{ \
+             $p = Start-Process -FilePath \"$d/fleetd.exe\" -ArgumentList '--version' -NoNewWindow -PassThru -RedirectStandardOutput $tmp -ErrorAction Stop; \
+             if (-not $p.WaitForExit(10000)) {{ $p.Kill(); throw 'new probe timed out' }}; \
+             Write-Output ('new ' + ((Get-Content $tmp -Raw) -replace '\\s+$', '')) \
+         }} catch {{ Write-Output 'new ?' }}; \
+         Remove-Item $tmp -Force -ErrorAction SilentlyContinue"
     )
 }
 
@@ -655,6 +682,24 @@ mod tests {
     #[test]
     fn update_hosts_cover_the_fleet() {
         assert_eq!(UPDATE_HOSTS, &["local", "work-runner", "imac"]);
+    }
+
+    #[test]
+    fn on_disk_path_drops_the_deleted_marker_of_a_replaced_image() {
+        use std::path::PathBuf;
+        assert_eq!(
+            on_disk_path(PathBuf::from(
+                "/home/cui/workspaces/fleetd/target/release/fleetd (deleted)"
+            )),
+            PathBuf::from("/home/cui/workspaces/fleetd/target/release/fleetd")
+        );
+        // A live image, and a directory that merely ends like the marker, are
+        // left alone.
+        assert_eq!(on_disk_path(PathBuf::from("/usr/bin/fleetd")), PathBuf::from("/usr/bin/fleetd"));
+        assert_eq!(on_disk_path(PathBuf::from("/x/(deleted)")), PathBuf::from("/x/(deleted)"));
+        // Whatever /proc says about this very test binary, never the marker.
+        let exe = std::env::current_exe().unwrap();
+        assert!(!on_disk_path(exe).to_string_lossy().ends_with(" (deleted)"));
     }
 
     #[test]
@@ -802,13 +847,19 @@ mod tests {
     fn windows_swap_script_probes_only_the_version_face() {
         let s = windows_swap_script();
         let start = s.find("Start-Service FleetD };").unwrap();
+        // Both read-backs go through Start-Process on the exact file, with a
+        // bounded wait — never the call operator, which refuses a `.bak`
+        // ("document", not in PATHEXT) and left every read-back `bak ?`.
         let bak = s
-            .find("try { Write-Output ('bak ' + (& \"$d/fleetd.exe.bak\" --version)) } catch { Write-Output 'bak ?' };")
+            .find("Start-Process -FilePath \"$d/fleetd.exe.bak\" -ArgumentList '--version'")
             .unwrap();
         let new = s
-            .find("try { Write-Output ('new ' + (& \"$d/fleetd.exe\" --version)) } catch { Write-Output 'new ?' }")
+            .find("Start-Process -FilePath \"$d/fleetd.exe\" -ArgumentList '--version'")
             .unwrap();
         assert!(start < bak && bak < new, "{s}");
+        assert_eq!(s.matches("WaitForExit(10000)").count(), 2, "{s}");
+        assert!(!s.contains("& \"$d/"), "call operator on a swap name: {s}");
+        assert!(s.contains("catch { Write-Output 'bak ?' }") && s.contains("catch { Write-Output 'new ?' }"));
         assert!(
             !s.contains("tray.exe\" --version"),
             "tray.exe has no version face and must never be probed: {s}"
