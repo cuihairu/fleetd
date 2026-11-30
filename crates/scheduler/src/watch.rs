@@ -32,6 +32,13 @@ const STALL_AFTER_CHECKS: i64 = 3;
 /// Re-announce an ongoing STALL every this many further no-change checks.
 const STALL_REANNOUNCE_EVERY: i64 = 3;
 
+/// Terminal statuses: the row can never come back to life, so the watchdog
+/// tears itself down on the next tick. Keep this list in ONE place — adding
+/// a new terminal status without updating it leaves a cron entry firing
+/// forever, which is exactly the failure mode the self-check exists to
+/// prevent (QUEUE-SKIP-001: `skipped` was missed on the first pass).
+const TERMINAL_STATUSES: &[&str] = &["done", "dead", "failed", "skipped"];
+
 fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -82,7 +89,7 @@ pub fn run(c: &Connection, job_id: &str) -> Result<String> {
 
     // Finished/cancelled jobs tear their watchdog down (acceptance: done →
     // the cron entry disappears without anyone remembering to remove it).
-    if matches!(row.status.as_str(), "done" | "dead" | "failed") {
+    if TERMINAL_STATUSES.contains(&row.status.as_str()) {
         deregister(c, job_id)?;
         return Ok(format!("{job_id}: {} — watchdog removed", row.status));
     }

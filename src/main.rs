@@ -1391,6 +1391,28 @@ fn main() -> Result<()> {
                     let _ = watch::deregister(&c, id);
                     println!("FAILED {id}");
                 }
+                Some("skip") => {
+                    // Queue skip (QUEUE-SKIP-001): terminal exclusion of a
+                    // task that should no longer run (superseded brief, stale
+                    // todo, design withdrawn). Unlike fail(), this is not an
+                    // execution failure and must not pollute dead-letter
+                    // counts. Mirror fail()'s watchdog teardown so a skipped
+                    // job leaves no cron entry firing every 15 minutes.
+                    let id = args
+                        .get(3)
+                        .context("usage: fleetd queue skip <id> <reason>")?;
+                    let reason: String = if let Some(r) = flag("--note") {
+                        r
+                    } else {
+                        args.get(4..)
+                            .map(|rest| rest.join(" "))
+                            .filter(|s| !s.is_empty())
+                            .context("usage: fleetd queue skip <id> <reason>")?
+                    };
+                    store::queue::mark_skipped(&c, id, &reason)?;
+                    let _ = watch::deregister(&c, id);
+                    println!("SKIPPED {id}");
+                }
                 Some("review") => {
                     let id = args
                         .get(3)
