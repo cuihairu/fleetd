@@ -1,0 +1,103 @@
+# P3-BATCH-B part B — update --host routing and update --all (2026-12-01T07:20:37+08:00)
+binary: fleetd 0.1.0+gc1ea8ac  origin/main: 108aca8  local HEAD: c1ea8ac
+
+## 0. work-runner before
+fleetd 0.1.0+ga7ace00
+fleetd 0.1.0+gbb41d79
+MainPID=286549
+NRestarts=0
+ExecMainStartTimestamp=Mon 2026-11-30 17:49:46 EST
+ActiveState=active
+1
+ 18:20:32 up 11:38,  2 users,  load average: 8.63, 3.77, 2.82
+
+## 1. fleetd update --host work-runner --restart   (shape_for: config row os=linux -> linux path)
+41:name = "work-runner"
+42-ssh = "work-runner"
+43-max_concurrent = 2
+44-os = "linux"
+
+update on work-runner: pushed c1ea8ac, remote a7ace00 -> c1ea8ac (restarted)
+
+real	0m14.523s
+user	0m0.352s
+sys	0m0.437s
+rc=0
+
+## 2. work-runner after step 1
+fleetd 0.1.0+gc1ea8ac
+fleetd 0.1.0+ga7ace00
+MainPID=318146
+NRestarts=0
+ExecMainStartTimestamp=Mon 2026-11-30 18:20:49 EST
+ActiveState=active
+serves=1
+sudo-ok
+ls: cannot access '/home/cui/.fleetd/fleetd.new': No such file or directory
+
+## 3. flagship serve before --all (local path restarts it via systemctl --user restart fleetd)
+ActiveState=active
+MainPID=747325
+NRestarts=0
+ExecMainStartTimestamp=Tue 2026-12-01 07:01:45 CST
+serve exe: fleetd 0.1.0+ga7ace00
+git status beyond sibling-dirty set: 0 file(s)
+
+## 4. fleetd update --all --restart   (update_hosts(cfg): [update] absent -> built-in local, work-runner, imac)
+(fleet.toml has no [update] section -> default list)
+
+update on local: pushed c1ea8ac, remote c1ea8ac -> c1ea8ac (restarted)
+update on work-runner: failed: scp binary to work-runner: `scp -o BatchMode=yes /home/cui/workspaces/fleetd/target/release/fleetd (deleted) work-runner:.fleetd/fleetd.new` failed: bash: -c: line 1: syntax error near unexpected token `('
+bash: -c: line 1: `scp -o BatchMode=yes /home/cui/workspaces/fleetd/target/release/fleetd (deleted) work-runner:.fleetd/fleetd.new'
+stop_window_ms=424
+Running
+bak ?
+new fleetd 0.1.0+g108aca8
+update on imac: pushed 108aca8, remote ? -> 108aca8 (restarted)
+Error: 1 of 3 ship(s) failed to update
+
+real	0m47.475s
+user	2m59.094s
+sys	0m4.631s
+rc=1
+
+## 5. flagship serve after --all
+ActiveState=active
+MainPID=812015
+NRestarts=0
+ExecMainStartTimestamp=Tue 2026-12-01 07:21:48 CST
+serve exe: fleetd 0.1.0+gc1ea8ac
+fleetd.bak: fleetd 0.1.0+gc1ea8ac
+git HEAD: c1ea8ac
+
+## 6. work-runner after --all
+fleetd 0.1.0+gc1ea8ac
+fleetd 0.1.0+ga7ace00
+MainPID=318146
+NRestarts=0
+ExecMainStartTimestamp=Mon 2026-11-30 18:20:49 EST
+ActiveState=active
+serves=1
+
+## 7. imac reachability (why step 4 reports it failed)
+ok
+
+## 8. ledger update_applied events written by steps 1 and 4
+1176|2026-12-01 07:22:03|update_applied|imac pushed 108aca8, remote ? -> 108aca8 restart=true
+1175|2026-12-01 07:21:48|update_applied|local pushed c1ea8ac, remote c1ea8ac -> c1ea8ac restart=true
+1173|2026-12-01 07:20:51|update_applied|work-runner pushed c1ea8ac, remote a7ace00 -> c1ea8ac restart=true
+1141|2026-12-01 06:49:48|update_applied|work-runner pushed a7ace00, remote bb41d79 -> a7ace00 restart=true
+
+# --- notes on run 1 (written after the run) ---
+# Finding 1: `update on work-runner: failed: scp ... target/release/fleetd (deleted)` — the local step had just
+#   rebuilt the binary this CLI runs from; /proc/self/exe then carries the " (deleted)" marker and scp got that path.
+#   Fixed in 6f64263 (built_binary() strips the marker via on_disk_path).
+# Finding 2: `update on imac: ... remote ? -> 108aca8` with `bak ?` — the PowerShell call operator refuses
+#   `fleetd.exe.bak` (.bak is not in PATHEXT = "document"); every windows read-back would say `bak ?`.
+#   Confirmed by hand on imac (imac-probe.ps1: "fleetd.exe.bak -> THROW", Start-Process form answers
+#   `fleetd 0.1.0+g3ab674e` in 60 ms). Fixed in 6f64263 (both probes via Start-Process, 10 s bounded wait).
+# Finding 3: the local step rebuilt scheduler+bin on EVERY build (3 min CPU) because crates/scheduler/build.rs
+#   watched `.git/HEAD` relative to its own crate dir (missing => always dirty). Fixed in 936e921; a second
+#   `cargo build --release` is now a 0.2 s no-op (build-idempotence.log).
+# Finding 4 (not touched): imac still carries a leftover `fleetd.exe.new` (16 MB, 2026-11-29 10:05) from an older
+#   naming of the staged file; today's path stages `fleetd.new.exe` and removes it after the swap.

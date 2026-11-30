@@ -1,0 +1,110 @@
+# P3-BATCH-B part B — update --host routing and update --all, final run (2026-12-01T07:36:45+08:00)
+binary: fleetd 0.1.0+g936e921  origin/main: 936e921  local HEAD: 936e921
+run 1 of this log (binary c1ea8ac, before the two fixes it exposed) is kept as update-all-run1.log
+
+## 0. work-runner before
+fleetd 0.1.0+gc1ea8ac
+fleetd 0.1.0+ga7ace00
+MainPID=318146
+NRestarts=0
+ExecMainStartTimestamp=Mon 2026-11-30 18:20:49 EST
+ActiveState=active
+serves=1
+ls: cannot access '/home/cui/.fleetd/fleetd.new': No such file or directory
+
+## 1. fleetd update --host work-runner --restart   (shape_for: config row os=linux -> linux path)
+name = "work-runner"
+ssh = "work-runner"
+max_concurrent = 2
+os = "linux"
+
+update on work-runner: pushed 936e921, remote c1ea8ac -> 936e921 (restarted)
+
+real	0m22.821s
+user	0m0.409s
+sys	0m0.435s
+rc=0
+
+## 2. work-runner after step 1
+fleetd 0.1.0+g936e921
+fleetd 0.1.0+gc1ea8ac
+MainPID=322840
+NRestarts=0
+ExecMainStartTimestamp=Mon 2026-11-30 18:37:07 EST
+ActiveState=active
+serves=1
+ls: cannot access '/home/cui/.fleetd/fleetd.new': No such file or directory
+
+## 3. flagship serve before --all
+ActiveState=active
+MainPID=812015
+NRestarts=0
+ExecMainStartTimestamp=Tue 2026-12-01 07:21:48 CST
+serve exe: fleetd 0.1.0+gc1ea8ac
+fleetd.bak before: fleetd 0.1.0+gc1ea8ac
+git status beyond sibling-dirty set: 0 file(s)
+
+## 4. fleetd update --all --restart   (update_hosts(cfg): [update] absent -> built-in local, work-runner, imac)
+(fleet.toml has no [update] section -> default list)
+
+update on local: pushed 936e921, remote 936e921 -> 936e921 (restarted)
+update on work-runner: pushed 936e921, remote 936e921 -> 936e921 (restarted)
+stop_window_ms=114
+Running
+bak fleetd 0.1.0+g108aca8
+new fleetd 0.1.0+g108aca8
+update on imac: pushed 936e921, remote 108aca8 -> 108aca8 (restarted)
+
+real	0m34.819s
+user	0m1.016s
+sys	0m0.791s
+rc=0
+
+## 5. flagship serve after --all
+ActiveState=active
+MainPID=869089
+NRestarts=0
+ExecMainStartTimestamp=Tue 2026-12-01 07:37:13 CST
+serve exe: fleetd 0.1.0+g936e921
+fleetd.bak after: fleetd 0.1.0+g936e921
+git HEAD: 936e921
+
+## 6. work-runner after --all
+fleetd 0.1.0+g936e921
+fleetd 0.1.0+g936e921
+MainPID=322952
+NRestarts=0
+ExecMainStartTimestamp=Mon 2026-11-30 18:37:32 EST
+ActiveState=active
+serves=1
+ls: cannot access '/home/cui/.fleetd/fleetd.new': No such file or directory
+
+## 7. imac after --all (ps1 probe file: service, files, --version of bak and live exe via Start-Process)
+
+## 8. ledger update_applied events (steps 1 and 4)
+1186|2026-12-01 07:37:44|update_applied|imac pushed 936e921, remote 108aca8 -> 108aca8 restart=true
+1185|2026-12-01 07:37:34|update_applied|work-runner pushed 936e921, remote 936e921 -> 936e921 restart=true
+1184|2026-12-01 07:37:13|update_applied|local pushed 936e921, remote 936e921 -> 936e921 restart=true
+
+## 7. imac after --all (step 7 of the run above, re-issued: the scp of the probe file had raced the swap)
+## 7. imac after --all (re-issued; the one-liner form had been swallowed by the ship default PowerShell shell)
+PATHEXT=.COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC;.CPL
+bak [fleetd 0.1.0+g108aca8] rc= ms=50
+new [fleetd 0.1.0+g108aca8] rc=
+Running
+
+   Id StartTime        
+   -- ---------        
+36072 2026/12/1 7:38:25
+
+
+
+
+Name             Length LastWriteTime      
+----             ------ -------------      
+fleetd.exe     23114240 2026/12/1 7:38:24  
+fleetd.exe.bak 23114240 2026/12/1 7:22:43  
+fleetd.exe.new 16062606 2026/11/29 10:05:01
+
+
+

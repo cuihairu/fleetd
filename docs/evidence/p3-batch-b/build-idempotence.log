@@ -1,0 +1,29 @@
+# release build idempotence after the scheduler build.rs fix (2026-12-01T07:36:32+08:00)
+binary: fleetd 0.1.0+g936e921  HEAD: 936e921
+command = the one update_local runs: cargo build --release --manifest-path /home/cui/workspaces/fleetd/Cargo.toml
+
+## run A
+    Finished `release` profile [optimized] target(s) in 0.63s
+
+real	0m0.682s
+user	0m0.207s
+sys	0m0.187s
+
+## run B (same tree)
+    Finished `release` profile [optimized] target(s) in 0.23s
+
+real	0m0.266s
+user	0m0.195s
+sys	0m0.083s
+
+## run C after git pull --ff-only
+Already up to date.
+    Finished `release` profile [optimized] target(s) in 0.21s
+
+real	0m0.241s
+user	0m0.173s
+sys	0m0.079s
+
+## before the fix (936e921^): cargo -v said why
+   Dirty scheduler v0.1.0 (/home/cui/workspaces/fleetd/crates/scheduler): the file `crates/scheduler/.git/HEAD` is missing
+   -> scheduler + fleetd recompiled on every build: 26 s wall / ~3 min CPU, binary replaced each time (see update-all-run1.log finding 3)

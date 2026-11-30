@@ -233,6 +233,15 @@ kill -9 → ~3s 复活；imac 停服→infra_down→修复→infra_up 全链落 
     其余→linux。`fleetd update --all [--restart]` 逐台跑（活面 guard 一次），每台一行
     `update on <h>: pushed …, remote … -> …` 或 `update on <h>: failed: …`，有失败退出非零；
     `auto_tick` 仍只管 local（证据 docs/evidence/p3-batch-b/）。
+    - 同次实弹抓出三坑并修：① `--all` 的 local 步重建了 CLI 自身正在跑的二进制，`/proc/self/exe` 带
+      ` (deleted)` 标记，linux 船 scp 该路径失败 → `built_binary()` 经 `on_disk_path` 去标记（6f64263）；
+      ② windows 回读 `& fleetd.exe.bak`：PowerShell 调用运算符拒跑 PATHEXT 之外的扩展名（`.bak`=文档），
+      每次 `bak ?` → 两个探针改走 `Start-Process`+10s 有界等待（6f64263）；③ `crates/scheduler/build.rs` 监听
+      相对自身 crate 的 `.git/HEAD`（不存在=cargo 视为永远脏）→ 每次 release 构建全量重编 scheduler+bin
+      26s/3min CPU，改监听 `../../.git/{HEAD,refs/heads}` 后二次构建 0.2s 空转（936e921）。
+    - `pushed` 标签改读真身（8a48f9d）：linux 船读被 scp 的文件 `--version`（不再是 CLI 自身 build hash——`--all`
+      的 local 步刚把它换掉），windows 船读最新 `fleetd-windows-msvc` 工件的 `head_sha`（artifacts API；origin
+      tip 只作兜底，工件可以落后 origin 而 CI 还在跑）。
 - 凭据走本机 ssh config（VAULT-001 交付后接 cred_ref，spec 原文如此安排）。
 
 真机实录（2026-11-28 验收，四陷阱全在远端 Linux 分发面）：

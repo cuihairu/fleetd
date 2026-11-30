@@ -1,0 +1,31 @@
+# P3-BATCH-B part A — profile cache survives a script timeout (2026-12-01T07:20:09+08:00)
+binary: fleetd 0.1.0+gc1ea8ac
+row = resources kind='tool' host='local' name='profile-cache' (detail = cached profile JSON)
+
+## 1. default cap, --fresh (stores the real profile)
+=== local capability profile [fresh] ===
+host local | os=Ubuntu 26.04.1 LTS | cpu=Intel(R) Core(TM) i9-10880H CPU @ 2.30GHz (14 cores, x86_64) | mem total=48207108 kB avail=38897096 kB | product=Standard PC (Q35 + ICH9, 2009)
+  disk / total=1.5T avail=437G
+rc=0
+
+## 2. profile-cache row after step 1
+length=6337 sha256=1cba73a45084794e0cdaf14de5e7c06ee2c8c75e056e84072b9ab6c8d2700f1a
+
+## 3. 1s cap, --fresh (script killed; must error, exit non-zero, write nothing)
+fleetd probe: local: bash /tmp/fleetd-discover-local-0.sh timed out after 1s, killed
+Error: profile on local: the discover script did not answer (unreachable, failed or timed out); cache left untouched
+rc=1
+
+## 4. profile-cache row after step 3 — must be byte-identical to step 2
+length=6337 sha256=1cba73a45084794e0cdaf14de5e7c06ee2c8c75e056e84072b9ab6c8d2700f1a
+IDENTICAL to step 2
+
+## 5. default cap, no --fresh (cache hit)
+=== local capability profile [cached] ===
+host local | os=Ubuntu 26.04.1 LTS | cpu=Intel(R) Core(TM) i9-10880H CPU @ 2.30GHz (14 cores, x86_64) | mem total=48207108 kB avail=38897096 kB | product=Standard PC (Q35 + ICH9, 2009)
+rc=0
+
+## 6. row after step 5 (cache hit writes nothing)
+IDENTICAL to step 2
+
+## 7. control — the old behaviour for comparison: a 1s cap BEFORE the fix stored an empty profile (PROBE-SCRIPT-DEADLINE live-probe.log, same command)
