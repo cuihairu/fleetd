@@ -148,12 +148,16 @@ impl ExecRequest {
     }
 }
 
-/// Execution result sent back on the same stream.
+/// Execution result sent back on the same stream. The streams travel
+/// base64-encoded (`stdout_b64` / `stderr_b64`, the wire contract of
+/// `fleetd/exec/1`): a JSON string has to be valid UTF-8 and a command's
+/// bytes need not be. Decode with [`ExecResult::stdout`] /
+/// [`ExecResult::stderr`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecResult {
     pub exit: i32,
-    pub stdout: String,
-    pub stderr: String,
+    pub stdout_b64: String,
+    pub stderr_b64: String,
     pub elapsed_ms: u64,
     /// True when the streams were cut so the frame fits [`MAX_FRAME_LEN`].
     pub truncated: bool,
@@ -168,8 +172,8 @@ impl ExecResult {
     pub fn refused(msg: impl Into<String>) -> Self {
         Self {
             exit: EXEC_EXIT_REFUSED,
-            stdout: String::new(),
-            stderr: String::new(),
+            stdout_b64: String::new(),
+            stderr_b64: String::new(),
             elapsed_ms: 0,
             truncated: false,
             error: Some(msg.into()),
@@ -181,8 +185,8 @@ impl ExecResult {
         if out.timed_out {
             return Self {
                 exit: EXEC_EXIT_TIMEOUT,
-                stdout: String::new(),
-                stderr: out.stderr.clone(),
+                stdout_b64: String::new(),
+                stderr_b64: b64(out.stderr.as_bytes()),
                 elapsed_ms: out.duration_ms as u64,
                 truncated: false,
                 error: Some("timeout".into()),
@@ -190,18 +194,29 @@ impl ExecResult {
         }
         Self {
             exit: out.exit_code.unwrap_or(1),
-            stdout: out.stdout.clone(),
-            stderr: out.stderr.clone(),
+            stdout_b64: b64(out.stdout.as_bytes()),
+            stderr_b64: b64(out.stderr.as_bytes()),
             elapsed_ms: out.duration_ms as u64,
             truncated: false,
             error: None,
         }
     }
 
+    /// Decoded stdout (lossy UTF-8, like every other run face).
+    pub fn stdout(&self) -> String {
+        unb64(&self.stdout_b64)
+    }
+
+    /// Decoded stderr (lossy UTF-8).
+    pub fn stderr(&self) -> String {
+        unb64(&self.stderr_b64)
+    }
+
     /// Serialize into a frame no larger than [`MAX_FRAME_LEN`]. Oversized
-    /// streams are halved (on char boundaries) until the JSON fits; the
-    /// result is marked `truncated`. Fragmentation is a later ticket — a
-    /// cut with an honest flag beats a frame the peer must drop.
+    /// streams are halved (on char boundaries of the decoded text) until
+    /// the JSON fits; the result is marked `truncated`. Fragmentation is a
+    /// later ticket — a cut with an honest flag beats a frame the peer
+    /// must drop.
     pub fn to_frame(&self) -> Vec<u8> {
         let mut r = self.clone();
         for _ in 0..32 {
@@ -210,13 +225,15 @@ impl ExecResult {
                 return encode_frame(&json);
             }
             r.truncated = true;
-            r.stdout = halve(&r.stdout);
-            r.stderr = halve(&r.stderr);
+            let stdout = halve(&r.stdout());
+            let stderr = halve(&r.stderr());
+            r.stdout_b64 = b64(stdout.as_bytes());
+            r.stderr_b64 = b64(stderr.as_bytes());
         }
         // Unreachable in practice (error text alone is tiny); keep the
         // contract anyway: empty streams always fit.
-        r.stdout.clear();
-        r.stderr.clear();
+        r.stdout_b64.clear();
+        r.stderr_b64.clear();
         r.truncated = true;
         encode_frame(&serde_json::to_vec(&r).expect("ExecResult serializes"))
     }
@@ -225,6 +242,19 @@ impl ExecResult {
 fn halve(s: &str) -> String {
     let n = s.chars().count();
     s.chars().take(n / 2).collect()
+}
+
+fn b64(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+fn unb64(s: &str) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD
+        .decode(s)
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -351,7 +381,9 @@ mod tests {
             duration_ms: 12,
         });
         assert_eq!(ok.exit, 0);
-        assert_eq!(ok.stdout, "flagship\n");
+        assert_eq!(ok.stdout(), "flagship\n");
+        // Wire shape: base64 fields, never raw text.
+        assert!(ok.stdout_b64.starts_with("ZmxhZ3NoaXA") && !ok.stdout_b64.contains('\n'));
         assert_eq!(ok.elapsed_ms, 12);
         assert!(!ok.truncated);
         assert_eq!(ok.error, None);
@@ -412,8 +444,8 @@ mod tests {
         let back: ExecResult = serde_json::from_slice(decode_frame(&frame).unwrap()).unwrap();
         assert!(back.truncated);
         assert_eq!(back.exit, 0);
-        assert!(back.stdout.starts_with("yyyy"));
-        assert!(back.stderr.starts_with("zzzz"));
+        assert!(back.stdout().starts_with("yyyy"));
+        assert!(back.stderr().starts_with("zzzz"));
     }
 
     #[test]
@@ -430,7 +462,7 @@ mod tests {
         let back: ExecResult = serde_json::from_slice(decode_frame(&frame).unwrap()).unwrap();
         assert!(back.truncated);
         // Every char survived whole: no replacement chars from a mid-code-point cut.
-        assert!(back.stdout.chars().all(|c| c == '汉' || c == '字'));
+        assert!(back.stdout().chars().all(|c| c == '汉' || c == '字'));
     }
 
     #[test]
@@ -438,9 +470,40 @@ mod tests {
         let res = ExecResult::refused("unknown peer");
         assert_eq!(res.exit, EXEC_EXIT_REFUSED);
         assert_eq!(res.error.as_deref(), Some("unknown peer"));
-        assert!(res.stdout.is_empty() && res.stderr.is_empty());
+        assert!(res.stdout().is_empty() && res.stderr().is_empty());
         let back: ExecResult =
             serde_json::from_slice(decode_frame(&res.to_frame()).unwrap()).unwrap();
         assert_eq!(back, res);
+    }
+
+    #[test]
+    fn exec_result_wire_carries_bytes_that_are_not_utf8() {
+        // The frame is JSON, so raw bytes ride base64: stdout of ff fe 0a
+        // survives the round trip byte for byte.
+        let raw = [0xff, 0xfe, b'\n'];
+        let res = ExecResult {
+            exit: 0,
+            stdout_b64: b64(&raw),
+            stderr_b64: String::new(),
+            elapsed_ms: 1,
+            truncated: false,
+            error: None,
+        };
+        let frame = res.to_frame();
+        let json = decode_frame(&frame).unwrap();
+        let text = String::from_utf8(json.to_vec()).unwrap();
+        assert!(text.contains("\"stdout_b64\"") && !text.contains('\u{fffd}'));
+        let back: ExecResult = serde_json::from_slice(json).unwrap();
+        assert_eq!(back, res);
+        assert_eq!(unb64_bytes(&back.stdout_b64), raw.to_vec());
+        // Text readers see lossy UTF-8, never a failure.
+        assert_eq!(res.stdout(), "\u{fffd}\u{fffd}\n");
+    }
+
+    fn unb64_bytes(s: &str) -> Vec<u8> {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD
+            .decode(s)
+            .expect("test input is valid base64")
     }
 }

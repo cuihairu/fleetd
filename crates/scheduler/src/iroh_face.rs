@@ -348,7 +348,7 @@ pub fn exec_local(req: &ExecRequest) -> ExecResult {
 fn describe(res: &ExecResult) -> String {
     format!(
         "exit={} elapsed_ms={} truncated={} error={:?}\n--- stdout ---\n{}\n--- stderr ---\n{}",
-        res.exit, res.elapsed_ms, res.truncated, res.error, res.stdout, res.stderr
+        res.exit, res.elapsed_ms, res.truncated, res.error, res.stdout(), res.stderr()
     )
 }
 
@@ -790,7 +790,7 @@ mod tests {
 
         assert_eq!(res.exit, 0, "{:?}", res.error);
         // hostexec's clean_text trims the trailing newline, as for `host run`.
-        assert_eq!(res.stdout, "hello-iroh");
+        assert_eq!(res.stdout(), "hello-iroh");
         assert!(!res.truncated);
         // Audit: one row, the vetted peer as the subject.
         let rows = audit_rows(&opener);
@@ -846,7 +846,7 @@ mod tests {
         };
         let res = exec_remote(&client_key, server_ep.id(), Some(hint), &req).unwrap();
         assert_eq!(res.exit, 0);
-        assert_eq!(res.stdout, "via-exec-remote");
+        assert_eq!(res.stdout(), "via-exec-remote");
 
         // Nothing listening there: an explicit error, never a result.
         let dead: SocketAddr = "127.0.0.1:1".parse().unwrap();
@@ -962,7 +962,7 @@ mod tests {
             "elapsed {}",
             res.elapsed_ms
         );
-        assert!(res.stderr.contains("TIMEOUT after 300ms"), "{}", res.stderr);
+        assert!(res.stderr().contains("TIMEOUT after 300ms"), "{}", res.stderr());
         // The elapsed bound above is the kill proof (a survivor would hold
         // the stream open for the full 5 s); the row carries the 124.
         let rows = audit_rows(&opener);
@@ -994,7 +994,7 @@ mod tests {
         )
         .unwrap()
         .stdout;
-        assert_eq!(res.stdout, expected);
+        assert_eq!(res.stdout(), expected);
         let rows = audit_rows(&opener);
         assert_eq!(rows, vec![(0, "local".to_string())]);
         let c = opener().unwrap();
@@ -1018,7 +1018,7 @@ mod tests {
             &opener,
         );
         assert_eq!(res.exit, 0);
-        assert_eq!(res.stdout.trim(), tmp.display().to_string());
+        assert_eq!(res.stdout().trim(), tmp.display().to_string());
         let res = exec_local_with(
             &ExecRequest {
                 cmd: "pwd".into(),

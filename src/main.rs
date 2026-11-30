@@ -439,19 +439,33 @@ fn iroh_cli(args: &[String], cfg: Option<&FleetConfig>) -> Result<()> {
                     .map_err(|e| anyhow::anyhow!("unreachable: {id}: {e:#}"))?
             };
             if json_out {
-                println!("{}", serde_json::to_string_pretty(&res)?);
+                // Decoded streams for scripts; the wire frame itself carries
+                // stdout_b64/stderr_b64 (fleetd_core::iroh_proto::ExecResult).
+                let v = serde_json::json!({
+                    "exit": res.exit,
+                    "stdout": res.stdout(),
+                    "stderr": res.stderr(),
+                    "elapsed_ms": res.elapsed_ms,
+                    "truncated": res.truncated,
+                    "error": res.error,
+                    "via": via,
+                    "endpoint": id.to_string(),
+                });
+                println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
                 println!(
                     "exit={} elapsed_ms={} via={via} truncated={}",
                     res.exit, res.elapsed_ms, res.truncated
                 );
-                print!("{}", res.stdout);
-                if !res.stdout.is_empty() && !res.stdout.ends_with('\n') {
+                let stdout = res.stdout();
+                print!("{stdout}");
+                if !stdout.is_empty() && !stdout.ends_with('\n') {
                     println!();
                 }
-                if !res.stderr.is_empty() {
-                    eprint!("{}", res.stderr);
-                    if !res.stderr.ends_with('\n') {
+                let stderr = res.stderr();
+                if !stderr.is_empty() {
+                    eprint!("{stderr}");
+                    if !stderr.ends_with('\n') {
                         eprintln!();
                     }
                 }

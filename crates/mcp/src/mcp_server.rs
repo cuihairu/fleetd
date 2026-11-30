@@ -835,7 +835,7 @@ impl FleetMcp {
     /// the local path (no connection). Returns the result JSON plus `via`.
     #[tool(
         name = "iroh_exec",
-        description = "Run one command on a fleet host over the iroh exec channel (no ssh). host = fleet host name with a registered EndpointId, or 'local'. Returns JSON {exit, stdout, stderr, elapsed_ms, truncated, error, via}; exit 124 = killed by timeout_ms, 126 = refused (unknown peer)."
+        description = "Run one command on a fleet host over the iroh exec channel (no ssh). host = fleet host name with a registered EndpointId, or 'local'. Returns JSON {exit, stdout, stderr, elapsed_ms, truncated, error, via, endpoint} with decoded streams; exit 124 = killed by timeout_ms, 126 = refused (unknown peer)."
     )]
     pub async fn iroh_exec(&self, Parameters(q): Parameters<IrohExecQuery>) -> String {
         exec_face_text(move || {
@@ -848,7 +848,10 @@ impl FleetMcp {
                 timeout_ms: q.timeout_ms,
                 workdir: q.workdir.clone(),
             };
-            let (id, via) = if q.host == "local" {
+            // `local` and this ship's own name never touch the ledger: a
+            // peer's heartbeat claim can park a remote EndpointId under
+            // them (IROH-002, see claim_registrable).
+            let (id, via) = if q.host == "local" || q.host == scheduler::iroh_face::self_host() {
                 (self_id, "local")
             } else {
                 let c = store::ledger::open()?;
@@ -879,8 +882,18 @@ impl FleetMcp {
                 scheduler::iroh_face::exec_remote(&secret, id, hint, &req)
                     .map_err(|e| anyhow::anyhow!("unreachable: {id}: {e:#}"))?
             };
-            let mut v = serde_json::to_value(&res)?;
-            v["via"] = serde_json::Value::String(via.into());
+            // Agents read text, not the wire: decoded streams plus the
+            // routing facts (the frame itself carries stdout_b64/stderr_b64).
+            let v = serde_json::json!({
+                "exit": res.exit,
+                "stdout": res.stdout(),
+                "stderr": res.stderr(),
+                "elapsed_ms": res.elapsed_ms,
+                "truncated": res.truncated,
+                "error": res.error,
+                "via": via,
+                "endpoint": id.to_string(),
+            });
             Ok(v.to_string())
         })
     }
