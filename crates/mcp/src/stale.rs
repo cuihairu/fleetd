@@ -130,8 +130,10 @@ pub const PROBE_DEADLINE: Duration = Duration::from_secs(3);
 /// passes it in).
 #[cfg(target_os = "linux")]
 pub fn run_report(self_version: &str) -> anyhow::Result<i32> {
-    let c = store::ledger::open()?;
-    let ledger = store::ledger::schema_version(&c)?;
+    // Raw connection, no migrate: the ledger being newer than this binary
+    // is exactly the state the report must still describe.
+    let c = rusqlite::Connection::open(store::ledger::db_path())?;
+    let ledger = store::ledger::db_schema_info(&c)?.db_version;
     let rows = scan(PROBE_DEADLINE)?;
     print!("{}", render(&rows, ledger, self_version));
     Ok(if has_stale(&rows, ledger) { 1 } else { 0 })
