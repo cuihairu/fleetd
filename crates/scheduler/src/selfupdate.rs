@@ -98,8 +98,52 @@ fn version_of(bin: &std::path::Path) -> String {
 }
 
 /// Remote hosts the update face knows, in default update order. Mirrors the
-/// infra-watch machine list (same three ships).
+/// infra-watch machine list (same three ships). The `[update] hosts` list
+/// in fleet.toml overrides it (SELFUPDATE-001b).
 pub const UPDATE_HOSTS: &[&str] = &["local", "work-runner", "imac"];
+
+/// The ships `update --all` walks: the config's `[update] hosts` when it
+/// has any, the built-in list otherwise (also without a config at all).
+pub fn update_hosts(cfg: Option<&fleetd_core::config::FleetConfig>) -> Vec<String> {
+    match cfg.map(|c| c.update.hosts.as_slice()) {
+        Some(hs) if !hs.is_empty() => hs.to_vec(),
+        _ => UPDATE_HOSTS.iter().map(|s| s.to_string()).collect(),
+    }
+}
+
+/// Which swap path a host takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    Local,
+    Linux,
+    Windows,
+}
+
+/// `local` is always this box; a configured host with `os = "windows"`
+/// takes the CI-artifact path, and so does the legacy name `imac` when the
+/// config says nothing about it; every other host is a linux ship.
+pub fn shape_for(host: &str, cfg: Option<&fleetd_core::config::FleetConfig>) -> Shape {
+    if host == "local" {
+        return Shape::Local;
+    }
+    let configured = cfg.and_then(|c| c.hosts.iter().find(|h| h.name == host));
+    match configured.map(|h| h.os.as_str()) {
+        Some("windows") => Shape::Windows,
+        Some(_) => Shape::Linux,
+        None if host == "imac" => Shape::Windows,
+        None => Shape::Linux,
+    }
+}
+
+/// One host's update on its shape's path. The swap logic lives in the three
+/// `update_*` functions; this is only the routing the CLI used to inline.
+pub fn run_update(host: &str, shape: Shape, restart: bool) -> Result<Swap> {
+    match shape {
+        Shape::Local => update_local(restart),
+        Shape::Windows => update_remote_windows(host, restart),
+        Shape::Linux => update_remote_linux(host, restart),
+    }
+}
 
 /// Absolute path of this build's binary — the source every remote copy reads.
 pub fn built_binary() -> std::path::PathBuf {
@@ -611,6 +655,45 @@ mod tests {
     #[test]
     fn update_hosts_cover_the_fleet() {
         assert_eq!(UPDATE_HOSTS, &["local", "work-runner", "imac"]);
+    }
+
+    #[test]
+    fn update_hosts_prefer_the_config_and_fall_back_to_the_builtin_list() {
+        use fleetd_core::config::FleetConfig;
+        // No fleet.toml (or an unparsable one): the built-in ships, in order.
+        assert_eq!(update_hosts(None), ["local", "work-runner", "imac"]);
+        // A `[update] hosts` list replaces it wholesale.
+        let cfg: FleetConfig = toml::from_str(
+            "[[hosts]]\nname=\"dev\"\nssh=\"dev\"\nos=\"windows\"\n\n[update]\nhosts=[\"local\", \"dev\"]\n",
+        )
+        .unwrap();
+        assert_eq!(update_hosts(Some(&cfg)), ["local", "dev"]);
+        // An empty list is not "update nothing": it falls back too.
+        let empty: FleetConfig =
+            toml::from_str("[[hosts]]\nname=\"wr\"\nssh=\"wr\"\n\n[update]\nhosts=[]\n").unwrap();
+        assert!(empty.update.hosts.is_empty());
+        assert_eq!(update_hosts(Some(&empty)), ["local", "work-runner", "imac"]);
+    }
+
+    #[test]
+    fn shape_follows_the_config_os_and_keeps_the_legacy_imac_name() {
+        use fleetd_core::config::FleetConfig;
+        let cfg: FleetConfig = toml::from_str(
+            "[[hosts]]\nname=\"dev\"\nssh=\"dev\"\nos=\"windows\"\n[[hosts]]\nname=\"wr\"\nssh=\"wr\"\n",
+        )
+        .unwrap();
+        // `local` is always this box, config or not.
+        assert_eq!(shape_for("local", Some(&cfg)), Shape::Local);
+        assert_eq!(shape_for("local", None), Shape::Local);
+        // A configured host is routed by its `os` row.
+        assert_eq!(shape_for("dev", Some(&cfg)), Shape::Windows);
+        assert_eq!(shape_for("wr", Some(&cfg)), Shape::Linux);
+        // The legacy name stays windows when the config says nothing about
+        // it — the historical hardcoded match, kept as data.
+        assert_eq!(shape_for("imac", Some(&cfg)), Shape::Windows);
+        assert_eq!(shape_for("imac", None), Shape::Windows);
+        // Any other unconfigured name is a linux ship.
+        assert_eq!(shape_for("wr", None), Shape::Linux);
     }
 
     #[test]

@@ -226,6 +226,13 @@ kill -9 → ~3s 复活；imac 停服→infra_down→修复→infra_up 全链落 
     （证据 docs/evidence/p3-batch-a/）。
 - host 形态分流：`update [--host local|work-runner|imac]`，清单复用 infra-watch 三机
   常量；fleet.toml `[update]` 配置段未落（内置清单够用，如实登记不写假配置——对账令）。
+  - 2026-12-01 SELFUPDATE-001b 补齐：fleet.toml 可写 `[update] hosts = ["local", …]`
+    覆盖 `update --all` 的船序（缺段/空表都回落内置三机，生产 fleet.toml 不必改）；
+    分流不再在 main 里硬编码 `"imac"`——`shape_for(host, cfg)`：`local`→本机，
+    配置里该主机 `os == "windows"`→windows 路径，无配置行的遗留名 `imac`→windows，
+    其余→linux。`fleetd update --all [--restart]` 逐台跑（活面 guard 一次），每台一行
+    `update on <h>: pushed …, remote … -> …` 或 `update on <h>: failed: …`，有失败退出非零；
+    `auto_tick` 仍只管 local（证据 docs/evidence/p3-batch-b/）。
 - 凭据走本机 ssh config（VAULT-001 交付后接 cred_ref，spec 原文如此安排）。
 
 真机实录（2026-11-28 验收，四陷阱全在远端 Linux 分发面）：

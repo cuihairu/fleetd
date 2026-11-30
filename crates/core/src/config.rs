@@ -169,6 +169,34 @@ pub struct FleetConfig {
     /// Optional `[loadguard]` section; absent = spec defaults.
     #[serde(default)]
     pub loadguard: LoadGuardCfg,
+    /// Optional `[update]` section (SELFUPDATE-001b); absent = the built-in
+    /// ship list.
+    #[serde(default)]
+    pub update: UpdateCfg,
+}
+
+/// `[update]` section (SELFUPDATE-001b): the ships `fleetd update --all`
+/// walks, in that order — `local` first (rebuild + restart), then the linux
+/// ships (scp + swap), then the windows ships (CI artifact). Absent section
+/// = the built-in three, so old fleet.toml files need no edit; an empty list
+/// is treated the same way by `selfupdate::update_hosts`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpdateCfg {
+    /// Host names in update order. Shape routing is by the host's `os` in
+    /// `[[hosts]]` (`local` is always this box; the legacy name `imac` is
+    /// windows when the config says nothing).
+    #[serde(default = "update_hosts_default")]
+    pub hosts: Vec<String>,
+}
+
+fn update_hosts_default() -> Vec<String> {
+    ["local", "work-runner", "imac"].iter().map(|s| s.to_string()).collect()
+}
+
+impl Default for UpdateCfg {
+    fn default() -> Self {
+        Self { hosts: update_hosts_default() }
+    }
 }
 
 /// One declared executor on a worker: a dispatchable capability with its
@@ -326,7 +354,29 @@ mod tests {
             workers: Vec::new(),
             serve: ServeCfg::default(),
             loadguard: LoadGuardCfg::default(),
+            update: UpdateCfg::default(),
         }
+    }
+
+    #[test]
+    fn update_section_overrides_the_ship_list_or_keeps_the_default() {
+        // Absent section: the built-in three, in update order.
+        let c: FleetConfig = toml::from_str("[[hosts]]\nname=\"wr\"\nssh=\"wr\"\n").unwrap();
+        assert_eq!(c.update.hosts, ["local", "work-runner", "imac"]);
+        // A fleet with other ships overrides the list.
+        let c: FleetConfig = toml::from_str(
+            "[[hosts]]\nname=\"dev\"\nssh=\"dev\"\nos=\"windows\"\n\n[update]\nhosts=[\"local\", \"dev\"]\n",
+        )
+        .unwrap();
+        assert_eq!(c.update.hosts, ["local", "dev"]);
+        assert_eq!(c.hosts[0].os, "windows");
+        // An empty list is not "update nothing": it falls back too.
+        let c: FleetConfig = toml::from_str(
+            "[[hosts]]\nname=\"wr\"\nssh=\"wr\"\n\n[update]\nhosts=[]\n",
+        )
+        .unwrap();
+        assert_eq!(UpdateCfg::default().hosts, ["local", "work-runner", "imac"]);
+        assert!(c.update.hosts.is_empty(), "serde keeps what was written; update_hosts() applies the fallback");
     }
 
     #[test]

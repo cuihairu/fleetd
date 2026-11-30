@@ -3420,7 +3420,8 @@ fn main() -> Result<()> {
         }
         Some("update") => {
             // Self-update face (FLEETD-SELFUPDATE-001). No hosts config
-            // needed — every path is explicit flags over ssh/scp.
+            // needed for a single `--host`; `--all` reads the optional
+            // `[update] hosts` list and falls back to the built-in ships.
             let flag = |name: &str| -> Option<String> {
                 args.iter()
                     .position(|a| a == name)
@@ -3458,21 +3459,39 @@ fn main() -> Result<()> {
                 scheduler::selfupdate::rollback(&host, restart)?;
                 println!("rollback on {host} done (binary restored from .bak)");
             } else {
-                // The live-work guard covers every path that bounces a face.
-                scheduler::selfupdate::guard_live_work(restart)?;
-                let swap = match host.as_str() {
-                    "local" => scheduler::selfupdate::update_local(restart)?,
-                    "imac" => scheduler::selfupdate::update_remote_windows(&host, restart)?,
-                    _ => scheduler::selfupdate::update_remote_linux(&host, restart)?,
+                // `--all` walks the config's `[update] hosts` (or the
+                // built-in three when there is no fleet.toml); a single
+                // `--host X` takes that one ship. The live-work guard runs
+                // once for the whole walk — it covers every path that
+                // bounces a face.
+                let cfg = FleetConfig::load(None).ok();
+                let targets: Vec<String> = if args.iter().any(|a| a == "--all") {
+                    scheduler::selfupdate::update_hosts(cfg.as_ref())
+                } else {
+                    vec![host.clone()]
                 };
-                // Both versions are read off the target's binaries — never
-                // this CLI's own build hash, which is usually the new one
-                // already (UPDATE-FACE-LABEL).
-                println!(
-                    "update on {host}: {}{}",
-                    swap.line(),
-                    if restart { " (restarted)" } else { "" }
-                );
+                scheduler::selfupdate::guard_live_work(restart)?;
+                let mut failed = 0usize;
+                for h in &targets {
+                    let shape = scheduler::selfupdate::shape_for(h, cfg.as_ref());
+                    match scheduler::selfupdate::run_update(h, shape, restart) {
+                        // Both versions are read off the target's binaries —
+                        // never this CLI's own build hash, which is usually
+                        // the new one already (UPDATE-FACE-LABEL).
+                        Ok(swap) => println!(
+                            "update on {h}: {}{}",
+                            swap.line(),
+                            if restart { " (restarted)" } else { "" }
+                        ),
+                        Err(e) => {
+                            failed += 1;
+                            eprintln!("update on {h}: failed: {e:#}");
+                        }
+                    }
+                }
+                if failed > 0 {
+                    anyhow::bail!("{failed} of {} ship(s) failed to update", targets.len());
+                }
             }
         }
         Some("infra-check") => {

@@ -916,6 +916,7 @@ fn board_config() -> fleetd_core::config::FleetConfig {
         workers: Vec::new(),
         serve: Default::default(),
         loadguard: Default::default(),
+        update: Default::default(),
     })
 }
 
