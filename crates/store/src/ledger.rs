@@ -60,6 +60,36 @@ pub const META_SCHEMA_HISTORY: &str = "schema_history";
 /// Latest schema version this binary knows how to write and read.
 pub const SCHEMA_VERSION: i64 = 13;
 
+/// The ledger is newer than this binary — the refusal `migrate` gives an
+/// old build. Typed rather than a formatted string (MCP-SCHEMA-STALE) so a
+/// long-running face can tell "restart me on the current binary" from any
+/// other open failure: a `fleetd mcp` server started before a schema bump
+/// can never outlive it, and silently answering "ledger error" hides that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SchemaNewer {
+    pub current: i64,
+    pub supported: i64,
+}
+
+impl std::fmt::Display for SchemaNewer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "database schema version {} is newer than this fleetd supports ({}); \
+             downgrade not supported — update fleetd instead of rolling the binary back",
+            self.current, self.supported
+        )
+    }
+}
+
+impl std::error::Error for SchemaNewer {}
+
+/// The schema-newer case of an open/migrate failure, when that is what it
+/// was. Works through `with_context` wrappers (`anyhow` keeps the chain).
+pub fn schema_newer(err: &anyhow::Error) -> Option<SchemaNewer> {
+    err.downcast_ref::<SchemaNewer>().copied()
+}
+
 /// Baseline tables (schema v1). CREATE IF NOT EXISTS everywhere: v1 runs
 /// over both fresh databases and pre-versioning legacy databases, where the
 /// tables already exist and every statement is a no-op.
@@ -591,11 +621,13 @@ fn append_history(c: &Connection, version: i64, description: &str, applied_at: i
 fn run_migrations(c: &Connection, migrations: &[Migration]) -> Result<()> {
     ensure_meta_table(c)?;
     let current = schema_version(c)?;
-    anyhow::ensure!(
-        current <= SCHEMA_VERSION,
-        "database schema version {current} is newer than this fleetd supports ({SCHEMA_VERSION}); \
-         downgrade not supported — update fleetd instead of rolling the binary back"
-    );
+    if current > SCHEMA_VERSION {
+        return Err(SchemaNewer {
+            current,
+            supported: SCHEMA_VERSION,
+        }
+        .into());
+    }
     for m in migrations.iter().filter(|m| m.version > current) {
         let tx = c.unchecked_transaction()?;
         (m.up)(&tx).with_context(|| {
@@ -2618,6 +2650,28 @@ mod migration_tests {
         set_meta(&c, META_SCHEMA_VERSION, &(SCHEMA_VERSION + 1).to_string()).unwrap();
         let err = migrate(&c).unwrap_err();
         assert!(err.to_string().contains("downgrade not supported"));
+        // The refusal is typed (MCP-SCHEMA-STALE): a running face must be
+        // able to tell this case from any other open failure, also through
+        // the context wrapper open() adds.
+        assert_eq!(
+            schema_newer(&err),
+            Some(SchemaNewer {
+                current: SCHEMA_VERSION + 1,
+                supported: SCHEMA_VERSION
+            })
+        );
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "database schema version {} is newer than this fleetd supports ({SCHEMA_VERSION}); \
+                 downgrade not supported — update fleetd instead of rolling the binary back",
+                SCHEMA_VERSION + 1
+            )
+        );
+        let wrapped = migrate(&c).with_context(|| format!("migrate ledger {}", "/x/db"));
+        assert!(schema_newer(&wrapped.unwrap_err()).is_some());
+        // Any other failure does not masquerade as the stale case.
+        assert_eq!(schema_newer(&anyhow::anyhow!("boom")), None);
         // The refusal must not have touched history or the version stamp.
         assert_eq!(stamped_version(&c), SCHEMA_VERSION + 1);
         assert_eq!(schema_history(&c).unwrap().len(), MIGRATIONS.len() as usize);

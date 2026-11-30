@@ -140,6 +140,76 @@ pub struct HostProfileQuery {
     pub fresh: bool,
 }
 
+/// Exit code of a `fleetd mcp` that found itself older than the ledger
+/// (EX_TEMPFAIL: nothing is wrong with the request, the server is stale).
+pub const STALE_EXIT_CODE: i32 = 75;
+
+/// Open the ledger for a tool call (MCP-SCHEMA-STALE). Same as
+/// `store::ledger::open()` except for the one failure a running server can
+/// never outlive — a ledger newer than this binary. Its binary was frozen at
+/// start, so every call would fail the same way until the host restarts it;
+/// answering "ledger error" forever is invisible to every seat holding the
+/// server. So the caller gets the reconnect hint (see `ledger_error_text`)
+/// and the process exits with `STALE_EXIT_CODE` right after that response
+/// is written. A dead server is a reconnect; a mute one is a stalled fleet.
+pub(crate) fn open_ledger() -> anyhow::Result<rusqlite::Connection> {
+    let r = store::ledger::open();
+    if let Err(e) = &r {
+        if let Some(sn) = store::ledger::schema_newer(e) {
+            eprintln!(
+                "fleetd mcp: ledger is schema v{} but this server binary supports v{} — exiting with {STALE_EXIT_CODE} \
+                 so the host restarts it on the current binary (reconnect the MCP server)",
+                sn.current, sn.supported
+            );
+            schedule_stale_exit();
+        }
+    }
+    r
+}
+
+/// Exit the process shortly after the in-flight tool response is written.
+/// Never inside this crate's tests.
+fn schedule_stale_exit() {
+    if cfg!(test) {
+        return;
+    }
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        std::process::exit(STALE_EXIT_CODE);
+    });
+}
+
+/// What a tool prints when the ledger cannot be opened: the error, plus the
+/// reconnect hint in the schema-newer case (the process is already exiting).
+pub fn ledger_error_text(e: &anyhow::Error) -> String {
+    match store::ledger::schema_newer(e) {
+        Some(sn) => format!(
+            "{e} — this MCP server was built for schema v{} and cannot read v{}: reconnect it \
+             (`/mcp` → fleetd → reconnect) so it restarts on the current binary",
+            sn.supported, sn.current
+        ),
+        None => e.to_string(),
+    }
+}
+
+/// Startup probe for `fleetd mcp` (MCP-SCHEMA-STALE): refuse to serve on a
+/// ledger this binary is too old for. `Ok(())` for every other outcome — a
+/// missing ledger is created by the open, any other failure is left to the
+/// tools that need one. `Err(text)` carries the one-line operator hint.
+pub fn stale_at_startup() -> Result<(), String> {
+    match store::ledger::open() {
+        Err(e) => match store::ledger::schema_newer(&e) {
+            Some(sn) => Err(format!(
+                "fleetd mcp: ledger is schema v{} but this binary supports v{} — not serving; \
+                 it would fail every call. Reconnect the MCP server on the current binary (exit {STALE_EXIT_CODE}).",
+                sn.current, sn.supported
+            )),
+            None => Ok(()),
+        },
+        Ok(_) => Ok(()),
+    }
+}
+
 impl FleetMcp {
     pub fn new() -> Self {
         Self {
@@ -165,9 +235,9 @@ impl FleetMcp {
         description = "Fleet seat status: recent dispatch counts and outcomes for a seat (omit name for all). Counts include the adversarial-review backlog (review/review_failed). Read-only."
     )]
     pub async fn seat_status(&self, Parameters(query): Parameters<SeatQuery>) -> String {
-        let c = match store::ledger::open() {
+        let c = match open_ledger() {
             Ok(c) => c,
-            Err(e) => return format!("ledger error: {e}"),
+            Err(e) => return format!("ledger error: {}", ledger_error_text(&e)),
         };
         let mut out = String::new();
         let rows = match store::ledger::progress(&c, 1) {
@@ -199,9 +269,9 @@ impl FleetMcp {
         description = "Fleet queue liveness tick: call this once per working round while you hold a job (id from the task header [fleetd-job] line). Skipping it for 45min requeues your job."
     )]
     pub async fn queue_heartbeat(&self, Parameters(q): Parameters<QueueHeartbeatQuery>) -> String {
-        let c = match store::ledger::open() {
+        let c = match open_ledger() {
             Ok(c) => c,
-            Err(e) => return format!("ledger error: {e}"),
+            Err(e) => return format!("ledger error: {}", ledger_error_text(&e)),
         };
         match store::queue::heartbeat(&c, &q.id, &q.seat) {
             Ok(true) => "heartbeat ok".into(),
@@ -217,9 +287,9 @@ impl FleetMcp {
         description = "Fleet queue completion: mark your job done with the acceptance evidence path (screenshot/test output/commit file). Only the seat that claimed the job can mark it done; the gate reviews the evidence."
     )]
     pub async fn queue_done(&self, Parameters(q): Parameters<QueueDoneQuery>) -> String {
-        let c = match store::ledger::open() {
+        let c = match open_ledger() {
             Ok(c) => c,
-            Err(e) => return format!("ledger error: {e}"),
+            Err(e) => return format!("ledger error: {}", ledger_error_text(&e)),
         };
         let row = match store::queue::get_row(&c, &q.id) {
             Ok(r) => r,
@@ -250,9 +320,9 @@ impl FleetMcp {
         description = "Fleet queue listing: jobs with status/claim/attempt. Pass no filter for the latest 16."
     )]
     pub async fn queue_list_mcp(&self) -> String {
-        let c = match store::ledger::open() {
+        let c = match open_ledger() {
             Ok(c) => c,
-            Err(e) => return format!("ledger error: {e}"),
+            Err(e) => return format!("ledger error: {}", ledger_error_text(&e)),
         };
         let rows = store::queue::list(&c, None, 16).unwrap_or_default();
         let mut out = String::new();
@@ -320,9 +390,9 @@ impl FleetMcp {
         description = "One host's full capability profile (JSON): CPU/mem/disk/GPU hardware, compilers, language runtimes with versions+paths, desktop apps, package managers, and reachable LLM gateways (read-only /v1/models probe, no keys). Run `fleetd resources profile <host>` for the human view."
     )]
     pub async fn ops_host_profile(&self, Parameters(q): Parameters<HostProfileQuery>) -> String {
-        let c = match store::ledger::open() {
+        let c = match open_ledger() {
             Ok(c) => c,
-            Err(e) => return format!("ledger error: {e}"),
+            Err(e) => return format!("ledger error: {}", ledger_error_text(&e)),
         };
         if let Err(e) = store::resources::init(&c) {
             return format!("resources init error: {e}");
@@ -350,9 +420,9 @@ impl FleetMcp {
         description = "One host's full fact sheet: reachability, installed tools, container daemon states (docker/podman online + server version), host carrier (native-linux/wsl2/docker-desktop), PVE capacity (vm/lxc counts). Read-only; if the answer looks stale, run `fleetd resources probe [host]` first."
     )]
     pub async fn ops_host_facts(&self, Parameters(query): Parameters<HostFactsQuery>) -> String {
-        let c = match store::ledger::open() {
+        let c = match open_ledger() {
             Ok(c) => c,
-            Err(e) => return format!("ledger error: {e}"),
+            Err(e) => return format!("ledger error: {}", ledger_error_text(&e)),
         };
         if let Err(e) = store::resources::init(&c) {
             return format!("resources init error: {e}");
@@ -424,9 +494,9 @@ impl FleetMcp {
         if caps.is_empty() {
             return "caps query needs at least one token".to_string();
         }
-        let c = match store::ledger::open() {
+        let c = match open_ledger() {
             Ok(c) => c,
-            Err(e) => return format!("ledger error: {e}"),
+            Err(e) => return format!("ledger error: {}", ledger_error_text(&e)),
         };
         if let Err(e) = store::resources::init(&c) {
             return format!("resources init error: {e}");
@@ -459,9 +529,9 @@ impl FleetMcp {
         &self,
         Parameters(query): Parameters<ReviewListQuery>,
     ) -> String {
-        let c = match store::ledger::open() {
+        let c = match open_ledger() {
             Ok(c) => c,
-            Err(e) => return format!("ledger error: {e}"),
+            Err(e) => return format!("ledger error: {}", ledger_error_text(&e)),
         };
         // Stale watchdog: reviews waiting >24h raise one review_stale event
         // each so the board sees overdue checks (never auto-passes).
@@ -504,9 +574,9 @@ impl FleetMcp {
         &self,
         Parameters(query): Parameters<ReviewDecideQuery>,
     ) -> String {
-        let c = match store::ledger::open() {
+        let c = match open_ledger() {
             Ok(c) => c,
-            Err(e) => return format!("ledger error: {e}"),
+            Err(e) => return format!("ledger error: {}", ledger_error_text(&e)),
         };
         if query.pass {
             let evidence = query
@@ -550,9 +620,9 @@ impl FleetMcp {
         description = "List fleetd scheduled jobs with schedule and run counts. Read-only."
     )]
     pub async fn job_list(&self) -> String {
-        let c = match store::ledger::open() {
+        let c = match open_ledger() {
             Ok(c) => c,
-            Err(e) => return format!("ledger error: {e}"),
+            Err(e) => return format!("ledger error: {}", ledger_error_text(&e)),
         };
         let mut st = match c.prepare(
             "SELECT j.name, j.schedule, j.enabled,
@@ -595,9 +665,9 @@ impl FleetMcp {
             Ok(p) => p,
             Err(e) => return format!("bad schedule: {e}"),
         };
-        let c = match store::ledger::open() {
+        let c = match open_ledger() {
             Ok(c) => c,
-            Err(e) => return format!("ledger error: {e}"),
+            Err(e) => return format!("ledger error: {}", ledger_error_text(&e)),
         };
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -623,9 +693,9 @@ impl FleetMcp {
         description = "Run statistics (runs / ok / avg seconds / last run time) for a scheduled job, or all jobs when name is omitted."
     )]
     pub async fn job_stats(&self, Parameters(query): Parameters<JobNameQuery>) -> String {
-        let c = match store::ledger::open() {
+        let c = match open_ledger() {
             Ok(c) => c,
-            Err(e) => return format!("ledger error: {e}"),
+            Err(e) => return format!("ledger error: {}", ledger_error_text(&e)),
         };
         let mut st = match c.prepare(
             "SELECT j.name, COUNT(r.id), SUM(r.exit_code=0),
@@ -659,9 +729,9 @@ impl FleetMcp {
         description = "Remove a scheduled job by name. Run history is kept."
     )]
     pub async fn job_remove(&self, Parameters(query): Parameters<JobNameQuery>) -> String {
-        let c = match store::ledger::open() {
+        let c = match open_ledger() {
             Ok(c) => c,
-            Err(e) => return format!("ledger error: {e}"),
+            Err(e) => return format!("ledger error: {}", ledger_error_text(&e)),
         };
         match c.execute(
             "DELETE FROM jobs WHERE name=?1",
@@ -681,9 +751,9 @@ impl FleetMcp {
         description = "Query fleet-memory notes (convention keys like seat:<name>:blocked, tags like blocker/decision). Read-only; seat/tag/limit all optional."
     )]
     pub async fn fleet_memory_query(&self, Parameters(query): Parameters<MemoryQuery>) -> String {
-        let c = match store::ledger::open() {
+        let c = match open_ledger() {
             Ok(c) => c,
-            Err(e) => return format!("ledger error: {e}"),
+            Err(e) => return format!("ledger error: {}", ledger_error_text(&e)),
         };
         let rows = match store::ledger::memory_list(
             &c,
@@ -734,7 +804,7 @@ impl FleetMcp {
                 out.exit_code
                     .map(|c| c as i64)
                     .unwrap_or(if out.timed_out { 124 } else { 1 });
-            let _ = store::ledger::open().and_then(|c| {
+            let _ = open_ledger().and_then(|c| {
                 store::oplog::record(
                     &c,
                     &host.name,
@@ -774,7 +844,7 @@ impl FleetMcp {
                 out.exit_code
                     .map(|c| c as i64)
                     .unwrap_or(if out.timed_out { 124 } else { 1 });
-            let _ = store::ledger::open().and_then(|c| {
+            let _ = open_ledger().and_then(|c| {
                 store::oplog::record(
                     &c,
                     &host.name,
@@ -812,7 +882,7 @@ impl FleetMcp {
             let out = dir.join(format!("{}-{ts}.png", host.name));
             let started = std::time::Instant::now();
             fleetd_core::hostexec::shot(&host, &out, fleetd_core::hostexec::DEFAULT_TIMEOUT_SECS)?;
-            let _ = store::ledger::open().and_then(|c| {
+            let _ = open_ledger().and_then(|c| {
                 store::oplog::record(
                     &c,
                     &host.name,
@@ -854,7 +924,7 @@ impl FleetMcp {
             let (id, via) = if q.host == "local" || q.host == scheduler::iroh_face::self_host() {
                 (self_id, "local")
             } else {
-                let c = store::ledger::open()?;
+                let c = open_ledger().map_err(|e| anyhow::anyhow!(ledger_error_text(&e)))?;
                 let id: iroh::EndpointId = store::iroh::endpoint_get(&c, &q.host)?
                     .with_context(|| {
                         format!(

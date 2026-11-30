@@ -2714,12 +2714,33 @@ fn main() -> Result<()> {
         }
         // --- MCP server for coding agents (stdio) ---
         Some("mcp") => {
+            // MCP-SCHEMA-STALE: list the running servers older than the
+            // ledger instead of serving.
+            if args.get(2).map(String::as_str) == Some("stale") {
+                let self_version = scheduler::selfupdate::version_string()
+                    .strip_prefix("fleetd ")
+                    .unwrap_or("?")
+                    .to_string();
+                let code = mcp::stale::run_report(&self_version)?;
+                std::process::exit(code);
+            }
+            // Startup probe (MCP-SCHEMA-STALE): a server older than the
+            // ledger would fail every call — say so and exit instead of
+            // serving. Its binary was frozen at start; only a restart on the
+            // current binary fixes it.
+            if let Err(hint) = mcp_server::stale_at_startup() {
+                eprintln!("{hint}");
+                std::process::exit(mcp_server::STALE_EXIT_CODE);
+            }
             // blocks until the client disconnects; needs an async runtime
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?
                 .block_on(mcp_server::run_stdio())?;
         }
+        // Schema this binary supports (MCP-SCHEMA-STALE): one integer, the
+        // face `fleetd mcp stale` probes running servers with.
+        Some("schema") => println!("{}", ledger::SCHEMA_VERSION),
         // --- init / bootstrap ---
         Some("init") => {
             let c = ledger::open()?;
