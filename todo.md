@@ -1,0 +1,74 @@
+# fleetd TODO
+
+> 依据 docs/design/DECISIONS.md、docs/design-decisions-2026-11-28.md、docs/{relay,vault,worker}-design.md 与 ~/.hermes/cache/scratch/tasks/FLEETD-*.md 任务书整理。2026-11-30 补建——此前本席唯一没有 todo.md，后续单散在任务书「不做」段与席位 memory 里，R5 自动续派对自家席位失明。每项可独立验收；标「阻塞=」的行自动续派跳过。无对应任务书的 ID（IROH-003/004/005、GATE-002/003、EXECUTOR-002/003、QUEUE-002、CLI-002、DASH-AUTH、PRESENCE-PUBLIC、TMUX-*）为本次整理临时编号，立单时以任务书为准。P 级为整理建议，可改。
+
+## 传输层续篇（IROH-001 已落 1b216f1，接着做）
+
+- [ ] IROH-002 [P1] 把 exec.req/exec.res 业务面跑在 ALPN fleetd/exec/1 上（设计 docs/design/remote-exec-frame.md + remote-exec-route.md），复用 spawn_accept_face / 4 字节帧帽 / route::resolve：验收=flagship→work-runner 经 iroh 跑一条 host run 等价命令并回结构化结果，local 席 via 输出 local
+- [ ] IROH-003 [P2] 在 dev 机部署 iroh-relay（docs/relay-design.md），hb-send 不再传 --addr：验收=work-runner 仅凭 EndpointId dial 成功，relay_mode Disabled→Custom，ZT 仅作 underlay 的现状解除
+- [ ] IROH-004 [P2] 持久化 route 迟滞状态（last_route/last_flip 冷启动为 None 是 iroh-001 已知限制）：验收=重启 serve 后 300s 内 direct↔relay 不翻转，单测覆盖
+- [ ] IROH-005 [P2] 看板加 via 展示（任务/机器视图，数据源 /v1/fleet 已带）：验收=1280px 截图 + 与 `fleetd iroh status` 一致
+
+## 对抗检查闸续篇（GATE-001 已落 dad1317）
+
+- [ ] GATE-002 [P2] 自动化检查席：review 态由检查席自动跑测试/看截图再 pass（GATE-001 边界明示「下一单」；任务书 FLEETD-GATE-E2E 做 chain test）：验收=一张 adversarial 单无人工介入走完 dispatch→active→review→pass→done
+- [ ] GATE-003 [P1] 清理 review 积压：dispatches 表 8 张（GATE-001/DASHBOARD-001×3/RES-002/DBMETA-001/SERVE-001/SCHED-MACHINE-001）+ task_queue 3 张（j1795991996 打回申辩 / j1795993065 SRCQUEUE-001 / j1795993751 SEATKB-001）滞留 >24h：阻塞=审查方过闸（席位不自批），需用户或编排方 fleet_review_decide
+
+## 执行面（EXECUTOR-001 任务书 + D2/D5/D6）
+
+- [ ] EXECUTOR-001 [P2] 席位环境类型登记 + libtmux：seats 表加 executor 列（tmux/container/native/vm，默认 tmux），dispatch 按 executor 路由（非 tmux 先占位明确报错），/v1/fleet 加列；libtmux-rs（pin 0.1.2）进 fleetd-core，新代码用 typed API，tmux_run 14 处调用点渐进迁移不翻：验收=单测 + `fleetd fleet` 显示 executor 列
+- [ ] EXECUTOR-002 [P1] workspaces 构建产物清理按 DESIGN §3.5 三铁律落（只删自己的/活跃不删/幂等对账）：现状 486G，Rust target 210G（seep 118G/kode 42G/persona 24G），`fleetd cleanup` 只清 scratch_dir；记账用 dispatches.baseline_head + Stop hook git status 快照：验收=真机清出 ≥50G 且活跃席位 target 未动
+- [ ] EXECUTOR-003 [P3] 容器 Executor 试点（D2 远期预案，用户令「先把目前的问题解决」）：ContainerExecutor 作 Executor trait 第二实现，选 seep 或 fishpond 单席位验证镜像矩阵（Go/TS/Rust/Node + claude CLI + 凭据挂载），跑通再扩，Windows 席维持 tmux：验收=容器席完成一张单且 Stop hook / transcript volume 链完整
+
+## 调度与可靠性
+
+- [ ] AGENT-F2 [P2] 常驻 Agent pull 模式（SCHED-MACHINE-001 明示范围外，AgentMachine 现为占位 submit 即拒）：agent API 类型化参数进/结构化 JSON 出、bundle 回推、审计；任务书 FLEETD-AGENT-F2：验收=无逐命令 ssh 状态下 work-runner 经 agent 完成 exec 往返
+- [ ] QUEUE-002 [P2] tier2/3 抢占执行落地（QUEUE-001 记录「悬 TMUXHOOK」）：验收=高优单到时低优 running 席被挂起、tmux 会话留尸体、恢复可续
+- [ ] RELIABILITY-001 [P2] presence 三态收口 queued/thinking/idle（防「卡住」误判循环，thinking 已有地基）：验收=状态矩阵单测 + 真机 30 分钟无误报
+- [ ] TASKWATCH-001 [P2] 验收探针自动化（terminal-status watchdog 自检已落 975e256）：任务声明 evidence（测试命令/截图）→ Completed 时自动跑探针，绿才进 review：验收=一张声明测试命令的单自动跑绿后进 review
+
+## 工具面 / 凭据 / 运维面
+
+- [ ] VAULT-001 [P2] 凭据面切面（docs/vault-design.md）：trait 切口默认 persona + scope token，两后端并存证明切口够窄，update 面接 cred_ref（D10 预留）；不做 vault 服务端：验收=换后端=换 crate，调度面零改动
+- [ ] MCP-TOOLS-001 [P3] ops 工具组收编 fleetd MCP（任务书枚举定稿版，现有 review/memory/job/seat 之外）：ops.process Windows 提权路由（/RL HIGHEST schtask 包装，不直 Stop-Process）等：验收=每工具一条 MCP 实调记录
+- [ ] TOOLFACE-001 [P3] 席位工具面集中管理 skill/mcp/tools，`fleetd mcp list` 显示各席注册状态；不做技能内容审核：验收=bootstrap 装的席全绿
+- [ ] COMPONENT-TREE-001 [P3] 组件树：机器能力树形组织与路由（用户令 11-28）；依赖 MCP-TOOLS（capabilities 实体）+ DBMETA（已交付）：验收=树查询 API + 路由命中单测
+- [ ] RITUAL-001 [P3] 需求流程化：需求拆解→用户核对（硬门）→原子化 todo（格式 `- [ ] ID：动词一句 + 验收一行 + 依赖`），执行席只拿原子 todo（用户令 11-28）：验收=一份真实需求走完全链
+- [ ] LINKSTAB-001 [P3] 隧道稳定性工程（任务书 FLEETD-LINKSTAB-001 完整方案）：验收=按任务书验收节
+- [ ] OPS-BROWSER-001 [P3] 浏览器控制面集成微软 Playwright（Node.js 目标机校验；依赖 HOSTRUN-001 已交付）：验收=按任务书
+- [ ] OPS-GUI-001 [P3] wingman 能力复刻进 fleet（Rust 原生实现）：验收=按任务书
+- [ ] CLI-002 [P3] `--no-agent` 与 `--callback` 旗标（D3 盘点明示未实现）：验收=`dispatch --no-agent` 不起 claude 进程、`--callback` 把 verdict POST 到指定 URL
+
+## 小修
+
+- [ ] PROBE-ADB-TIMEOUT [P1] probe adb getprop 加超时：`probe_adb_devices` 对 `adb -s <serial> shell getprop` 无 deadline，模拟器僵死时 `cargo test --workspace` 卡 42 分钟（iroh-001 验收实录）；probe() 层统一 timeout：验收=kill 模拟器 adb 后 probe 套件 10s 内返回
+- [ ] SELFUPDATE-001b [P3] fleet.toml `[update]` 配置段未落（D10 如实登记，内置三机清单够用）：验收=fleet.toml 可覆盖 host 清单
+- [ ] LIBTMUX-MIGRATE [P3] tmux_run 14 处调用点渐进迁 libtmux typed API（随 EXECUTOR-001 后续）
+
+## 阻塞（需用户拍板 / 外部条件）
+
+- [ ] ANDROID-MCP-001 模拟器宿主：WSL2 无 KVM 硬闸（emulator v37 拒 TCG 双架构），半交付：阻塞=待用户拍板宿主（Linux 裸机 / Windows 侧 host）
+- [ ] DASH-AUTH web 写操作鉴权设计 token + 审计（DASHBOARD-001 明示本单不做）：阻塞=需拍板安全面
+- [ ] PRESENCE-PUBLIC `--public` 暴露面放开环回门禁（PRESENCE-001 边界）：阻塞=需拍板安全面
+- [ ] TMUX-CTRL tmux Control Mode：需 daemon ≥3.7（本机 3.6a），源码编译到 /usr/local 并存：阻塞=等真实流需求（2026-11-28 决策暂缓）
+- [ ] TMUX-MCP seat_capture/seat_send 补进 fleetd MCP（对齐 fr1sk/tmux-mcp 工具面）：阻塞=TMUX-CTRL 之后
+
+## 已交付（勾账，供对账）
+
+- [x] presence / tmuxhook / attach / memory(MEM-001) / blocked 维度（D1、D3：2049793、e065bb4）
+- [x] GATE-001 + GATE-001-IMPL 对抗检查闸（D7，dad1317）
+- [x] SCHED-MACHINE-001 机器抽象 CSP（D8）
+- [x] SERVE-001 感知面运行位 + infra-watch（D9）
+- [x] SELFUPDATE-001 + SELFBUILD-001 自更新 / 每日构建（D10）
+- [x] DASHBOARD-001 / 002 / 3a 看板五区块 + 双模式 + 单机下钻
+- [x] DBMETA-001 schema 版本管理（meta 表只升不降，现 v12）
+- [x] HOSTRUN-001 远程执行五件套（927565f）
+- [x] OPLOG-001 操作日志（3c48235）
+- [x] QUEUE-001 + SRCQUEUE-001 统一任务队列（SRCQUEUE 单在 review）
+- [x] LOADGUARD-001 水位闸（原 LOADSHED-001，D-12）
+- [x] RES-002 / RES-CAPS-001 / RES-DISCOVER-001 资源探测三面
+- [x] SEATKB-001 席位知识库（单在 review）
+- [x] TRAY-001 / TRAY-002 Windows tray + socket 数据面
+- [x] WEBHOOK-001 + JOB-PAYLOAD-001 webhook 接力 + job 载荷三件套
+- [x] WORKDIR-001 席位工作目录约定（5b4dbef）
+- [x] IROH-001 互联传输层切换 iroh（1b216f1）
