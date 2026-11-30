@@ -4,8 +4,8 @@ Two [P3] todo items in one ticket (`j1796080234fleetd`, task book `~/.hermes/cac
 **A. PROFILE-TIMEOUT-NOSTORE** (profile face must not cache a timed-out script) and
 **B. SELFUPDATE-001b** (fleet.toml `[update]` section + `update --all`).
 
-Binary at acceptance: `fleetd 0.1.0+g936e921` for runs 1–2 of the update face, `0.1.0+g8a48f9d` for run 3;
-origin/main at the end: see the commit list below.
+Binary at acceptance: `fleetd 0.1.0+gc1ea8ac` (run 1), `0.1.0+g936e921` (run 2), `0.1.0+g8a48f9d` (run 3 CLI);
+origin/main at the end: 15fc388 (the docs commit, also the hash run 3 built and shipped).
 
 ## Commits
 
@@ -23,7 +23,7 @@ origin/main at the end: see the commit list below.
   `shape_for` ×4 cases incl. legacy `imac` / `on_disk_path` / `short_sha` / windows probe shape / the P3-BATCH-A tests).
 - `cargo test -p fleetd-core`: 188 passed (`update_section_overrides_the_ship_list_or_keeps_the_default`).
 - `cargo test -p probe --lib discover`: collector tests incl. `collector_separates_no_answer_from_an_empty_host`.
-- Full suite: `workspace-tests.log` — `binaries=25 passed=… failed=0 ignored=1`, exit 0.
+- Full suite on the final code (8a48f9d): `workspace-tests.log` — `binaries=25 passed=460 failed=0 ignored=1`, exit 0.
 
 ## A. PROFILE-TIMEOUT-NOSTORE — live (`profile-cache.log`)
 
@@ -89,9 +89,24 @@ rc=0
   (which `--all` has just replaced on the local step).
 - fleet.toml was **not** changed (no `[update]` section: default list = status quo). Config override is unit-tested only.
 
-### Run 3 (binary 8a48f9d) — the rebuild-then-ship path, see the tail of `update-all.log`
+### Run 3 (CLI binary 8a48f9d, HEAD = docs commit 15fc388 not yet built) — the rebuild-then-ship path
 Run after the evidence commit so the local step really rebuilds (HEAD moved) and replaces the running CLI's binary before
-the linux ship is served from `built_binary()`.
+the linux ship is served from `built_binary()` — the exact case run 1 failed on:
+```
+update on local:       pushed 15fc388, remote 8a48f9d -> 15fc388 (restarted)
+update on work-runner: pushed 15fc388, remote 936e921 -> 15fc388 (restarted)
+stop_window_ms=115 / Running / bak fleetd 0.1.0+g108aca8 / new fleetd 0.1.0+g936e921
+update on imac:        pushed 936e921, remote 108aca8 -> 936e921 (restarted)
+rc=0   (48 s wall, of which ~26 s the local release build)
+```
+- local: `fleetd.bak` = 8a48f9d (the binary the CLI was running from), binary on disk and serve exe = 15fc388, new MainPID,
+  `NRestarts=0`.
+- work-runner: received the **freshly rebuilt** 15fc388 binary through the de-marked path (no `(deleted)` failure);
+  `pushed` = 15fc388 read off the shipped file, not the CLI's stale 8a48f9d; `.bak` = 936e921; one serve, `NRestarts=0`.
+- imac: `pushed 936e921` = the newest `fleetd-windows-msvc` artifact's `head_sha` (the 936e921 CI had finished; the 15fc388
+  run was still queued) — the label now says what was really installed: `remote 108aca8 -> 936e921`; live exe 936e921,
+  `fleetd.exe.bak` 108aca8, service `Running`, process restarted 07:46.
+- Ledger events 1188–1190 carry the same three-part lines.
 
 ## Not done / notes
 - imac carries a leftover `C:/Users/cui/.fleetd/fleetd.exe.new` (16 MB, 2026-11-29 10:05) from an older staging name;

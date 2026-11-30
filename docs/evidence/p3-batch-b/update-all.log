@@ -108,3 +108,62 @@ fleetd.exe.new 16062606 2026/11/29 10:05:01
 
 
 
+
+# run 3 — the rebuild-then-ship path (2026-12-01T07:44:39+08:00)
+binary running the CLI: fleetd 0.1.0+g8a48f9d  HEAD: 15fc388 (docs commit 15fc388 NOT built yet)  origin/main: 15fc388
+purpose: the local step must really rebuild (HEAD moved) and replace this CLI's binary BEFORE the linux ship is served from built_binary()
+
+## before
+target/release/fleetd on disk: fleetd 0.1.0+g8a48f9d
+MainPID=869089
+ExecMainStartTimestamp=Tue 2026-12-01 07:37:13 CST
+serve exe: fleetd 0.1.0+g936e921
+
+## fleetd update --all --restart
+update on local: pushed 15fc388, remote 8a48f9d -> 15fc388 (restarted)
+update on work-runner: pushed 15fc388, remote 936e921 -> 15fc388 (restarted)
+stop_window_ms=115
+Running
+bak fleetd 0.1.0+g108aca8
+new fleetd 0.1.0+g936e921
+update on imac: pushed 936e921, remote 108aca8 -> 936e921 (restarted)
+
+real	0m48.635s
+user	2m53.902s
+sys	0m4.763s
+rc=0
+
+## after
+target/release/fleetd on disk: fleetd 0.1.0+g15fc388  fleetd.bak: fleetd 0.1.0+g8a48f9d
+ActiveState=active
+MainPID=897365
+NRestarts=0
+ExecMainStartTimestamp=Tue 2026-12-01 07:45:05 CST
+serve exe: fleetd 0.1.0+g15fc388
+
+work-runner:
+fleetd 0.1.0+g15fc388
+fleetd 0.1.0+g936e921
+MainPID=332631
+NRestarts=0
+ExecMainStartTimestamp=Mon 2026-11-30 18:45:18 EST
+ActiveState=active
+serves=1
+
+imac (ps1 probe files):
+bak [fleetd 0.1.0+g108aca8] rc= ms=50
+new [fleetd 0.1.0+g936e921] rc=
+Running
+  Id StartTime        
+  -- ---------        
+4712 2026/12/1 7:46:11
+Name             Length LastWriteTime      
+----             ------ -------------      
+fleetd.exe     23138304 2026/12/1 7:46:10  
+fleetd.exe.bak 23114240 2026/12/1 7:38:24  
+fleetd.exe.new 16062606 2026/11/29 10:05:01
+
+## ledger
+1190|2026-12-01 07:45:28|update_applied|imac pushed 936e921, remote 108aca8 -> 936e921 restart=true
+1189|2026-12-01 07:45:20|update_applied|work-runner pushed 15fc388, remote 936e921 -> 15fc388 restart=true
+1188|2026-12-01 07:45:05|update_applied|local pushed 15fc388, remote 8a48f9d -> 15fc388 restart=true
