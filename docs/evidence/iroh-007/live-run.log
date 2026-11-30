@@ -1,0 +1,225 @@
+# IROH-007 live run log — 2026-11-30T18:35:11Z
+flagship fleetd 0.1.0+g15fa928, work-runner to be updated through the selfupdate recipe
+
+## flagship serve restarted first (the v13 migration must be applied by the new binary before any v13 CLI touches the ledger)
+before: pid 93579 (1585b18)
+after: pid 131119 active=active fleetd 0.1.0+g15fa928
+Dec 01 02:35:11 coding fleetd[131119]: fleetd iroh face: 0 pinned peer(s) from config/env
+Dec 01 02:35:11 coding fleetd[131119]: fleetd iroh face: listening as a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd bound=[0.0.0.0:52910, [::]:54115]
+$ sqlite3 ~/.fleetd/ledger.db "select value from meta where key='schema_version'; select host, substr(endpoint_id,1,12), pinned from iroh_endpoints"
+13
+work-runner|f343033dd111|0
+
+## work-runner updated (no trust pin yet — the old row must NOT open the gate)
+before: fleetd 0.1.0+g15fa928
+work-runner: pid 188648 active=active n=1 fleetd 0.1.0+g15fa928
+Nov 30 13:35:32 work-runner fleetd[188648]: fleetd iroh face: 0 pinned peer(s) from config/env
+Nov 30 13:35:32 work-runner fleetd[188648]: fleetd iroh face: listening as f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc bound=[0.0.0.0:50910, [::]:37227]
+13
+flagship|a9f645a40f79|0
+
+## acceptance 2a — legacy unpinned rows: flagship -> work-runner exec must be refused (exit 126)
+$ fleetd iroh exec work-runner 'hostname' --addr 10.147.19.166:50910
+exit=1
+
+## work-runner -> flagship exec also refused (flagship row is pinned=0 there)
+$ ssh work-runner 'FLEETD_IROH_ADDR=… fleetd iroh exec flagship hostname --addr 10.147.19.130:52910'
+exit=1
+Error: unknown host "flagship": no pinned EndpointId (fleetd iroh trust first)
+
+## the audit trail on work-runner records the refusal (op.host.iroh_exec, exit 126)
+$ ssh work-runner sqlite3 events …
+Error: in prepare, no such column: at
+  select datetime(at,"unixepoch"), kind, substr(note,1,110) from events where ki
+                  ^--- error here
+
+(caller side first: an unpinned row is not even resolved, so nothing is dialed — exit 1 before any connection)
+
+## acceptance 2b — flagship pins work-runner (operator act), dials; work-runner still has flagship pinned=0 -> gate must answer 126
+$ fleetd iroh trust work-runner f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc
+exit=1
+$ fleetd iroh peers
+HOST             PINNED   ENDPOINT                                                           LAST_SEEN
+work-runner      no       f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc  last_seen=1796030061
+$ fleetd iroh exec work-runner 'hostname' --addr 10.147.19.166:50910 --json
+exit=1
+
+## bug found live #1: 'fleetd iroh trust <host> <id>' answered usage — the arm read the id at argv[5] instead of argv[4].
+## fixed in d0adf29 (parser extracted + argv tests in the bin crate); both ships redeployed on d0adf29
+flagship: pid 135860 fleetd 0.1.0+gd0adf29 n=29
+listening as a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd bound=[0.0.0.0:60475, [::]:54339]
+before: fleetd 0.1.0+gd0adf29
+work-runner: pid 189585 n=1 fleetd 0.1.0+gd0adf29
+listening as f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc bound=[0.0.0.0:45478, [::]:46068]
+
+note: the flagship pgrep count (29) is 1 serve + 27 per-session 'fleetd mcp' servers + this CLI; the serve count is the one that must stay 1.
+side effect found live #2: every schema bump silently breaks the fleetd MCP face of already-running old servers —
+  '/proc/<pid>/exe --version' of the 27 running servers maps them to schema v4/v6/v12 builds; the two v12 ones (seats kode, falcon)
+  were working until this migration and now refuse the ledger. Notified both seats; follow-up todo added at closeout.
+
+## acceptance 2b — flagship pins work-runner (operator act), dials; work-runner still has flagship pinned=0 -> gate must answer 126
+$ fleetd iroh trust work-runner f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc
+pinned work-runner -> f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc (1 name)
+exit=0
+$ fleetd iroh peers
+HOST             PINNED   ENDPOINT                                                           LAST_SEEN
+work-runner      yes      f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc  last_seen=1796064001
+$ fleetd iroh exec work-runner 'hostname' --addr 10.147.19.166:45478 --json
+{
+  "elapsed_ms": 0,
+  "endpoint": "f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc",
+  "error": "unknown peer: endpoint id not pinned by any fleet host",
+  "exit": 126,
+  "stderr": "",
+  "stdout": "",
+  "truncated": false,
+  "via": "direct"
+}
+exit=126
+
+## the receiver's audit trail records the refusal (op.host.iroh_exec exit 126 on work-runner)
+$ ssh work-runner sqlite3 …
+2026-11-30 18:40:01|op.host.iroh_exec|{"host":"local","cmd":"[peer a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd] hostname","exit":126,"ms":0,"output_ref":"224
+224.log
+host=local op=iroh_exec exit=126 ms=0 ts=1796064001
+cmd: [peer a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd] hostname
+--- output ---
+unknown peer: endpoint id not pinned by any fleet host
+## acceptance 2c/3 — work-runner unit gains the trust pin (deployment config, allowed by the task book), unit restarted
+$ ssh work-runner 'cp fleetd.service fleetd.service.bak-iroh007; sed -i "/^Environment=LD_LIBRARY_PATH/a Environment=FLEETD_IROH_TRUST=flagship=a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd" fleetd.service; systemctl --user daemon-reload; systemctl --user restart fleetd.service'
+10:Environment=HOME=%h
+11:Environment=LD_LIBRARY_PATH=%h/.fleetd/lib
+12:Environment=FLEETD_IROH_TRUST=flagship=a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd
+--- pid 190238 active=active serve-count=1
+fleetd iroh face: 1 pinned peer(s) from config/env
+fleetd iroh face: listening as f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc bound=[0.0.0.0:45153, [::]:46168]
+flagship|a9f645a40f79|1
+
+## acceptance 3 — both sides pinned: flagship -> work-runner
+$ fleetd iroh exec work-runner 'hostname; id -un; date +%z' --addr 10.147.19.166:45153 --json
+{
+  "elapsed_ms": 63,
+  "endpoint": "f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc",
+  "error": null,
+  "exit": 0,
+  "stderr": "",
+  "stdout": "work-runner\ncui\n-0500",
+  "truncated": false,
+  "via": "direct"
+}
+exit=0
+$ fleetd iroh exec work-runner 'sleep 5' --addr 10.147.19.166:45153 --json --timeout-ms 500   (deadline still kills through the new gate)
+{
+  "elapsed_ms": 535,
+  "endpoint": "f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc",
+  "error": "timeout",
+  "exit": 124,
+  "stderr": "TIMEOUT after 500ms: sleep 5",
+  "stdout": "",
+  "truncated": false,
+  "via": "direct"
+}
+exit=124
+
+## acceptance 3 — reverse: work-runner -> flagship (trust came from FLEETD_IROH_TRUST in the unit)
+$ ssh work-runner 'fleetd iroh exec flagship "hostname; uptime -p" --addr 10.147.19.130:60475 --json'
+{
+  "elapsed_ms": 3,
+  "endpoint": "a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd",
+  "error": null,
+  "exit": 0,
+  "stderr": "",
+  "stdout": "coding\nup 2 days, 20 hours, 15 minutes",
+  "truncated": false,
+  "via": "direct"
+}
+exit=0
+
+## the pinned heartbeat refreshes last_seen on the flagship (work-runner -> flagship, --host work-runner, exact pin match)
+$ fleetd iroh peers   (before)
+work-runner      yes      f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc  last_seen=1796064001
+dialer id=f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc
+dialer addr=[0.0.0.0:55450, [::]:37699]
+echo: matched (work-runner -> a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd)
+hb exit=0
+$ fleetd iroh peers   (after)
+work-runner      yes      f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc  last_seen=1796064025
+fleetd iroh hb: work-runner -> untracked
+$ unknown_peer_claim events on flagship so far: 0
+
+## acceptance 1 — a stranger identity (fresh key, HOME=/tmp/iroh002-stranger) claims the pinned name work-runner
+$ HOME=/tmp/iroh002-stranger fleetd iroh id
+80f3c59bee67ebff26e2c8bc0469acfd828ce7f75cc0570769aacb7c123df0b8
+flagship peers before:
+work-runner      yes      f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc  last_seen=1796064025
+$ … fleetd iroh hb-send a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd --addr 10.147.19.130:60475 --host work-runner
+echo: matched (work-runner -> a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd)
+hb exit=0
+$ … fleetd iroh hb-send a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd --addr 10.147.19.130:60475 --host brand-new-box   (unknown name: dropped too)
+echo: matched (brand-new-box -> a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd)
+flagship journal:
+fleetd iroh hb: work-runner -> untracked
+fleetd iroh hb: 80f3c59bee67ebff26e2c8bc0469acfd828ce7f75cc0570769aacb7c123df0b8 claims "work-runner", no pin matches — dropped
+fleetd iroh hb: 80f3c59bee67ebff26e2c8bc0469acfd828ce7f75cc0570769aacb7c123df0b8 claims "brand-new-box", no pin matches — dropped
+flagship events:
+2026-11-30 18:40:43|iroh.unknown_peer_claim|host="work-runner" endpoint=80f3c59bee67ebff26e2c8bc0469acfd828ce7f75cc0570769aacb7c123df0b8
+2026-11-30 18:40:43|iroh.unknown_peer_claim|host="brand-new-box" endpoint=80f3c59bee67ebff26e2c8bc0469acfd828ce7f75cc0570769aacb7c123df0b8
+flagship peers after (mapping unchanged, nothing registered):
+work-runner      yes      f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc  last_seen=1796064025
+flagship iroh_endpoints row count: 1
+
+(the sender's 'echo: matched' line above means byte-exact roundtrip only — the receiver's journal/events carry the trust verdict; wording fixed after this run)
+
+## acceptance 1b — the same stranger execs the flagship: it must dial (its own ledger pins the target) and be refused with 126
+$ HOME=/tmp/iroh002-stranger fleetd iroh trust flagship a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd
+pinned flagship -> a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd (1 name)
+$ HOME=/tmp/iroh002-stranger fleetd iroh exec flagship 'hostname' --addr 10.147.19.130:60475 --json
+{
+  "elapsed_ms": 0,
+  "endpoint": "a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd",
+  "error": "unknown peer: endpoint id not pinned by any fleet host",
+  "exit": 126,
+  "stderr": "",
+  "stdout": "",
+  "truncated": false,
+  "via": "direct"
+}
+exit=126
+flagship audit trail of the refusal:
+2026-11-30 18:41:10|op.host.iroh_exec|126|[peer 80f3c59bee67ebff26e2c8bc0469acfd828ce7f75cc0570769aacb7c123df0b8] hostname
+flagship journal:
+
+## acceptance 4 — the pinned name was claimed by a stranger and still dials the real work-runner
+$ fleetd iroh exec work-runner 'hostname' --addr 10.147.19.166:45153 --json | jq -r .stdout
+stdout='work-runner' exit=0 endpoint=f343033dd111…
+$ fleetd iroh peers
+HOST             PINNED   ENDPOINT                                                           LAST_SEEN
+work-runner      yes      f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc  last_seen=1796064025
+$ sqlite3 … select host, endpoint_id from iroh_endpoints where endpoint_id like '80f3c59b%'   (stranger key never landed)
+rows=0
+
+## final head 8e4d93d (hb-send wording) deployed to both ships; pins survive restarts (flagship: ledger row, work-runner: unit env)
+flagship: pid 142494 fleetd 0.1.0+g8e4d93d port=44974 serve-count=1
+fleetd iroh face: 0 pinned peer(s) from config/env
+HOST             PINNED   ENDPOINT                                                           LAST_SEEN
+work-runner      yes      f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc  last_seen=1796064025
+work-runner: pid 191096 n=1 fleetd 0.1.0+g8e4d93d
+fleetd iroh face: 1 pinned peer(s) from config/env
+flagship|a9f645a40f79|1
+
+$ fleetd iroh exec work-runner 'hostname' --addr 10.147.19.166:54548 --json   (exit/endpoint only)
+stdout='work-runner' exit=0 endpoint=f343033dd111… via=direct
+$ ssh work-runner 'fleetd iroh exec flagship hostname --addr 10.147.19.130:44974 --json'
+stdout='coding' exit=0 endpoint=a9f645a40f79… via=direct
+$ fleetd iroh exec local 'hostname' --json   (local path: no dial)
+stdout='coding' exit=0 via=local endpoint=a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd
+$ fleetd iroh hb-send a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd --addr 10.147.19.130:44974 --host work-runner   (new wording; this host is not work-runner, so it is dropped here)
+Error: Connecting to ourself is not supported
+
+Caused by:
+    Connecting to ourself is not supported
+2026-11-30 18:40:43|iroh.unknown_peer_claim|host="work-runner" endpoint=80f3c59bee67ebff26e2c8bc0469acfd828ce7f75cc0570769aacb7c123df0b8
+work-runner last_seen after a real heartbeat from work-runner itself:
+echo: byte-exact roundtrip (work-runner -> a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd)
+echo: trust verdict is the receiver's — check its journal or `fleetd iroh peers`
+work-runner      yes      f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc  last_seen=1796064217

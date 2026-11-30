@@ -7,9 +7,10 @@
 >
 > **【2026-12-01 实装对账，IROH-002】** exec.req/exec.res 已跑在 ALPN `fleetd/exec/1` 上（`fleetd_core::iroh_proto`，
 > 4 字节 BE 帧帽 + JSON，单帧上限 256 KiB）：stdout/stderr 按 `stdout_b64`/`stderr_b64` 走 base64；超限**截断**
-> （`truncated=true`）而非分片，不分片、不 gzip——raw 字节端到端/分片/压缩列 todo IROH-006。只收已 hb 登记的
-> EndpointId（known-peer 门，仅挡自名声明，白名单见 IROH-007），relay 仍 Disabled，dial 靠 `--addr` 提示。
-> 证据见 `docs/evidence/iroh-002/`。
+> （`truncated=true`）而非分片，不分片、不 gzip——raw 字节端到端/分片/压缩列 todo IROH-006。只收**钉定**的
+> EndpointId（IROH-007 身份钉定：`iroh_endpoints.pinned`，钉源 fleet.toml `iroh_id` / FLEETD_IROH_TRUST / `fleetd iroh trust`；
+> hb 声明只刷新精确匹配的 last_seen，不建行、不开门，陌生声明记 `iroh.unknown_peer_claim`），relay 仍 Disabled，dial 靠 `--addr` 提示。
+> 证据见 `docs/evidence/iroh-002/`、`docs/evidence/iroh-007/`。
 
 状态：设计待审（2026-11-30，用户令「数据帧需要设计下，最好针对协议路由设备优化」）。
 先回答你的问题：**是的，存在且应该存在一个路由模块**——现在的路由逻辑是散的（`machine.rs Pool.route` 管 caps→least-load 选机、`config.rs channel` 字段管通道声明、`relay` 管心跳协议），没有一个统一的「按协议/按设备能力选路径」的模块。本节把它定型。

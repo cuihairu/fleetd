@@ -9,7 +9,7 @@
 - [ ] IROH-004 [P2] 持久化 route 迟滞状态（last_route/last_flip 冷启动为 None 是 iroh-001 已知限制）：验收=重启 serve 后 300s 内 direct↔relay 不翻转，单测覆盖
 - [ ] IROH-005 [P2] 看板加 via 展示（任务/机器视图，数据源 /v1/fleet 已带）：验收=1280px 截图 + 与 `fleetd iroh status` 一致
 - [ ] IROH-006 [P3] exec 大载荷：raw 字节端到端（hostexec 仍先 clean_text 有损解码再 base64）+ 超 256 KiB 分片/gzip 而非截断（设计 remote-exec-frame.md §mtu/frag）：验收=10 MB 与含非 UTF-8 字节的输出跨机完整回传、256 KiB 内不截断
-- [ ] IROH-007 [P1] hb host 声明白名单：accept 侧把对端自报的 host 原样写进 iroh_endpoints（1286c00 只挡了自名），任何能连 hb 口的对端都能把 `exec <host>` 重定向到自己的 EndpointId；known-peer 门只看存在性不看 last_seen 新鲜度。验收=未在 fleet.toml hosts 配置的名字不登记+events 记一条 iroh.unknown_host_claim，过期登记（>24h）exec 拒绝
+- [x] IROH-007 [P1] hb host 声明白名单 → 落为身份钉定（名字表挡不住「声明已允许的名字」，信任必须落在密钥上，决策 decisions/IROH-007-peer-pinning.md）：iroh_endpoints.pinned（schema v13 只升不降），钉源=fleet.toml `[[hosts]] iroh_id` ∪ FLEETD_IROH_TRUST ∪ `fleetd iroh trust`；hb 只刷新精确 (host,id) 匹配的 last_seen，否则 events 记 `iroh.unknown_peer_claim` 并丢弃、绝不建行/改映射；门与 `exec <host>` 只认 pinned 行。验收=陌生身份声明 work-runner 不登记+有事件、其 exec → 126；旧行 pinned=0 → 126，钉后双向 via=direct 通；名字被别的 id 声明后 exec 仍打到真机（15fa928 d0adf29 8e4d93d，证据 docs/evidence/iroh-007/）
 
 ## 对抗检查闸续篇（GATE-001 已落 dad1317）
 
@@ -33,6 +33,7 @@
 
 - [ ] VAULT-001 [P2] 凭据面切面（docs/vault-design.md）：trait 切口默认 persona + scope token，两后端并存证明切口够窄，update 面接 cred_ref（D10 预留）；不做 vault 服务端：验收=换后端=换 crate，调度面零改动
 - [ ] MCP-TOOLS-001 [P3] ops 工具组收编 fleetd MCP（任务书枚举定稿版，现有 review/memory/job/seat 之外）：ops.process Windows 提权路由（/RL HIGHEST schtask 包装，不直 Stop-Process）等：验收=每工具一条 MCP 实调记录
+- [ ] MCP-SCHEMA-STALE [P1] schema 升版静默打死在跑的旧 `fleetd mcp`（IROH-007 验收实录：旗舰 27 个 mcp 进程里 25 个早在 v5/v7 升版时就死了，v13 又打死 kode/falcon 两个 v12 席位）：`migrate` 拒新版本无提示，各席 heartbeat/queue/kb 全哑直到重连。修法=mcp 启动与每次 open 撞「newer than this fleetd supports」时打一行明确 stderr 并退出（让宿主会话感知重连）；加 `fleetd mcp stale` 列出 schema 落后的在跑 mcp pid/所属会话；升版 runbook 加一步。验收=用旧二进制起 mcp 打新账本 → 立即退出带提示；stale 列表与 /proc 映射一致
 - [ ] TOOLFACE-001 [P3] 席位工具面集中管理 skill/mcp/tools，`fleetd mcp list` 显示各席注册状态；不做技能内容审核：验收=bootstrap 装的席全绿
 - [ ] COMPONENT-TREE-001 [P3] 组件树：机器能力树形组织与路由（用户令 11-28）；依赖 MCP-TOOLS（capabilities 实体）+ DBMETA（已交付）：验收=树查询 API + 路由命中单测
 - [ ] RITUAL-001 [P3] 需求流程化：需求拆解→用户核对（硬门）→原子化 todo（格式 `- [ ] ID：动词一句 + 验收一行 + 依赖`），执行席只拿原子 todo（用户令 11-28）：验收=一份真实需求走完全链
