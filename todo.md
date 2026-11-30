@@ -6,8 +6,9 @@
 
 - [x] IROH-002 [P1] 把 exec.req/exec.res 业务面跑在 ALPN fleetd/exec/1 上（设计 docs/design/remote-exec-frame.md + remote-exec-route.md），复用 spawn_accept_face / 4 字节帧帽 / route::resolve：验收=flagship→work-runner 经 iroh 跑一条 host run 等价命令并回结构化结果，local 席 via 输出 local（b55b656…1585b18，证据 docs/evidence/iroh-002/）
 - [ ] IROH-003 [P2] 在 dev 机部署 iroh-relay（docs/relay-design.md），hb-send 不再传 --addr：验收=work-runner 仅凭 EndpointId dial 成功，relay_mode Disabled→Custom，ZT 仅作 underlay 的现状解除
-- [ ] IROH-004 [P2] 持久化 route 迟滞状态（last_route/last_flip 冷启动为 None 是 iroh-001 已知限制）：验收=重启 serve 后 300s 内 direct↔relay 不翻转，单测覆盖
+- [x] IROH-004 [P2] 持久化 route 迟滞状态（last_route/last_flip 冷启动为 None 是 iroh-001 已知限制）：验收=重启 serve 后 300s 内 direct↔relay 不翻转，单测覆盖（72a3fd0：决策迁 scheduler::route_state，状态 ~/.fleetd/route-state.json 不动 schema，语义照 resolve；scratch 四调用实弹 held→landed→held，旗舰重启前后 via/文件 sha1 一致；顺手修 `iroh status` 无 --config 报 config required；证据 docs/evidence/iroh-004/）
 - [ ] IROH-005 [P2] 看板加 via 展示（任务/机器视图，数据源 /v1/fleet 已带）：验收=1280px 截图 + 与 `fleetd iroh status` 一致
+- [ ] IROH-HB-PERIODIC [P3] serve 不发周期 iroh hb（`hb_roundtrip` 只有 CLI hb-send 调），`via_for` 的 agent_seen 事实源是 events 表 600s 内 seat=host 的事件（生产里只有 op.host.* / infra 事件在喂）→ 安静主机 `fleetd iroh status` via 恒 down、IROH-004 迟滞无从体现：验收=serve 每 N 秒向 pinned 对端 hb，work-runner 重启 2 分钟内 last_seen_at 刷新、via=direct
 - [ ] IROH-006 [P3] exec 大载荷：raw 字节端到端（hostexec 仍先 clean_text 有损解码再 base64）+ 超 256 KiB 分片/gzip 而非截断（设计 remote-exec-frame.md §mtu/frag）：验收=10 MB 与含非 UTF-8 字节的输出跨机完整回传、256 KiB 内不截断
 - [x] IROH-007 [P1] hb host 声明白名单 → 落为身份钉定（名字表挡不住「声明已允许的名字」，信任必须落在密钥上，决策 decisions/IROH-007-peer-pinning.md）：iroh_endpoints.pinned（schema v13 只升不降），钉源=fleet.toml `[[hosts]] iroh_id` ∪ FLEETD_IROH_TRUST ∪ `fleetd iroh trust`；hb 只刷新精确 (host,id) 匹配的 last_seen，否则 events 记 `iroh.unknown_peer_claim` 并丢弃、绝不建行/改映射；门与 `exec <host>` 只认 pinned 行。验收=陌生身份声明 work-runner 不登记+有事件、其 exec → 126；旧行 pinned=0 → 126，钉后双向 via=direct 通；名字被别的 id 声明后 exec 仍打到真机（15fa928 d0adf29 8e4d93d，证据 docs/evidence/iroh-007/）
 

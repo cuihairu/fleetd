@@ -45,6 +45,8 @@ A机 agent ──本地 MCP──> fleetd mcp ──remote exec 工具──> fl
 
 路由判定事实源：`agent_seen`（心跳可达）、`resources`/`infra_watch`（内网可达）、`fleet.toml` workers 的 channel 声明。纯函数、可单测。
 
+迟滞状态持久化（IROH-004）：上一次 direct/relay 决策落 `~/.fleetd/route-state.json`（`{host: {route, since}}`，与 infra-watch.json 同范式，不动账本 schema），决策入口 `scheduler::route_state::via_for`——`fleetd iroh status` 一次一个进程、serve 会重启，没有这个文件 5 分钟迟滞在生产里从不生效。语义照 `route::resolve`：只有 direct↔relay 翻转受阻尼，workers channel 强制时立即落地，Local/Down 不写条目也不删既有条目（Down 期间条目保留，回来仍按 since 阻尼）；未翻转不重写文件。事实源限制照旧：`agent_seen` = events 表 600s 内有 seat=host 的事件（serve 无周期 hb，安静的主机 via 恒 down，见 todo IROH-HB-PERIODIC）。
+
 ## 3. 复用的既有组件（不重复造）
 
 | 组件 | 位置 | 用途 |

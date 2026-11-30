@@ -1,0 +1,85 @@
+## 1. unit tests
+$ cargo test -p scheduler --lib route_state
+test route_state::tests::a_flip_inside_the_window_is_held ... ok
+test route_state::tests::a_flip_lands_after_the_window ... ok
+test route_state::tests::cold_start_records_the_fact_choice ... ok
+test route_state::tests::a_forced_channel_lands_immediately ... ok
+test route_state::tests::local_and_down_never_write_or_drop ... ok
+test route_state::tests::missing_or_damaged_file_is_a_cold_start ... ok
+test route_state::tests::save_round_trips_and_leaves_no_tmp_behind ... ok
+test route_state::tests::decide_remembers_across_calls_like_across_restarts ... ok
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 86 filtered out; finished in 0.03s
+$ cargo test --bin fleetd host_config_is_required   (the iroh status config table)
+test tests::host_config_is_required_only_by_host_faces ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+## 2. fleetd iroh status without --config
+  before this change (debug build at ec2010e, observed 03:46 local):
+    $ fleetd iroh status
+    Error: config required for route status
+  after ($(fleetd --version) = fleetd 0.1.0+g72a3fd0):
+    $ fleetd iroh status   -> table in section 4; the other iroh faces still work without fleet.toml (ledger-only):
+    $ fleetd iroh id
+a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd
+
+## 3. scratch HOME + scratch ledger copy (sqlite .backup) + scratch infra-watch.json; production state untouched (2026-11-30T19:51:21Z, fleetd 0.1.0+g72a3fd0)
+  every call: HOME=/tmp/iroh004-scratch FLEETD_DB=/tmp/iroh004-ledger.db fleetd iroh status   (one process per call = a cold start before this change)
+$ call 1 - infra-watch.json {"cuihaitao":"up"} (cold start)
+HOST             ENDPOINT VIA     
+cuihaitao        -        direct  
+  state: {'route': 'direct', 'since': 1796068281}
+$ call 2 - infra-watch flipped to down, same second (inside the 300s window): held
+HOST             ENDPOINT VIA     
+cuihaitao        -        direct  
+  state: {'route': 'direct', 'since': 1796068281}
+$ call 3 - state file since pushed back 400s (window over), infra still down: flip lands
+HOST             ENDPOINT VIA     
+cuihaitao        -        relay   
+  state: {'route': 'relay', 'since': 1796068283}
+$ call 4 - infra back to up 2s later (inside the new window): held at relay
+HOST             ENDPOINT VIA     
+cuihaitao        -        relay   
+  state: {'route': 'relay', 'since': 1796068283}
+$ production state file untouched by the scratch run:
+e114f1a944ed
+
+## 4. production: the decision survives a serve restart (2026-11-30T19:51:01Z, fleetd 0.1.0+g72a3fd0)
+$ fleetd iroh status   (before)
+HOST             ENDPOINT VIA     
+local            -        local   
+imac             -        down    
+dev              -        down    
+work-runner      f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc down    
+cuihaitao        -        relay   
+openclaw         -        down    
+istoreos         -        down    
+$ cat ~/.fleetd/route-state.json
+{
+  "hosts": {
+    "cuihaitao": {
+      "route": "relay",
+      "since": 1796068112
+    }
+  }
+}  (sha1 e114f1a944ed, mtime 1796068112)
+$ systemctl --user restart fleetd.service   (serve pid 271229 -> 366491, NRestarts=0, exe fleetd 0.1.0+g72a3fd0)
+$ fleetd iroh status   (after)
+HOST             ENDPOINT VIA     
+local            -        local   
+imac             -        down    
+dev              -        down    
+work-runner      f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc down    
+cuihaitao        -        relay   
+openclaw         -        down    
+istoreos         -        down    
+  (state file sha1 e114f1a944ed -> e114f1a944ed, mtime unchanged: yes)
+  serve count: 1
+
+## 5. work-runner deploy (19:52:00Z -> 19:52:50Z, load ~40)
+  $ fleetd update --host work-runner --restart
+  update on work-runner: 72a3fd0 -> 72a3fd0 (restarted)
+  before: fleetd 0.1.0+g72a3fd0
+  (the face prints the local hash on both sides, see todo UPDATE-FACE-LABEL; proof is the files)
+  ~/.fleetd/fleetd      34699600 bytes 14:52:15 EST   serve exe (/proc/<MainPID>/exe) -> fleetd 0.1.0+g72a3fd0
+  ~/.fleetd/fleetd.bak  34669160 bytes 14:52:31 EST   -> fleetd 0.1.0+gec2010e
+  fleetd.service NRestarts=0 ActiveEnterTimestamp=14:52:46 EST ; serve count=1
