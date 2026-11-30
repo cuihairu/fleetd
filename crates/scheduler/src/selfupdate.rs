@@ -185,6 +185,41 @@ pub fn origin_head() -> Result<String> {
     Ok(head.chars().take(7).collect())
 }
 
+/// First 7 hex chars of a full sha — the short form the build hash uses.
+/// Anything that is not a sha (empty output, an error body) reads as "?".
+pub(crate) fn short_sha(sha: &str) -> String {
+    let s: String = sha.trim().chars().take(7).collect();
+    if s.len() == 7 && s.chars().all(|c| c.is_ascii_hexdigit()) {
+        s
+    } else {
+        "?".into()
+    }
+}
+
+/// Commit of the newest unexpired `fleetd-windows-msvc` artifact — the exe
+/// `gh run download --name` is about to hand us — via the artifacts API
+/// (`gh run download` itself does not say which commit it picked). Falls
+/// back to origin/main's tip, the historical label, when gh is not
+/// authenticated or answers something unexpected.
+pub fn artifact_head_sha() -> String {
+    let out = Command::new("gh")
+        .args([
+            "api",
+            "repos/cuihairu/fleetd/actions/artifacts?name=fleetd-windows-msvc&per_page=20",
+            "--jq",
+            "[.artifacts[]|select(.expired==false)]|sort_by(.created_at)|last|.workflow_run.head_sha",
+        ])
+        .output();
+    let sha = out
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| short_sha(&String::from_utf8_lossy(&o.stdout)));
+    match sha {
+        Some(s) if s != "?" => s,
+        _ => origin_head().unwrap_or_else(|_| "?".into()),
+    }
+}
+
 /// What `--check` reports. `up_to_date` compares the build hash, not the
 /// working tree — a dirty tree is irrelevant to binary identity.
 #[derive(Debug)]
@@ -482,7 +517,10 @@ pub fn update_remote_linux(host: &str, restart: bool) -> Result<Swap> {
         .with_context(|| format!("remote swap on {host}"))?;
     let (remote_before, remote_after) = swap_versions(&version_out);
     let swap = Swap {
-        pushed: BUILD_HASH.to_string(),
+        // The file that was just shipped, read off the file — not this
+        // CLI's build hash, which `update --all` has usually just replaced
+        // with a newer build on the local step.
+        pushed: version_of(&active),
         remote_before,
         remote_after,
     };
@@ -553,8 +591,9 @@ fn windows_swap_script() -> String {
 /// (see .github/workflows/windows.yml). One PowerShell script then does
 /// stop-service → backup → swap → start-service (plus tray replacement when
 /// the artifact carries it), with the stop window measured in-script.
-/// `pushed` is origin/main's tip: the artifact's own commit is built by CI
-/// and is not readable from here.
+/// `pushed` is the commit of that artifact (`artifact_head_sha`); origin's
+/// tip is only the fallback when the API does not answer — the artifact can
+/// lag origin while CI is still running.
 pub fn update_remote_windows(host: &str, restart: bool) -> Result<Swap> {
     let _ = restart; // the service bounce IS the restart; guard ran upstream
     let tmp = std::env::temp_dir().join("fleetd-imac-update");
@@ -604,7 +643,7 @@ pub fn update_remote_windows(host: &str, restart: bool) -> Result<Swap> {
     println!("{out}"); // stop_window_ms=... + service status + bak/new — the evidence
     let (remote_before, remote_after) = swap_versions(&out);
     let swap = Swap {
-        pushed: origin_head().unwrap_or_else(|_| "?".into()),
+        pushed: artifact_head_sha(),
         remote_before,
         remote_after,
     };
@@ -682,6 +721,15 @@ mod tests {
     #[test]
     fn update_hosts_cover_the_fleet() {
         assert_eq!(UPDATE_HOSTS, &["local", "work-runner", "imac"]);
+    }
+
+    #[test]
+    fn short_sha_keeps_seven_hex_chars_and_reads_anything_else_as_unknown() {
+        assert_eq!(short_sha("108aca870f40bfdf6062927ba57d2abc14c8e8b4\n"), "108aca8");
+        assert_eq!(short_sha("936e921"), "936e921");
+        assert_eq!(short_sha(""), "?");
+        assert_eq!(short_sha("not a sha"), "?");
+        assert_eq!(short_sha("108ac"), "?", "too short is not a short sha");
     }
 
     #[test]
