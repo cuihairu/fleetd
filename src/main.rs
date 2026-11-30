@@ -191,8 +191,9 @@ fn start_iroh_face() {
             return;
         }
     };
+    let self_host = scheduler::iroh_face::self_host();
     let on_hb = std::sync::Arc::new(
-        |env: fleetd_core::iroh_proto::HbEnvelope, remote: iroh::EndpointId| {
+        move |env: fleetd_core::iroh_proto::HbEnvelope, remote: iroh::EndpointId| {
             let now = store::loadsample::now_secs();
             let c = match store::ledger::open() {
                 Ok(c) => c,
@@ -201,8 +202,20 @@ fn start_iroh_face() {
                     return;
                 }
             };
-            if let Err(e) = store::iroh::endpoint_upsert(&c, &env.host, &remote.to_string(), now) {
-                eprintln!("fleetd iroh hb: endpoint register failed: {e:#}");
+            // A peer claiming OUR name is not registered: an unconfigured
+            // ship sends the placeholder `local` (observed on both ships,
+            // IROH-002) and a hijack would look the same — either way the
+            // row would map this ship's own name to a remote endpoint.
+            if scheduler::iroh_face::claim_registrable(&env.host, &self_host) {
+                if let Err(e) = store::iroh::endpoint_upsert(&c, &env.host, &remote.to_string(), now)
+                {
+                    eprintln!("fleetd iroh hb: endpoint register failed: {e:#}");
+                }
+            } else {
+                eprintln!(
+                    "fleetd iroh hb: {remote} claims self name {:?}, endpoint not registered",
+                    env.host
+                );
             }
             let body = match serde_json::to_string(&env.event) {
                 Ok(b) => b,
@@ -387,8 +400,11 @@ fn iroh_cli(args: &[String], cfg: Option<&FleetConfig>) -> Result<()> {
             let self_id = secret.public();
             // route::resolve → Local: the target is this very endpoint (or
             // the operator said --local). No connection is built; the run
-            // and audit faces are the same as for a remote exec.
-            let (id, via) = if target == "--local" {
+            // and audit faces are the same as for a remote exec. `local`
+            // and our own host name never go through the ledger: a peer's
+            // heartbeat claim can park a remote EndpointId under them.
+            let self_host = scheduler::iroh_face::self_host();
+            let (id, via) = if target == "--local" || target == "local" || target == &self_host {
                 (self_id, "local")
             } else {
                 let id: iroh::EndpointId = match target.parse() {
@@ -452,7 +468,7 @@ fn iroh_cli(args: &[String], cfg: Option<&FleetConfig>) -> Result<()> {
         "status" => {
             let cfg = cfg.context("config required for route status")?;
             let c = ledger::open()?;
-            let self_host = std::env::var("FLEETD_SELF_HOST").unwrap_or_else(|_| "local".into());
+            let self_host = scheduler::iroh_face::self_host();
             println!("{:16} {:8} {:8}", "HOST", "ENDPOINT", "VIA");
             for h in &cfg.hosts {
                 let id = store::iroh::endpoint_get(&c, &h.name).unwrap_or(None);
@@ -487,7 +503,7 @@ fn status(cfg: &FleetConfig) -> Result<()> {
     for h in &cfg.hosts {
         // IROH-001: transport decision shown alongside the load columns;
         // `local` for this machine, direct/relay/down for the rest.
-        let self_host = std::env::var("FLEETD_SELF_HOST").unwrap_or_else(|_| "local".into());
+        let self_host = scheduler::iroh_face::self_host();
         let via = gate_conn
             .as_ref()
             .map(|c| via_for(c, &h.name, &self_host, cfg))

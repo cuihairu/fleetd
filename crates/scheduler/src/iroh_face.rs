@@ -244,6 +244,23 @@ pub type LedgerOpener = Arc<dyn Fn() -> Result<Db> + Send + Sync>;
 /// Op name used for the audit row: events `kind = "op.host.iroh_exec"`.
 pub const EXEC_OP: &str = "iroh_exec";
 
+/// The name this ship answers to: `FLEETD_SELF_HOST`, else the placeholder
+/// `local` (an unconfigured ship sends that same placeholder in its own
+/// heartbeats).
+pub fn self_host() -> String {
+    std::env::var("FLEETD_SELF_HOST").unwrap_or_else(|_| "local".into())
+}
+
+/// Whether a heartbeat's host claim may be registered as
+/// `host -> EndpointId`. A claim of our own name is not: an unconfigured
+/// peer (default `local`) and a hijack look the same, and either would map
+/// this ship's own name to a remote endpoint (observed on both ships,
+/// IROH-002). The claim is still trusted for every other name — an
+/// allowlist against the configured hosts is a follow-up (IROH-007).
+pub fn claim_registrable(claimed: &str, self_host: &str) -> bool {
+    claimed != self_host
+}
+
 /// The accept side's exec policy:
 ///
 /// 1. Known-peer gate — the EndpointId must be in `iroh_endpoints` (a
@@ -1019,5 +1036,19 @@ mod tests {
         );
         assert_eq!(exec_count(&opener), 3);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn heartbeat_claim_of_the_self_name_is_not_registered() {
+        // Regression (IROH-002, seen live on both ships): an unconfigured
+        // peer sends host="local" and the ledger grew `local -> <peer id>`,
+        // remapping the ship's own name to a remote endpoint.
+        assert!(!claim_registrable("local", "local"));
+        assert!(!claim_registrable("work-runner", "work-runner"));
+        assert!(claim_registrable("work-runner", "local"));
+        assert!(claim_registrable("flagship", "local"));
+        // Every other name is still taken at face value (IROH-007 tracks
+        // the allowlist): the known-peer gate itself is by EndpointId.
+        assert!(claim_registrable("local", "flagship"));
     }
 }
