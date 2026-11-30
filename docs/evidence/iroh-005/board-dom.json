@@ -1,0 +1,108 @@
+{
+  "tasks": [
+    {
+      "host": "cuihaitao",
+      "via": "relay"
+    },
+    {
+      "host": "dev",
+      "via": "down"
+    },
+    {
+      "host": "imac",
+      "via": "down"
+    },
+    {
+      "host": "istoreos",
+      "via": "down"
+    },
+    {
+      "host": "local",
+      "via": "local"
+    },
+    {
+      "host": "openclaw",
+      "via": "down"
+    },
+    {
+      "host": "shanghai-pve",
+      "via": null
+    },
+    {
+      "host": "work-runner",
+      "via": "down"
+    },
+    {
+      "via": null
+    },
+    {
+      "via": null
+    },
+    {
+      "via": null
+    },
+    {
+      "via": null
+    },
+    {
+      "via": null
+    },
+    {
+      "via": null
+    },
+    {
+      "via": null
+    }
+  ],
+  "machines": [
+    {
+      "host": "cuihaitao",
+      "via": "relay"
+    },
+    {
+      "host": "dev",
+      "via": "down"
+    },
+    {
+      "host": "imac",
+      "via": "down"
+    },
+    {
+      "host": "istoreos",
+      "via": "down"
+    },
+    {
+      "host": "local",
+      "via": "local"
+    },
+    {
+      "host": "openclaw",
+      "via": "down"
+    },
+    {
+      "host": "shanghai-pve",
+      "via": null
+    },
+    {
+      "host": "work-runner",
+      "via": "down"
+    }
+  ],
+  "host": {
+    "host": "cuihaitao",
+    "via": "relay"
+  },
+  "routes": {
+    "generated_at": 1796078035,
+    "hosts": {
+      "cuihaitao": "relay",
+      "dev": "down",
+      "imac": "down",
+      "istoreos": "down",
+      "local": "local",
+      "openclaw": "down",
+      "work-runner": "down"
+    },
+    "self": "local"
+  }
+}

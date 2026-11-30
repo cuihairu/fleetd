@@ -1,0 +1,7 @@
+board http://127.0.0.1:3790/ viewport 1280x900
+tasks view   : [{"host":"cuihaitao","via":"relay"},{"host":"dev","via":"down"},{"host":"imac","via":"down"},{"host":"istoreos","via":"down"},{"host":"local","via":"local"},{"host":"openclaw","via":"down"},{"host":"shanghai-pve","via":null},{"host":"work-runner","via":"down"},{"via":null},{"via":null},{"via":null},{"via":null},{"via":null},{"via":null},{"via":null}]
+machines view: [{"host":"cuihaitao","via":"relay"},{"host":"dev","via":"down"},{"host":"imac","via":"down"},{"host":"istoreos","via":"down"},{"host":"local","via":"local"},{"host":"openclaw","via":"down"},{"host":"shanghai-pve","via":null},{"host":"work-runner","via":"down"}]
+host view    : {"host":"cuihaitao","via":"relay"}
+/v1/routes   : {"cuihaitao":"relay","dev":"down","imac":"down","istoreos":"down","local":"local","openclaw":"down","work-runner":"down"}
+tasks==routes: true  machines==routes: true  host==routes: true
+page errors  : []

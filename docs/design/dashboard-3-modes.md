@@ -79,6 +79,7 @@
 |---|---|---|
 | CPU/内存/硬盘/水位门 | GET /v1/load | hosts[]: cpu_pct/mem_pct/disk_pct/gate(open\|slow\|paused\|frozen)/age_secs |
 | 机器清单/OS/slots | GET /v1/machines | id/channel/os/executors/tags/slots/procs/running/queued |
+| 路由决策（via 徽章，IROH-005） | GET /v1/routes | self/generated_at/hosts{host: direct\|relay\|local\|down}，与 `fleetd iroh status` 同一决策 |
 | 任务队列 | GET /v1/queue | active[] (id/repo/status/claimed_by/dedup_key/evidence_path...) |
 | 席位态 | GET /v1/fleet/summary | seats[] (status/current_tag/updated_at) |
 | 在途/版本 | GET /v1/status | in_flight/version |

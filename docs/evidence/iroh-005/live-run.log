@@ -1,0 +1,121 @@
+### run A — first restart (feature without the rebuilt page: the face answers, the page does not change)
+# IROH-005 live run — 2026-11-30T22:31:34Z — binary fleetd 0.1.0+g24119ed — HEAD 24119ed
+
+## 1. before the restart
+$ systemctl --user show fleetd.service -p MainPID -p NRestarts; /proc/<pid>/exe --version
+MainPID=366491 NRestarts=0 exe=fleetd 0.1.0+g72a3fd0
+$ curl -s 127.0.0.1:3790/v1/routes  (old binary: no such face)
+{"error":"not found"}
+$ sha1sum ~/.fleetd/route-state.json
+e114f1a944ed
+
+## 2. restart (the only allowed path)
+$ systemctl --user restart fleetd.service
+MainPID=595067 NRestarts=0 exe=fleetd 0.1.0+g24119ed serve_count=1
+$ journalctl --user -u fleetd.service --since '-1min' --no-pager | tail -n 4
+Dec 01 06:31:34 coding fleetd[595067]: fleetd relay face: no FLEETD_RELAY_TOKEN set; /v1/agent/heartbeat is loopback-only (set the token to admit remote agents)
+Dec 01 06:31:34 coding fleetd[595067]: fleetd event endpoint: http://0.0.0.0:3790/v1/events
+Dec 01 06:31:34 coding fleetd[595067]: fleetd flagship socket: "/home/cui/.fleetd/flagship.sock" (local tray face)
+Dec 01 06:31:35 coding fleetd[595067]: presence: reconciled 30 seat(s)
+
+## 3. /v1/routes against fleetd iroh status (captured back to back)
+$ curl -s 127.0.0.1:3790/v1/routes | python3 -m json.tool
+{
+    "generated_at": 1796077898,
+    "hosts": {
+        "cuihaitao": "relay",
+        "dev": "down",
+        "imac": "down",
+        "istoreos": "down",
+        "local": "local",
+        "openclaw": "down",
+        "work-runner": "down"
+    },
+    "self": "local"
+}
+$ fleetd iroh status
+HOST             ENDPOINT VIA     
+local            -        local   
+imac             -        down    
+dev              -        down    
+work-runner      f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc down    
+cuihaitao        -        relay   
+openclaw         -        down    
+istoreos         -        down    
+$ diff (host → via) between the two faces
+  routes : {'cuihaitao': 'relay', 'dev': 'down', 'imac': 'down', 'istoreos': 'down', 'local': 'local', 'openclaw': 'down', 'work-runner': 'down'}
+  status : {'local': 'local', 'imac': 'down', 'dev': 'down', 'work-runner': 'down', 'cuihaitao': 'relay', 'openclaw': 'down', 'istoreos': 'down'}
+  MATCH
+$ curl -s 127.0.0.1:3790/v1/host/cuihaitao | python3 -c 'import json,sys; d=json.load(sys.stdin); print({k: d[k] for k in (host, via)})'
+{'host': 'cuihaitao', 'via': 'relay'}
+$ curl -s 127.0.0.1:3790/v1/host/not-a-configured-host  (via is null)
+{'host': 'not-a-configured-host', 'via': None}
+$ sha1sum ~/.fleetd/route-state.json  (no flip landed: unchanged)
+e114f1a944ed
+
+## 4. the state file keeps its memory across the board's polls
+$ for i in 1 2 3; do curl -s 127.0.0.1:3790/v1/routes >/dev/null; done; stat -c %y ~/.fleetd/route-state.json
+2026-12-01 03:48:32.105953385 +0800
+$ curl -s -o /dev/null -w '%{http_code} %{time_total}s\n' 127.0.0.1:3790/v1/routes
+200 0.001626s
+
+### run B — second restart on e4d886b (the binary in service)
+# IROH-005 live run — 2026-11-30T22:33:04Z — binary fleetd 0.1.0+ge4d886b — HEAD e4d886b
+
+## 1. before the restart
+$ systemctl --user show fleetd.service -p MainPID -p NRestarts; /proc/<pid>/exe --version
+MainPID=595067 NRestarts=0 exe=fleetd 0.1.0+g24119ed
+$ curl -s 127.0.0.1:3790/v1/routes  (running binary before this restart)
+{"generated_at":1796077984,"hosts":{"cuihaitao":"relay","dev":"down","imac":"down","istoreos":"down","local":"local","openclaw":"down","work-runner":"down"},"self":"local"}
+$ sha1sum ~/.fleetd/route-state.json
+e114f1a944ed
+
+## 2. restart (the only allowed path)
+$ systemctl --user restart fleetd.service
+MainPID=598228 NRestarts=0 exe=fleetd 0.1.0+ge4d886b serve_count=1
+$ journalctl --user -u fleetd.service --since '-1min' --no-pager | tail -n 4
+Dec 01 06:33:04 coding fleetd[598228]: job load-sample: exit=0
+Dec 01 06:33:04 coding fleetd[598228]: job check-task-j1796067763fleetd: exit=0
+Dec 01 06:33:04 coding fleetd[598228]: scheduler: ran 3 job(s)
+Dec 01 06:33:05 coding fleetd[598228]: presence: reconciled 30 seat(s)
+
+## 3. /v1/routes against fleetd iroh status (captured back to back)
+$ curl -s 127.0.0.1:3790/v1/routes | python3 -m json.tool
+{
+    "generated_at": 1796077988,
+    "hosts": {
+        "cuihaitao": "relay",
+        "dev": "down",
+        "imac": "down",
+        "istoreos": "down",
+        "local": "local",
+        "openclaw": "down",
+        "work-runner": "down"
+    },
+    "self": "local"
+}
+$ fleetd iroh status
+HOST             ENDPOINT VIA     
+local            -        local   
+imac             -        down    
+dev              -        down    
+work-runner      f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc down    
+cuihaitao        -        relay   
+openclaw         -        down    
+istoreos         -        down    
+$ diff (host → via) between the two faces
+  routes : {'cuihaitao': 'relay', 'dev': 'down', 'imac': 'down', 'istoreos': 'down', 'local': 'local', 'openclaw': 'down', 'work-runner': 'down'}
+  status : {'local': 'local', 'imac': 'down', 'dev': 'down', 'work-runner': 'down', 'cuihaitao': 'relay', 'openclaw': 'down', 'istoreos': 'down'}
+  MATCH
+$ curl -s 127.0.0.1:3790/v1/host/cuihaitao | python3 -c 'import json,sys; d=json.load(sys.stdin); print({k: d[k] for k in (host, via)})'
+{'host': 'cuihaitao', 'via': 'relay'}
+$ curl -s 127.0.0.1:3790/v1/host/not-a-configured-host  (via is null)
+{'host': 'not-a-configured-host', 'via': None}
+$ sha1sum ~/.fleetd/route-state.json  (no flip landed: unchanged)
+e114f1a944ed
+
+## 4. the state file keeps its memory across the board's polls
+$ for i in 1 2 3; do curl -s 127.0.0.1:3790/v1/routes >/dev/null; done; stat -c %y ~/.fleetd/route-state.json
+2026-12-01 03:48:32.105953385 +0800
+$ curl -s -o /dev/null -w '%{http_code} %{time_total}s\n' 127.0.0.1:3790/v1/routes
+200 0.001503s
