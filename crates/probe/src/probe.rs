@@ -72,6 +72,15 @@ pub fn registry_hosts() -> Vec<String> {
 /// command. `FLEETD_PROBE_TIMEOUT_SECS` overrides it.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// How long one probe *script* may run before it is killed
+/// (PROBE-SCRIPT-DEADLINE). The file-channel faces (`run_bash_script`,
+/// `run_ps1_script`) ship discovery scripts that are legitimately slower
+/// than a one-line probe — `docker info`, `wsl --status`, a compiler
+/// `--version` sweep on a loaded box — so they get their own, wider cap;
+/// the transport steps around them (scp, the cleanup ssh) stay on
+/// `PROBE_TIMEOUT`. `FLEETD_PROBE_SCRIPT_TIMEOUT_SECS` overrides it.
+pub const SCRIPT_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// The deadline a probe uses: the env override when it parses to a positive
 /// number of seconds, the default otherwise.
 pub fn probe_timeout() -> Duration {
@@ -81,10 +90,23 @@ pub fn probe_timeout() -> Duration {
 /// `probe_timeout`'s parsing, kept off the environment so the tests cover
 /// it without set_var (which races in parallel tests).
 fn timeout_from(secs: Option<&str>) -> Duration {
+    timeout_from_secs(secs, PROBE_TIMEOUT)
+}
+
+/// The deadline a probe script uses (`script_timeout`'s env override).
+pub fn script_timeout() -> Duration {
+    timeout_from_secs(
+        std::env::var("FLEETD_PROBE_SCRIPT_TIMEOUT_SECS").ok().as_deref(),
+        SCRIPT_TIMEOUT,
+    )
+}
+
+/// `secs` as a positive number of seconds, else `default`.
+fn timeout_from_secs(secs: Option<&str>, default: Duration) -> Duration {
     secs.and_then(|v| v.trim().parse::<u64>().ok())
         .filter(|secs| *secs > 0)
         .map(Duration::from_secs)
-        .unwrap_or(PROBE_TIMEOUT)
+        .unwrap_or(default)
 }
 
 /// Run a probe command locally or over ssh under the default deadline.
@@ -193,6 +215,23 @@ pub fn run_with_deadline(cmd: &mut Command, deadline: Duration) -> std::io::Resu
         stdout,
         stderr,
     })
+}
+
+/// `run_with_deadline` for the script faces: `None` on failure or timeout,
+/// the timeout logged and otherwise treated exactly like an unreachable
+/// host (the sweep keeps going, that host reads as not probed).
+fn run_capped(cmd: &mut Command, deadline: Duration, what: &str) -> Option<Output> {
+    match run_with_deadline(cmd, deadline) {
+        Ok(out) => Some(out),
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+            eprintln!(
+                "fleetd probe: {what} timed out after {}s, killed",
+                deadline.as_secs()
+            );
+            None
+        }
+        Err(_) => None,
+    }
 }
 
 /// Kill the child's whole process group (it was spawned as leader), then
@@ -450,36 +489,47 @@ foreach ($rt in @('docker','podman')) {
 /// Ship one bash script to a Unix host and return stdout. Local hosts run
 /// the file directly; remote hosts get the scp+ssh file channel (inline
 /// multi-line scripts over ssh are a quoting hazard — same lesson as the
-/// PowerShell face). Returns None when the host is unreachable.
+/// PowerShell face). Returns None when the host is unreachable, the script
+/// fails, or it exceeds `script_timeout()` (PROBE-SCRIPT-DEADLINE).
 pub fn run_bash_script(host: &str, script: &str) -> Option<String> {
-    let local = std::env::temp_dir().join(format!("fleetd-discover-{host}.sh"));
+    run_bash_script_with(host, script, script_timeout())
+}
+
+/// `run_bash_script` with an explicit script deadline (tests pass their
+/// own). The transport steps around the script keep the probe deadline.
+pub fn run_bash_script_with(host: &str, script: &str, deadline: Duration) -> Option<String> {
+    let local = std::env::temp_dir().join(format!("fleetd-discover-{host}-{}.sh", script_seq()));
     std::fs::write(&local, script).ok()?;
     if host == "local" {
-        let out = Command::new("bash").arg(&local).output().ok();
+        let mut cmd = Command::new("bash");
+        cmd.arg(&local);
+        let out = run_capped(&mut cmd, deadline, &format!("local: bash {}", local.display()));
         let _ = std::fs::remove_file(&local);
         let out = out?;
         let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
         return if s.is_empty() { None } else { Some(s) };
     }
-    let scp = Command::new("scp")
-        .args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes"])
+    let transport = probe_timeout();
+    let mut scp = Command::new("scp");
+    scp.args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes"])
         .arg(&local)
-        .arg(format!("{host}:fleetd-discover.sh"))
-        .output()
-        .ok()?;
+        .arg(format!("{host}:fleetd-discover.sh"));
+    let scp = run_capped(&mut scp, transport, &format!("{host}: scp fleetd-discover.sh"))?;
     let _ = std::fs::remove_file(&local);
     if !scp.status.success() {
         return None;
     }
-    let out = Command::new("ssh")
-        .args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", host])
-        .args(["bash", "fleetd-discover.sh"])
-        .output()
-        .ok()?;
-    let _ = Command::new("ssh")
-        .args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", host])
-        .args(["rm", "-f", "fleetd-discover.sh"])
-        .output();
+    let mut cmd = Command::new("ssh");
+    cmd.args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", host])
+        .args(["bash", "fleetd-discover.sh"]);
+    let out = run_capped(&mut cmd, deadline, &format!("{host}: bash fleetd-discover.sh"));
+    // Best-effort cleanup, also after a timeout — the file must not stay on
+    // the ship; failure here must not fail the probe.
+    let mut rm = Command::new("ssh");
+    rm.args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", host])
+        .args(["rm", "-f", "fleetd-discover.sh"]);
+    let _ = run_capped(&mut rm, transport, &format!("{host}: rm fleetd-discover.sh"));
+    let out = out?;
     if !out.status.success() {
         return None;
     }
@@ -489,6 +539,14 @@ pub fn run_bash_script(host: &str, script: &str) -> Option<String> {
     } else {
         Some(s)
     }
+}
+
+/// Per-call suffix for the local temp script name: two probes of the same
+/// host in one process (parallel tests, a profile run next to a sweep) must
+/// not write over each other's file.
+fn script_seq() -> u64 {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Parsed facts from one Windows probe run (line protocol of WIN_PROBE_PS1).
@@ -537,21 +595,29 @@ fn probe_windows(host: &str) -> Option<String> {
 /// Ship one PowerShell script to a Windows host through the proven file
 /// channel (scp explicit filename, `powershell -File`) and return stdout.
 /// The RES-DISCOVER-001 profile face reuses this for its Windows script.
+/// Returns None when the host is unreachable, the script fails, or it
+/// exceeds `script_timeout()` (PROBE-SCRIPT-DEADLINE).
 pub fn run_ps1_script(host: &str, script: &str) -> Option<String> {
-    let local = std::env::temp_dir().join(format!("fleetd-probe-{host}.ps1"));
+    run_ps1_script_with(host, script, script_timeout())
+}
+
+/// `run_ps1_script` with an explicit script deadline (tests pass their
+/// own). The transport steps around the script keep the probe deadline.
+pub fn run_ps1_script_with(host: &str, script: &str, deadline: Duration) -> Option<String> {
+    let local = std::env::temp_dir().join(format!("fleetd-probe-{host}-{}.ps1", script_seq()));
     std::fs::write(&local, script).ok()?;
-    let scp = Command::new("scp")
-        .args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes"])
+    let transport = probe_timeout();
+    let mut scp = Command::new("scp");
+    scp.args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes"])
         .arg(&local)
-        .arg(format!("{host}:fleetd-probe.ps1"))
-        .output()
-        .ok()?;
+        .arg(format!("{host}:fleetd-probe.ps1"));
+    let scp = run_capped(&mut scp, transport, &format!("{host}: scp fleetd-probe.ps1"))?;
     let _ = std::fs::remove_file(&local);
     if !scp.status.success() {
         return None;
     }
-    let out = Command::new("ssh")
-        .args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", host])
+    let mut cmd = Command::new("ssh");
+    cmd.args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", host])
         .args([
             "powershell",
             "-NoProfile",
@@ -559,14 +625,15 @@ pub fn run_ps1_script(host: &str, script: &str) -> Option<String> {
             "Bypass",
             "-File",
             "fleetd-probe.ps1",
-        ])
-        .output()
-        .ok()?;
-    // Best-effort cleanup; failure here must not fail the probe.
-    let _ = Command::new("ssh")
-        .args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", host])
-        .args(["del", "fleetd-probe.ps1"])
-        .output();
+        ]);
+    let out = run_capped(&mut cmd, deadline, &format!("{host}: powershell fleetd-probe.ps1"));
+    // Best-effort cleanup, also after a timeout — the file must not stay on
+    // the ship; failure here must not fail the probe.
+    let mut del = Command::new("ssh");
+    del.args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", host])
+        .args(["del", "fleetd-probe.ps1"]);
+    let _ = run_capped(&mut del, transport, &format!("{host}: del fleetd-probe.ps1"));
+    let out = out?;
     if !out.status.success() {
         return None;
     }
@@ -1377,5 +1444,84 @@ mod tests {
         assert_eq!(state, "online");
         let left = pgrep_exact("sleep 31.417");
         assert!(left.is_empty(), "getprop left sleeping: {left}");
+    }
+
+    // ---- script deadline (PROBE-SCRIPT-DEADLINE) ----
+
+    #[test]
+    fn script_timeout_parsing_keeps_the_wide_cap() {
+        assert_eq!(SCRIPT_TIMEOUT, Duration::from_secs(120));
+        assert_eq!(timeout_from_secs(Some("7"), SCRIPT_TIMEOUT), Duration::from_secs(7));
+        assert_eq!(timeout_from_secs(Some(" 7 "), SCRIPT_TIMEOUT), Duration::from_secs(7));
+        assert_eq!(timeout_from_secs(Some("0"), SCRIPT_TIMEOUT), SCRIPT_TIMEOUT, "zero is not a deadline");
+        assert_eq!(timeout_from_secs(Some("-3"), SCRIPT_TIMEOUT), SCRIPT_TIMEOUT);
+        assert_eq!(timeout_from_secs(Some("soon"), SCRIPT_TIMEOUT), SCRIPT_TIMEOUT);
+        assert_eq!(timeout_from_secs(Some(""), SCRIPT_TIMEOUT), SCRIPT_TIMEOUT);
+        assert_eq!(timeout_from_secs(None, SCRIPT_TIMEOUT), SCRIPT_TIMEOUT);
+        // The one-line probe default routes through the same parser and
+        // stays at 15 s.
+        assert_eq!(timeout_from(Some("7")), Duration::from_secs(7));
+        assert_eq!(timeout_from(None), PROBE_TIMEOUT);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn script_face_returns_stdout_under_the_cap() {
+        assert_eq!(
+            run_bash_script_with("local", "echo ok", Duration::from_secs(5)).as_deref(),
+            Some("ok")
+        );
+        // Empty output still reads as "not probed"; a failing local script
+        // keeps its old shape (stdout is what counts, not the exit code).
+        assert_eq!(run_bash_script_with("local", "true", Duration::from_secs(5)), None);
+        assert_eq!(
+            run_bash_script_with("local", "exit 3; echo x", Duration::from_secs(5)).as_deref(),
+            None,
+            "nothing after exit: empty stdout"
+        );
+        assert_eq!(
+            run_bash_script_with("local", "echo x; exit 3", Duration::from_secs(5)).as_deref(),
+            Some("x")
+        );
+        // The production entry: the default cap, same result.
+        assert_eq!(run_bash_script("local", "printf 'a\\nb\\n'").as_deref(), Some("a\nb"));
+    }
+
+    // bash + pgrep + the process-group kill are unix semantics; on
+    // windows the runner falls back to killing the child alone.
+    #[cfg(unix)]
+    #[test]
+    fn wedged_script_costs_the_deadline_not_the_sweep() {
+        let marker = "sleep 31.418";
+        // Positive control for the detector (see
+        // deadline_kills_a_wedged_command_and_its_children).
+        let mut control = Command::new("bash");
+        control.arg("-c").arg(format!("{marker}; echo late"));
+        control.process_group(0);
+        let mut control = control.spawn().unwrap();
+        let mut seen = String::new();
+        for _ in 0..100 {
+            seen = pgrep_exact(marker);
+            if !seen.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!seen.is_empty(), "detector must see the live control");
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &format!("-{}", control.id())])
+            .status();
+        let _ = control.kill();
+        let _ = control.wait();
+        assert!(pgrep_exact(marker).is_empty(), "control not cleaned up");
+
+        let started = Instant::now();
+        let out = run_bash_script_with("local", &format!("{marker}; echo late"), Duration::from_secs(1));
+        let took = started.elapsed();
+        assert_eq!(out, None, "a killed script reads as not probed");
+        assert!(took < Duration::from_secs(5), "returned after {took:?}");
+        // The whole group died: the forked sleep is gone too.
+        let left = pgrep_exact(marker);
+        assert!(left.is_empty(), "orphan left behind: {left}");
     }
 }
