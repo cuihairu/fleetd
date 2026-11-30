@@ -60,6 +60,18 @@ main { padding: 14px 16px; display: flex; flex-direction: column; gap: 14px; }
 .badge.open { color: var(--ok); border-color: var(--ok); }
 .badge.slow { color: var(--warn); border-color: var(--warn); }
 .badge.paused, .badge.frozen { color: var(--bad); border-color: var(--bad); }
+/* Route badge (IROH-005): how the host is reached — the `fleetd iroh
+   status` decision. Kept off the gate colors so the two badges never read
+   as one: direct = accent, relay = foreground, local = dim, down = bad.
+   The header wraps as whole words: a long name pushes the badges to the
+   next line instead of breaking them. */
+.card h3 { flex-wrap: wrap; }
+.card h3 > span { white-space: nowrap; }
+.badge.via { margin-left: auto; }
+.badge.via.direct { color: var(--accent); border-color: var(--accent); }
+.badge.via.relay { color: var(--fg); border-color: var(--dim); }
+.badge.via.local { color: var(--dim); }
+.badge.via.down { color: var(--bad); border-color: var(--bad); }
 
 .bar { position: relative; height: 8px; background: #21262d; border-radius: 4px; margin: 3px 0; overflow: hidden; }
 .bar i { position: absolute; inset: 0 auto 0 0; border-radius: 4px; }

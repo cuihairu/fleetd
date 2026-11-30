@@ -34,7 +34,12 @@ function usePoll(load, interval = REFRESH_MS) {
   return { data, error };
 }
 
-function MachineGrid({ loads, machines, resources, onPick }) {
+function ViaBadge({ via }) {
+  if (!via) return null;
+  return <span className={`badge via ${via}`} title="how this host is reached — same decision as fleetd iroh status">via {via}</span>;
+}
+
+function MachineGrid({ loads, machines, resources, routes, onPick }) {
   const gates = useMemo(() => {
     const m = {};
     (loads?.hosts || []).forEach((h) => { m[h.host] = h; });
@@ -61,6 +66,7 @@ function MachineGrid({ loads, machines, resources, onPick }) {
               <span className={`dot${(r.tools ?? 0) > 0 || r.vm ? ' on' : ''}`} />
               <span>{name}</span>
               <span className={`badge ${g.gate || 'unknown'}`}>{g.gate || 'no sample'}</span>
+              <ViaBadge via={routes?.hosts?.[name]} />
             </h3>
             <Bar label="CPU" value={g.cpu_pct ?? 0} />
             <Bar label="MEM" value={g.mem_pct ?? 0} />
@@ -104,6 +110,7 @@ function TasksView() {
   const { data: loads } = usePoll(() => get('/v1/load'));
   const { data: machines } = usePoll(() => get('/v1/machines'));
   const { data: resources } = usePoll(() => get('/v1/resources'));
+  const { data: routes } = usePoll(() => get('/v1/routes'));
   const [repo, setRepo] = useState('');
   const [status, setStatus] = useState('');
   const [source, setSource] = useState('');
@@ -115,7 +122,7 @@ function TasksView() {
     <>
       <section className="panel">
         <h2>Machine resources</h2>
-        <MachineGrid loads={loads} machines={machines} resources={resources} onPick={(h) => setParams('host', h)} />
+        <MachineGrid loads={loads} machines={machines} resources={resources} routes={routes} onPick={(h) => setParams('host', h)} />
       </section>
       <section className="panel">
         <h2>Task pipeline {queue?.counts ? JSON.stringify(queue.counts) : ''}</h2>
@@ -154,7 +161,7 @@ function HostView({ host, onBack }) {
     <>
       <button className="back" onClick={onBack}>← all hosts</button>
       <section className="panel">
-        <h2>{host} {data?.load ? <span className={`badge ${data.load.gate}`}>{data.load.gate}</span> : null}</h2>
+        <h2>{host} {data?.load ? <span className={`badge ${data.load.gate}`}>{data.load.gate}</span> : null} <ViaBadge via={data?.via} /></h2>
         {error && <div style={{ color: 'var(--bad)' }}>{error}</div>}
         <Bar label="CPU" value={data?.load?.cpu_pct ?? 0} />
         <Bar label="MEM" value={data?.load?.mem_pct ?? 0} />
@@ -193,7 +200,8 @@ function HostOverview({ onPick }) {
   const { data: loads } = usePoll(() => get('/v1/load'));
   const { data: machines } = usePoll(() => get('/v1/machines'));
   const { data: resources } = usePoll(() => get('/v1/resources'));
-  return <MachineGrid loads={loads} machines={machines} resources={resources} onPick={onPick} />;
+  const { data: routes } = usePoll(() => get('/v1/routes'));
+  return <MachineGrid loads={loads} machines={machines} resources={resources} routes={routes} onPick={onPick} />;
 }
 
 export default function App() {

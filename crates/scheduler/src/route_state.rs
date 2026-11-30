@@ -122,6 +122,27 @@ pub fn facts<'a>(
     infra_path: &Path,
     now: i64,
 ) -> RouteInput<'a> {
+    let infra = read_infra(infra_path);
+    facts_with(c, host, self_host, cfg, infra.get(host).map(String::as_str) == Some("up"), now)
+}
+
+/// infra-watch.json as host → state; missing or damaged = empty.
+fn read_infra(infra_path: &Path) -> std::collections::HashMap<String, String> {
+    std::fs::read_to_string(infra_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+/// `facts` with infra-watch already read — a whole table shares one read.
+fn facts_with<'a>(
+    c: &Connection,
+    host: &'a str,
+    self_host: &'a str,
+    cfg: &FleetConfig,
+    infra_watch: bool,
+    now: i64,
+) -> RouteInput<'a> {
     let agent_seen = c
         .query_row(
             "SELECT 1 FROM events WHERE seat = ?1 AND ts >= ?2 LIMIT 1",
@@ -129,11 +150,6 @@ pub fn facts<'a>(
             |_| Ok(()),
         )
         .is_ok();
-    let infra_state: std::collections::HashMap<String, String> = std::fs::read_to_string(infra_path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-    let infra_watch = infra_state.get(host).map(String::as_str) == Some("up");
     let channel = cfg
         .workers()
         .into_iter()
@@ -152,6 +168,19 @@ pub fn facts<'a>(
     }
 }
 
+/// Persist the state only when a decision landed. Losing the write only
+/// costs the memory on the next call.
+fn save_if_changed(state: &RouteState, changed: bool, route_state_path: &Path) {
+    if changed {
+        if let Err(e) = state.save(route_state_path) {
+            eprintln!(
+                "fleetd route: cannot write {}: {e} (next call starts cold)",
+                route_state_path.display()
+            );
+        }
+    }
+}
+
 /// `via_for` with every path explicit — the testable core.
 pub fn decide(
     c: &Connection,
@@ -165,16 +194,35 @@ pub fn decide(
     let f = facts(c, host, self_host, cfg, infra_path, now);
     let mut state = RouteState::load(route_state_path);
     let (route, changed) = tracked(&mut state, f);
-    if changed {
-        if let Err(e) = state.save(route_state_path) {
-            // Losing the write only costs the memory on the next call.
-            eprintln!(
-                "fleetd route: cannot write {}: {e} (next call starts cold)",
-                route_state_path.display()
-            );
-        }
-    }
+    save_if_changed(&state, changed, route_state_path);
     route.as_str().to_string()
+}
+
+/// Every configured host's `via` in one pass (IROH-005, the board's
+/// `/v1/routes`): the same facts and the same `tracked` core as `decide`,
+/// so the board and `fleetd iroh status` cannot disagree. The state file
+/// is read once and written once, only when some host's decision landed.
+pub fn table(
+    c: &Connection,
+    cfg: &FleetConfig,
+    self_host: &str,
+    infra_path: &Path,
+    route_state_path: &Path,
+    now: i64,
+) -> BTreeMap<String, String> {
+    let infra = read_infra(infra_path);
+    let mut state = RouteState::load(route_state_path);
+    let mut dirty = false;
+    let mut out = BTreeMap::new();
+    for h in &cfg.hosts {
+        let infra_watch = infra.get(&h.name).map(String::as_str) == Some("up");
+        let f = facts_with(c, &h.name, self_host, cfg, infra_watch, now);
+        let (route, changed) = tracked(&mut state, f);
+        dirty |= changed;
+        out.insert(h.name.clone(), route.as_str().to_string());
+    }
+    save_if_changed(&state, dirty, route_state_path);
+    out
 }
 
 /// The transport `host` is reached through, remembered across processes.
@@ -184,6 +232,18 @@ pub fn via_for(c: &Connection, host: &str, self_host: &str, cfg: &FleetConfig) -
         host,
         self_host,
         cfg,
+        &crate::infra::state_path(),
+        &state_path(),
+        store::loadsample::now_secs(),
+    )
+}
+
+/// `table` with the production paths — what the board's `/v1/routes` serves.
+pub fn table_for(c: &Connection, cfg: &FleetConfig, self_host: &str) -> BTreeMap<String, String> {
+    table(
+        c,
+        cfg,
+        self_host,
         &crate::infra::state_path(),
         &state_path(),
         store::loadsample::now_secs(),
@@ -357,5 +417,87 @@ mod tests {
         let st = RouteState::load(&state_path);
         assert_eq!(entry(&st, "wr"), Some(("relay".into(), 1300)));
         let _ = std::fs::remove_dir_all(&r);
+    }
+
+    /// Two remote hosts with agent heartbeats (infra-watch: wr1 up, wr2
+    /// down) and this machine by name in the config: `(ledger, cfg,
+    /// infra-watch.json, route-state.json)` under one private root.
+    fn table_fixture(tag: &str) -> (Connection, FleetConfig, PathBuf, PathBuf) {
+        let r = root(tag);
+        let c = Connection::open_in_memory().unwrap();
+        store::ledger::migrate(&c).unwrap();
+        for seat in ["wr1", "wr2"] {
+            c.execute(
+                "INSERT INTO events(seat, ts, head, open_count, dirty_count, kind) VALUES(?1, 990, 'x', 0, 0, 'heartbeat')",
+                rusqlite::params![seat],
+            )
+            .unwrap();
+        }
+        let cfg: FleetConfig = toml::from_str(
+            "[[hosts]]\nname=\"wr1\"\nssh=\"wr1\"\n[[hosts]]\nname=\"flagship\"\nssh=\"self\"\n[[hosts]]\nname=\"wr2\"\nssh=\"wr2\"\n",
+        )
+        .unwrap();
+        let infra = r.join("infra-watch.json");
+        std::fs::write(&infra, "{\"wr1\":\"up\",\"wr2\":\"down\"}").unwrap();
+        let state = r.join("route-state.json");
+        (c, cfg, infra, state)
+    }
+
+    #[test]
+    fn table_answers_per_host_like_decide() {
+        let (c, cfg, infra, state) = table_fixture("table-parity");
+        let t = table(&c, &cfg, "flagship", &infra, &state, 1000);
+        assert_eq!(t["wr1"], "direct");
+        assert_eq!(t["wr2"], "relay");
+        assert_eq!(t["flagship"], "local");
+        // Both remote decisions landed in one write; local recorded nothing.
+        let st = RouteState::load(&state);
+        assert_eq!(entry(&st, "wr1"), Some(("direct".into(), 1000)));
+        assert_eq!(entry(&st, "wr2"), Some(("relay".into(), 1000)));
+        assert!(!st.hosts.contains_key("flagship"));
+        // Infra flips for both hosts: held inside the window, lands after it —
+        // and the per-host face says the same at every step.
+        std::fs::write(&infra, "{\"wr1\":\"down\",\"wr2\":\"up\"}").unwrap();
+        for (now, e1, e2) in [(1100, "direct", "relay"), (1300, "relay", "direct")] {
+            let t = table(&c, &cfg, "flagship", &infra, &state, now);
+            assert_eq!(
+                (t["wr1"].as_str(), t["wr2"].as_str()),
+                (e1, e2),
+                "at {now}"
+            );
+            for h in ["wr1", "wr2", "flagship"] {
+                assert_eq!(
+                    decide(&c, h, "flagship", &cfg, &infra, &state, now),
+                    t[h],
+                    "{h} at {now}"
+                );
+            }
+        }
+        let st = RouteState::load(&state);
+        assert_eq!(entry(&st, "wr1"), Some(("relay".into(), 1300)));
+        assert_eq!(entry(&st, "wr2"), Some(("direct".into(), 1300)));
+        let _ = std::fs::remove_dir_all(state.parent().unwrap());
+    }
+
+    #[test]
+    fn table_rewrites_the_state_only_when_a_decision_lands() {
+        let (c, cfg, infra, state) = table_fixture("table-write");
+        table(&c, &cfg, "flagship", &infra, &state, 1000);
+        let mtime = |p: &Path| std::fs::metadata(p).unwrap().modified().unwrap();
+        let first = mtime(&state);
+        // Same facts 10 s later: nothing landed, file untouched.
+        table(&c, &cfg, "flagship", &infra, &state, 1010);
+        assert_eq!(mtime(&state), first);
+        // One host flips inside the window: held, still untouched.
+        std::fs::write(&infra, "{\"wr1\":\"down\",\"wr2\":\"down\"}").unwrap();
+        table(&c, &cfg, "flagship", &infra, &state, 1100);
+        assert_eq!(mtime(&state), first);
+        // Past the window the flip lands: one rewrite carrying every host.
+        table(&c, &cfg, "flagship", &infra, &state, 1300);
+        assert!(mtime(&state) > first);
+        let st = RouteState::load(&state);
+        assert_eq!(entry(&st, "wr1"), Some(("relay".into(), 1300)));
+        assert_eq!(entry(&st, "wr2"), Some(("relay".into(), 1000)), "an unchanged host keeps its since");
+        let _ = std::fs::remove_dir_all(state.parent().unwrap());
     }
 }

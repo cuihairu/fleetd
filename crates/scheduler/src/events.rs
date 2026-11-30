@@ -446,6 +446,21 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
                 }
             }
         }
+        // Route face (IROH-005): the transport decision per configured
+        // host behind the board's via badge. Decided by the same entry as
+        // `fleetd iroh status` (scheduler::route_state) on the same facts
+        // and state file, so the two faces cannot disagree. Board data face:
+        // open per read_face_peer like /v1/resources — it names hosts.
+        Some("GET") if request_line.contains("/v1/routes") => {
+            if !read_face_peer(stream) {
+                (403, r#"{"error":"loopback only"}"#.to_string())
+            } else {
+                match routes_json() {
+                    Ok(j) => (200, j),
+                    Err(e) => (500, format!(r#"{{"error":"{}"}}"#, e)),
+                }
+            }
+        }
         // Review gate face (FLEETD-SERVE-001): the GATE-001 backlog and the
         // pass/fail decision, readable and drivable over HTTP as well as the
         // CLI (`fleetd review ...`). Loopback gate only — the checker sits on
@@ -858,14 +873,67 @@ fn load_json() -> Result<String> {
     Ok(serde_json::json!({ "hosts": hosts, "generated_at": now }).to_string())
 }
 
+/// `/v1/routes` body with every input explicit — the testable core.
+/// `hosts` are the configured hosts, the same rows `fleetd iroh status`
+/// prints, each with the decision that face would print.
+pub fn routes_body(
+    c: &rusqlite::Connection,
+    cfg: &fleetd_core::config::FleetConfig,
+    self_host: &str,
+    infra_path: &std::path::Path,
+    route_state_path: &std::path::Path,
+    now: i64,
+) -> String {
+    serde_json::json!({
+        "self": self_host,
+        "generated_at": now,
+        "hosts": crate::route_state::table(c, cfg, self_host, infra_path, route_state_path, now),
+    })
+    .to_string()
+}
+
+/// `/v1/routes` with the production inputs: the ledger, the default
+/// fleet.toml (the same file serve's machine pool loads) and the paths
+/// `via_for` uses. A ship without fleet.toml answers an empty table rather
+/// than an error — there is simply nothing configured to route.
+fn routes_json() -> Result<String> {
+    let c = store::ledger::open()?;
+    Ok(routes_body(
+        &c,
+        &board_config(),
+        &crate::iroh_face::self_host(),
+        &crate::infra::state_path(),
+        &crate::route_state::state_path(),
+        store::loadsample::now_secs(),
+    ))
+}
+
+/// The board's `fleet.toml` view: the default config file, or an empty host
+/// table on a ship that has none (nothing to route, nothing to show).
+fn board_config() -> fleetd_core::config::FleetConfig {
+    fleetd_core::config::FleetConfig::load(None).unwrap_or_else(|_| fleetd_core::config::FleetConfig {
+        hosts: Vec::new(),
+        workers: Vec::new(),
+        serve: Default::default(),
+        loadguard: Default::default(),
+    })
+}
+
 /// `/v1/host/<name>` body (DASH-3a): single-host drilldown assembled from
 /// the same sources the CLI/board already use — LOADGUARD water levels,
 /// machine pool stats, resource caps/tools, seat presence and the in-flight
 /// task queue. Read-only, no new probes: `status` cross-checks cpu/mem/disk
-/// against /v1/load and gate against the same loadsample row.
+/// against /v1/load and gate against the same loadsample row. `via` is the
+/// route decision for configured hosts (IROH-005), null for any other name.
 fn host_json(name: &str) -> Result<String> {
     let c = store::ledger::open()?;
     let now = store::loadsample::now_secs();
+    let cfg = board_config();
+    let via = cfg
+        .hosts
+        .iter()
+        .any(|h| h.name == name)
+        .then(|| crate::route_state::via_for(&c, name, &crate::iroh_face::self_host(), &cfg));
     let load = store::loadsample::latest(&c, name)?;
     let load_v = load.as_ref().map(|(s, g)| {
         serde_json::json!({
@@ -933,6 +1001,7 @@ fn host_json(name: &str) -> Result<String> {
     });
     Ok(serde_json::json!({
         "host": name,
+        "via": via,
         "load": load_v,
         "machine": machine,
         "tools": tools,
@@ -1421,5 +1490,41 @@ mod tests {
         assert!(!heartbeat_admit(false, false), "untokened remote refused");
         // Loopback passes even without any token (local faces).
         assert!(heartbeat_admit(false, true), "loopback still works");
+    }
+
+    #[test]
+    fn routes_body_mirrors_the_status_face() {
+        // IROH-005: the board's route face is the status face's decision —
+        // same facts, same state file, one entry per configured host.
+        let root = std::env::temp_dir().join(format!("fleetd-routes-body-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        store::ledger::migrate(&c).unwrap();
+        c.execute(
+            "INSERT INTO events(seat, ts, head, open_count, dirty_count, kind) VALUES('wr', 990, 'x', 0, 0, 'heartbeat')",
+            [],
+        )
+        .unwrap();
+        let infra = root.join("infra-watch.json");
+        std::fs::write(&infra, r#"{"wr":"up"}"#).unwrap();
+        let state = root.join("route-state.json");
+        let cfg: fleetd_core::config::FleetConfig =
+            toml::from_str("[[hosts]]\nname=\"wr\"\nssh=\"wr\"\n").unwrap();
+        let body: serde_json::Value =
+            serde_json::from_str(&routes_body(&c, &cfg, "flagship", &infra, &state, 1000)).unwrap();
+        assert_eq!(body["self"], "flagship");
+        assert_eq!(body["generated_at"], 1000);
+        assert_eq!(body["hosts"], serde_json::json!({"wr": "direct"}));
+        // The per-host face reads the same decision off the same file.
+        assert_eq!(
+            crate::route_state::decide(&c, "wr", "flagship", &cfg, &infra, &state, 1000),
+            "direct"
+        );
+        assert_eq!(
+            crate::route_state::RouteState::load(&state).last_route("wr"),
+            Some(fleetd_core::route::Route::Direct)
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
