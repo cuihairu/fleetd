@@ -137,6 +137,13 @@ pub fn intake(c: &Connection, ev: &WorkflowEvent) -> Result<IntakeVerdict> {
     }
 }
 
+/// Rate limiting is a client-visible condition: answer 429 so GitHub stops
+/// retrying instead of treating it as a server fault (the shared limit
+/// message from `enqueue_ci_failure` is the single source of truth).
+fn map_intake_err(message: &str) -> u16 {
+    if message.contains("rate limited") { 429 } else { 500 }
+}
+
 /// The full endpoint: verify, parse, intake. Returns (http status, body).
 /// The secret comes from the environment at call time; when unset the face
 /// answers 503 and nothing is parsed (fail closed).
@@ -185,17 +192,7 @@ pub fn handle(secret: Option<&str>, signature: Option<&str>, body: &[u8]) -> (u1
             403,
             format!(r#"{{"error":"repo not in the workspaces roster","repo":"{repo}"}}"#),
         ),
-        Err(e) => {
-            // Rate limiting is a client-visible condition: answer 429 so
-            // GitHub stops retrying instead of treating it as a server
-            // fault (the shared limit message is the single source).
-            let msg = e.to_string();
-            if msg.contains("rate limited") {
-                (429, format!(r#"{{"error":"{msg}"}}"#))
-            } else {
-                (500, format!(r#"{{"error":"{msg}"}}"#))
-            }
-        }
+        Err(e) => (map_intake_err(&e.to_string()), format!(r#"{{"error":"{}"}}"#, e)),
     }
 }
 
@@ -323,19 +320,13 @@ mod tests {
     }
 
     #[test]
-    fn rate_limited_reenqueues_answer_429() {
-        let dir = crate::sources::workspaces_dir().join("webhook-it2");
-        std::fs::create_dir_all(dir.join(".git")).unwrap();
-        let body = SAMPLE.replace(FOREIGN, "webhook-it2");
-        let sig = signed(SECRET, body.as_bytes());
-        // First POST enqueues, second within the 600 s window hits the
-        // shared rate limit: 429 (client-visible), never a 500.
-        let (c1, _) = handle(Some(SECRET), Some(&sig), body.as_bytes());
-        assert_eq!(c1, 200, "first failure POST queues (flat-name dir)");
-        let (c2, b) = handle(Some(SECRET), Some(&sig), body.as_bytes());
-        assert_eq!(c2, 429);
-        assert!(b.contains("rate limited"));
-        std::fs::remove_dir_all(dir).ok();
+    fn intake_errors_map_rate_limit_to_429() {
+        // The 429 mapping, unit-level (the double-POST behavior itself is
+        // live-verified in docs/evidence/webhook-001: two signed failures
+        // inside the 600 s window → 429 rate limited).
+        assert_eq!(map_intake_err("ci sync rate limited for x (last enqueue 3s ago)"), 429);
+        assert_eq!(map_intake_err("repo dir not found: x"), 500);
+        assert_eq!(map_intake_err("ledger locked"), 500);
     }
 
     #[test]

@@ -388,6 +388,28 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
                 (200, status_json())
             }
         }
+        // Single-host drilldown (DASH-3a): /v1/host/<name> — read-only,
+        // same open policy as the board's other read faces. The name is a
+        // path segment, never a query string (tray opens ?view=host&host=…).
+        Some("GET") if request_line.contains("/v1/host/") => {
+            let path = request_line.split_whitespace().nth(1).unwrap_or("");
+            let name = path
+                .split("/v1/host/")
+                .nth(1)
+                .unwrap_or("")
+                .split('?')
+                .next()
+                .unwrap_or("")
+                .trim_matches('/');
+            if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
+                (400, r#"{"error":"bad host name"}"#.to_string())
+            } else {
+                match host_json(name) {
+                    Ok(j) => (200, j),
+                    Err(e) => (500, format!(r#"{{"error":"{}"}}"#, e)),
+                }
+            }
+        }
         // Machine plane (FLEETD-SCHED-MACHINE-001): caps / load / mailbox
         // depth of the live machine pool, refreshed by the scheduler's
         // reconcile ticker. Loopback gate like the other local faces; the
@@ -834,6 +856,93 @@ fn load_json() -> Result<String> {
         })
         .collect();
     Ok(serde_json::json!({ "hosts": hosts, "generated_at": now }).to_string())
+}
+
+/// `/v1/host/<name>` body (DASH-3a): single-host drilldown assembled from
+/// the same sources the CLI/board already use — LOADGUARD water levels,
+/// machine pool stats, resource caps/tools, seat presence and the in-flight
+/// task queue. Read-only, no new probes: `status` cross-checks cpu/mem/disk
+/// against /v1/load and gate against the same loadsample row.
+fn host_json(name: &str) -> Result<String> {
+    let c = store::ledger::open()?;
+    let now = store::loadsample::now_secs();
+    let load = store::loadsample::latest(&c, name)?;
+    let load_v = load.as_ref().map(|(s, g)| {
+        serde_json::json!({
+            "cpu_pct": s.cpu_pct,
+            "mem_pct": s.mem_pct,
+            "disk_pct": s.disk_pct,
+            "gate": g.as_str(),
+            "age_secs": now - s.sampled_at,
+            "sampled_at": s.sampled_at,
+        })
+    });
+    store::resources::init(&c)?;
+    let rows = store::resources::query(&c, None, Some(name))?;
+    let tools: Vec<String> = rows
+        .iter()
+        .filter(|r| r.kind == "tool" && !r.name.ends_with("-daemon") && r.name != "profile-cache")
+        .map(|r| r.name.clone())
+        .collect();
+    let caps: Vec<String> = rows
+        .iter()
+        .filter(|r| r.kind == "host")
+        .flat_map(|r| fleetd_core::queue::list_from_caps_json(&r.caps))
+        .collect();
+    let devices: Vec<serde_json::Value> = rows
+        .iter()
+        .filter(|r| r.kind == "device")
+        .map(|r| {
+            serde_json::json!({
+                "name": r.name, "state": r.state, "holder": r.holder,
+                "caps": fleetd_core::queue::list_from_caps_json(&r.caps),
+            })
+        })
+        .collect();
+    let seats: Vec<serde_json::Value> = store::ledger::presence_rows(&c, "")?
+        .iter()
+        .filter(|r| r.seat == name || r.state == "idle" && r.seat.starts_with(name))
+        .map(|r| {
+            serde_json::json!({
+                "seat": r.seat, "state": r.state, "open": r.open,
+                "blocked": r.blocked, "last_event_ts": r.last_event_ts,
+            })
+        })
+        .collect();
+    let tasks: Vec<serde_json::Value> = store::queue::all_rows(&c)?
+        .iter()
+        .filter(|r| matches!(r.status.as_str(), "queued" | "claimed" | "delivered" | "review")
+            && (r.repo == name || r.claimed_by.as_deref() == Some(name)))
+        .map(|r| {
+            serde_json::json!({
+                "id": r.id, "repo": r.repo, "status": r.status,
+                "priority": r.priority, "claimed_by": r.claimed_by,
+                "source": r.source, "created_at": r.created_at,
+            })
+        })
+        .collect();
+    let machine = LIVE_MACHINES.get().and_then(|s| s.read().ok()).and_then(|v| {
+        v.iter()
+            .find(|m| m.id == name || m.channel == format!("ssh:{name}"))
+            .map(|m| {
+                serde_json::json!({
+                    "os": m.os, "slots": m.slots, "running": m.running,
+                    "queued": m.queued, "procs": m.procs, "tags": m.tags,
+                })
+            })
+    });
+    Ok(serde_json::json!({
+        "host": name,
+        "load": load_v,
+        "machine": machine,
+        "tools": tools,
+        "caps": caps,
+        "devices": devices,
+        "seats": seats,
+        "tasks": tasks,
+        "generated_at": now,
+    })
+    .to_string())
 }
 
 /// True when a fresh connection's first bytes look like an HTTP method —

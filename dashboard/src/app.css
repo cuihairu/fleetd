@@ -1,0 +1,101 @@
+/* fleetd board — dark console look carried over from dashboard-002. */
+:root {
+  --bg: #0d1117;
+  --panel: #161b22;
+  --edge: #30363d;
+  --fg: #e6edf3;
+  --dim: #8b949e;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --bad: #f85149;
+  --accent: #58a6ff;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 14px/1.45 ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace;
+}
+a { color: var(--accent); text-decoration: none; }
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--edge);
+  background: var(--panel);
+  flex-wrap: wrap;
+}
+header h1 { font-size: 15px; margin: 0; color: var(--dim); font-weight: 600; }
+.tabs { display: flex; gap: 4px; }
+.tabs button {
+  background: transparent;
+  border: 1px solid var(--edge);
+  color: var(--dim);
+  padding: 5px 14px;
+  font: inherit;
+  cursor: pointer;
+  border-radius: 6px;
+}
+.tabs button.on { color: var(--fg); border-color: var(--accent); background: #1c2530; }
+.meta { margin-left: auto; color: var(--dim); font-size: 12px; }
+
+main { padding: 14px 16px; display: flex; flex-direction: column; gap: 14px; }
+.panel { background: var(--panel); border: 1px solid var(--edge); border-radius: 8px; padding: 10px 12px; }
+.panel h2 { font-size: 12px; margin: 0 0 8px; color: var(--dim); text-transform: uppercase; letter-spacing: 0.08em; }
+
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+.card { border: 1px solid var(--edge); border-radius: 8px; padding: 10px 12px; cursor: pointer; background: #10161d; }
+.card:hover { border-color: var(--accent); }
+.card.stale { color: var(--dim); }
+.card h3 { margin: 0 0 6px; font-size: 13px; display: flex; align-items: center; gap: 8px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--bad); display: inline-block; }
+.dot.on { background: var(--ok); }
+.badge {
+  font-size: 11px; padding: 1px 8px; border-radius: 10px;
+  border: 1px solid var(--edge); color: var(--dim);
+}
+.badge.open { color: var(--ok); border-color: var(--ok); }
+.badge.slow { color: var(--warn); border-color: var(--warn); }
+.badge.paused, .badge.frozen { color: var(--bad); border-color: var(--bad); }
+
+.bar { position: relative; height: 8px; background: #21262d; border-radius: 4px; margin: 3px 0; overflow: hidden; }
+.bar i { position: absolute; inset: 0 auto 0 0; border-radius: 4px; }
+.bar i.ok { background: var(--ok); }
+.bar i.warn { background: var(--warn); }
+.bar i.bad { background: var(--bad); }
+.barlbl { display: flex; justify-content: space-between; color: var(--dim); font-size: 11px; }
+
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th { text-align: left; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; padding: 4px 8px; border-bottom: 1px solid var(--edge); }
+td { padding: 5px 8px; border-bottom: 1px solid #21262d; }
+tr:hover td { background: #1a212b; }
+
+.chip { font-size: 11px; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--edge); color: var(--dim); }
+.chip.queued { color: var(--accent); border-color: var(--accent); }
+.chip.claimed, .chip.delivered { color: var(--warn); border-color: var(--warn); }
+.chip.review { color: #bc8cff; border-color: #bc8cff; }
+.chip.done { color: var(--ok); border-color: var(--ok); }
+.chip.failed, .chip.skipped { color: var(--bad); border-color: var(--bad); }
+
+.filters { display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+.filters select, .filters input {
+  background: #0d1117; color: var(--fg); border: 1px solid var(--edge);
+  border-radius: 6px; padding: 4px 8px; font: inherit;
+}
+
+.back { color: var(--accent); cursor: pointer; font: inherit; background: none; border: none; padding: 0; margin-bottom: 8px; }
+.kv { display: grid; grid-template-columns: 140px 1fr; gap: 4px 12px; font-size: 13px; }
+.kv b { color: var(--dim); font-weight: 400; }
+
+/* Phone: single column, big touch targets, host-picker on top. */
+@media (max-width: 480px) {
+  main { padding: 10px; gap: 10px; }
+  .grid { grid-template-columns: 1fr; }
+  .tabs button { padding: 10px 20px; }
+  table { font-size: 14px; }
+  th, td { padding: 8px 6px; }
+  .card { padding: 14px; }
+}
