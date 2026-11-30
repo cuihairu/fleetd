@@ -324,6 +324,50 @@ foreach ($rt in @('docker','podman')) {
 [Console]::Out.Write(($lines -join "`n") + "`n")
 "#;
 
+/// Ship one bash script to a Unix host and return stdout. Local hosts run
+/// the file directly; remote hosts get the scp+ssh file channel (inline
+/// multi-line scripts over ssh are a quoting hazard — same lesson as the
+/// PowerShell face). Returns None when the host is unreachable.
+pub fn run_bash_script(host: &str, script: &str) -> Option<String> {
+    let local = std::env::temp_dir().join(format!("fleetd-discover-{host}.sh"));
+    std::fs::write(&local, script).ok()?;
+    if host == "local" {
+        let out = Command::new("bash").arg(&local).output().ok();
+        let _ = std::fs::remove_file(&local);
+        let out = out?;
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return if s.is_empty() { None } else { Some(s) };
+    }
+    let scp = Command::new("scp")
+        .args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes"])
+        .arg(&local)
+        .arg(format!("{host}:fleetd-discover.sh"))
+        .output()
+        .ok()?;
+    let _ = std::fs::remove_file(&local);
+    if !scp.status.success() {
+        return None;
+    }
+    let out = Command::new("ssh")
+        .args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", host])
+        .args(["bash", "fleetd-discover.sh"])
+        .output()
+        .ok()?;
+    let _ = Command::new("ssh")
+        .args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", host])
+        .args(["rm", "-f", "fleetd-discover.sh"])
+        .output();
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
+}
+
 /// Parsed facts from one Windows probe run (line protocol of WIN_PROBE_PS1).
 #[derive(Debug, Default, PartialEq)]
 pub struct WindowsFacts {
@@ -362,13 +406,17 @@ pub fn parse_windows_output(out: &str) -> WindowsFacts {
     f
 }
 
-/// Run the PowerShell probe on a Windows host: write the script to a temp
-/// file, scp it (explicit filename, home-relative target — the only scp
-/// form that reliably lands on Windows), run `powershell -File`, best-effort
-/// delete. Returns the script's stdout or None (unreachable).
+/// Run the stock probe on a Windows host.
 fn probe_windows(host: &str) -> Option<String> {
+    run_ps1_script(host, WIN_PROBE_PS1)
+}
+
+/// Ship one PowerShell script to a Windows host through the proven file
+/// channel (scp explicit filename, `powershell -File`) and return stdout.
+/// The RES-DISCOVER-001 profile face reuses this for its Windows script.
+pub fn run_ps1_script(host: &str, script: &str) -> Option<String> {
     let local = std::env::temp_dir().join(format!("fleetd-probe-{host}.ps1"));
-    std::fs::write(&local, WIN_PROBE_PS1).ok()?;
+    std::fs::write(&local, script).ok()?;
     let scp = Command::new("scp")
         .args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes"])
         .arg(&local)
@@ -616,10 +664,21 @@ pub fn probe_adb_devices(c: &rusqlite::Connection, host: &str) -> Result<usize> 
                 // detail (structured, spec-shaped JSON), caps ride along.
                 match probe(host, &format!("{adb} -s {serial} shell getprop 2>/dev/null")) {
                     Some(dump) => {
-                        let profile = device_caps::profile_from(
+                        let mut profile = device_caps::profile_from(
                             &props_from_getprop(&parse_getprop(&dump)),
                             serial,
                         );
+                        // RES-DISCOVER-001 1a3: top third-party packages.
+                        if let Some(pkgs) = probe(
+                            host,
+                            &format!("{adb} -s {serial} shell pm list packages -3 2>/dev/null | head -20"),
+                        ) {
+                            profile.apps = pkgs
+                                .lines()
+                                .filter_map(|l| l.strip_prefix("package:"))
+                                .map(str::to_string)
+                                .collect();
+                        }
                         serde_json::to_string(&profile).unwrap_or_else(|_| "android".to_string())
                     }
                     None => {
@@ -641,7 +700,9 @@ pub fn probe_adb_devices(c: &rusqlite::Connection, host: &str) -> Result<usize> 
             // Caps land after the upsert: on first sighting the row only
             // exists from here on, and set_caps must find it.
             if let Ok(profile) = serde_json::from_str::<device_caps::DeviceProfile>(&detail) {
-                set_caps(c, ResourceKind::Device, host, serial, &device_caps::device_caps(&profile))?;
+                let mut caps = device_caps::device_caps(&profile);
+                caps.extend(device_caps::app_caps_from_packages(&profile.apps));
+                set_caps(c, ResourceKind::Device, host, serial, &caps)?;
             }
             found += 1;
         }

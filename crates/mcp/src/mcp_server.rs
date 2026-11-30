@@ -130,6 +130,16 @@ pub struct CapsQuery {
     pub caps: String,
 }
 
+/// RES-DISCOVER-001 host capability profile parameters.
+#[derive(Deserialize, serde::Serialize, rmcp::schemars::JsonSchema)]
+pub struct HostProfileQuery {
+    /// Host name (ssh alias or 'local'), e.g. "local", "work-runner", "openclaw".
+    pub host: String,
+    /// Force a re-probe even when the cached profile still matches.
+    #[serde(default)]
+    pub fresh: bool,
+}
+
 impl FleetMcp {
     pub fn new() -> Self {
         Self {
@@ -299,6 +309,36 @@ impl FleetMcp {
         }
         hits.join("
 ")
+    }
+
+    /// RES-DISCOVER-001: one host's full capability profile — hardware,
+    /// compilers, language runtimes, desktop apps, package managers, LLM
+    /// gateways (read-only GET only, never any key material). Cached by the
+    /// resource-row signature; set fresh=true to force a re-probe.
+    #[tool(
+        name = "ops.host-profile",
+        description = "One host's full capability profile (JSON): CPU/mem/disk/GPU hardware, compilers, language runtimes with versions+paths, desktop apps, package managers, and reachable LLM gateways (read-only /v1/models probe, no keys). Run `fleetd resources profile <host>` for the human view."
+    )]
+    pub async fn ops_host_profile(&self, Parameters(q): Parameters<HostProfileQuery>) -> String {
+        let c = match store::ledger::open() {
+            Ok(c) => c,
+            Err(e) => return format!("ledger error: {e}"),
+        };
+        if let Err(e) = store::resources::init(&c) {
+            return format!("resources init error: {e}");
+        }
+        let os = probe::probe::FLEET_HOSTS
+            .iter()
+            .find(|(n, _)| *n == q.host.as_str())
+            .map(|(_, os)| *os)
+            .unwrap_or(probe::probe::HostOs::Linux);
+        match probe::discover::profile_face(&c, &q.host, os, q.fresh) {
+            Ok((p, from_cache)) => {
+                let source = if from_cache { "cached" } else { "fresh" };
+                format!("[{source}] {}", serde_json::to_string(&p).unwrap_or_default())
+            }
+            Err(e) => format!("profile error: {e:#}"),
+        }
     }
 
     /// One host's full fact sheet from the resources ledger (FLEETD-RES-002).

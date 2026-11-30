@@ -41,6 +41,10 @@ pub struct DeviceProfile {
     pub abilist: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub status: String,
+    // RES-DISCOVER-001 1a3: top third-party packages, honest absence when
+    // `pm list packages` fails or is refused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<String>,
 }
 
 /// Emulator rule from the spec: qemu==1 OR hardware in the known emulator
@@ -86,6 +90,35 @@ pub fn device_caps(profile: &DeviceProfile) -> Vec<String> {
     caps
 }
 
+/// App-marker caps from installed package ids (RES-DISCOVER-001 1a3):
+/// known package fragments map to app:* tags so a task can
+/// `requires app:wechat` against a phone. Unknown ids yield nothing.
+pub fn app_caps_from_packages(packages: &[String]) -> Vec<String> {
+    const MARKERS: &[(&str, &str)] = &[
+        ("com.tencent.mm", "app:wechat"),
+        ("com.tencent.wework", "app:wecom"),
+        ("com.alibaba.android.rimet", "app:dingtalk"),
+        ("chrome", "app:chrome"),
+        ("com.microsoft.emmx", "app:edge"),
+        ("org.mozilla.firefox", "app:firefox"),
+        ("cn.wps.moffice", "app:wps"),
+        ("com.microsoft.office", "app:office"),
+        ("vlc", "app:vlc"),
+    ];
+    let mut caps = Vec::new();
+    for pkg in packages {
+        let low = pkg.to_ascii_lowercase();
+        for (frag, cap) in MARKERS {
+            if low.contains(frag) && !caps.iter().any(|c: &String| c == cap) {
+                caps.push((*cap).to_string());
+            }
+        }
+    }
+    caps.sort();
+    caps.dedup();
+    caps
+}
+
 /// Build a fresh profile from collected props. Unavailable fields become
 /// empty strings (the JSON shape stays stable for every device).
 pub fn profile_from(props: &DeviceProps, fallback_serial: &str) -> DeviceProfile {
@@ -106,6 +139,7 @@ pub fn profile_from(props: &DeviceProps, fallback_serial: &str) -> DeviceProfile
         platform: props.platform.as_deref().unwrap_or("").trim().to_string(),
         abilist: props.abilist.as_deref().unwrap_or("").trim().to_string(),
         status: "online".to_string(),
+        apps: Vec::new(),
     }
 }
 
@@ -179,6 +213,7 @@ mod tests {
             model: "sdk_gphone64_x86_64".into(), vendor: "Google".into(),
             hardware: "ranchu".into(), abi: "x86_64".into(), android: "13".into(),
             platform: String::new(), abilist: "x86_64".into(), status: "online".into(),
+            apps: Vec::new(),
         };
         let old = serde_json::to_string(&p).unwrap();
         let merged = merge_offline(&old, "emulator-5556").expect("parse");
@@ -194,9 +229,43 @@ mod tests {
             serial: "s".into(), kind: "emulator".into(), model: String::new(),
             vendor: String::new(), hardware: String::new(), abi: "x86_64".into(),
             android: String::new(), platform: String::new(), abilist: String::new(), status: String::new(),
+            apps: Vec::new(),
         };
         let caps = device_caps(&emu);
         assert_eq!(caps, vec!["android", "android-emu", "android-x86_64"]);
+    }
+
+    #[test]
+    fn package_ids_map_to_app_caps() {
+        let pkgs: Vec<String> = [
+            "package:com.tencent.mm",
+            "package:com.android.chrome",
+            "package:cn.wps.moffice_eng",
+            "package:org.some.unknown",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let caps = app_caps_from_packages(&pkgs);
+        assert_eq!(caps, vec!["app:chrome", "app:wechat", "app:wps"]);
+        assert!(app_caps_from_packages(&[]).is_empty());
+    }
+
+    #[test]
+    fn apps_field_survives_json_roundtrip() {
+        let mut p = profile_from(
+            &DeviceProps { qemu: Some("1".into()), ..Default::default() },
+            "emulator-5556",
+        );
+        p.apps = vec!["com.tencent.mm".to_string()];
+        let j = serde_json::to_string(&p).unwrap();
+        assert!(j.contains("com.tencent.mm"));
+        let back: DeviceProfile = serde_json::from_str(&j).unwrap();
+        assert_eq!(back.apps.len(), 1);
+        // old profiles without the field still deserialize (serde default)
+        let legacy = r#"{"serial":"s","type":"emu","model":"","vendor":"","hardware":"","abi":"","android":""}"#;
+        let old: DeviceProfile = serde_json::from_str(legacy).unwrap();
+        assert!(old.apps.is_empty());
     }
 
     #[test]

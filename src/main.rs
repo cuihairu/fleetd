@@ -11,6 +11,7 @@ use fleetd_core::config::{FleetConfig, Host};
 use agent::agent_loop;
 use fleetd_core::topology;
 use probe::probe;
+use ::probe::discover;
 use report::{fleet_view, summary};
 use scheduler::jobs;
 use scheduler::watch;
@@ -2102,6 +2103,40 @@ fn main() -> Result<()> {
                         println!("{h}: tools={t} devices={d}");
                     }
                 }
+                Some("profile") => {
+                    // fleetd resources profile <host> [--fresh] | profile --all
+                    // (RES-DISCOVER-001): one command, one host capability
+                    // profile — hardware, compilers, runtimes, apps, package
+                    // managers, LLM gateways. Cache keyed on the resource-row
+                    // signature; --fresh forces a re-probe.
+                    let fresh = args.iter().any(|a| a == "--fresh");
+                    let hosts: Vec<String> = if args.iter().any(|a| a == "--all") {
+                        probe::registry_hosts()
+                    } else {
+                        let h = args
+                            .get(3)
+                            .filter(|a| a.as_str() != "--fresh")
+                            .context("usage: fleetd resources profile <host>|--all [--fresh]")?;
+                        vec![h.clone()]
+                    };
+                    for h in &hosts {
+                        let os = probe::FLEET_HOSTS
+                            .iter()
+                            .find(|(n, _)| n == h)
+                            .map(|(_, os)| *os)
+                            .or_else(|| {
+                                cfg.as_ref()?.hosts.iter()
+                                    .find(|x| &x.name == h)
+                                    .and_then(|x| probe::HostOs::from_config(&x.os))
+                            })
+                            .unwrap_or(probe::HostOs::Linux);
+                        let (p, from_cache) = discover::profile_face(&c, h, os, fresh)?;
+                        let source = if from_cache { "cached" } else { "fresh" };
+                        println!("=== {h} capability profile [{source}] ===");
+                        println!("{}", discover::render_profile(&p));
+                        println!("{}", serde_json::to_string(&p)?);
+                    }
+                }
                 Some("list") => {
                     // fleetd resources list [kind] [host] — or `list <host>`
                     // for all kinds of one host. RES-CAPS-001: caps column
@@ -2224,7 +2259,7 @@ fn main() -> Result<()> {
                     let ok = resources::release_device(&c, host, dev)?;
                     println!("{host}/{dev}: {}", if ok { "released" } else { "not found" });
                 }
-                _ => println!("fleetd resources: probe [host...] | list [kind|host] [host] | query <host> <name> | query --caps <cap[,cap...]> | register --kind K --host H --name N [--caps a,b] [--detail ...] | summary | claim <host> <device> <holder> | release <host> <device>"),
+                _ => println!("fleetd resources: probe [host...] | profile <host>|--all [--fresh] | list [kind|host] [host] | query <host> <name> | query --caps <cap[,cap...]> | register --kind K --host H --name N [--caps a,b] [--detail ...] | summary | claim <host> <device> <holder> | release <host> <device>"),
             }
         }
         // --- MCP server for coding agents (stdio) ---

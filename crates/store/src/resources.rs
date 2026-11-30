@@ -330,9 +330,18 @@ pub fn summarize(rows: &[ResourceRow]) -> Vec<HostSummary> {
     let mut out = Vec::new();
     for host in hosts {
         let hr: Vec<&ResourceRow> = rows.iter().filter(|r| r.host == host).collect();
+        // RES-DISCOVER-001: discovery rows are namespaced (cc:/run:/app:/
+        // pkg:/gw:) and must not inflate the legacy tool count; the
+        // profile face is their single rendering source.
         let tools = hr
             .iter()
-            .filter(|r| r.kind == "tool" && !r.name.ends_with("-daemon") && r.name != "carrier")
+            .filter(|r| {
+                r.kind == "tool"
+                    && !r.name.ends_with("-daemon")
+                    && r.name != "carrier"
+                    && r.name != "profile-cache"
+                    && !r.name.contains(':')
+            })
             .count();
         let vm = hr
             .iter()
