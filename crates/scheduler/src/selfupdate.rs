@@ -29,6 +29,74 @@ pub fn version_string() -> String {
     format!("fleetd {}+g{BUILD_HASH}", env!("CARGO_PKG_VERSION"))
 }
 
+/// What an update actually swapped, read off the binaries on the target —
+/// never the CLI's own build hash: the binary that runs `update` is usually
+/// already the new one (rebuilt before the swap), so it says nothing about
+/// what was in service (observed live 2026-12-01: `ec2010e -> ec2010e`
+/// printed while `.bak` was `2e08d18`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Swap {
+    /// The commit this update shipped: HEAD after the pull (`local`), the
+    /// scp'd CLI binary's hash (linux ships), or main's tip (the windows
+    /// artifact is built by CI and its commit is not readable from here).
+    pub pushed: String,
+    /// The binary file the swap replaced, on the target: `.bak --version`.
+    pub remote_before: String,
+    /// The binary now in place on the target: `fleetd --version` there.
+    pub remote_after: String,
+}
+
+impl Swap {
+    /// One line for the CLI, the ledger note and the auto-tick report.
+    pub fn line(&self) -> String {
+        format!(
+            "pushed {}, remote {} -> {}",
+            self.pushed, self.remote_before, self.remote_after
+        )
+    }
+}
+
+/// The short hash out of a `fleetd 0.1.0+g<hash>` line; `?` when absent.
+pub(crate) fn hash_after_plus_g(version: &str) -> String {
+    version
+        .trim()
+        .rsplit_once("+g")
+        .and_then(|(_, h)| h.split_whitespace().next())
+        .unwrap_or("?")
+        .to_string()
+}
+
+/// The `bak <version>` / `new <version>` lines a swap script prints.
+pub(crate) fn swap_versions(out: &str) -> (String, String) {
+    let mut bak = "?".to_string();
+    let mut new = "?".to_string();
+    for line in out.lines() {
+        let (key, rest) = line.trim().split_once(' ').unwrap_or(("", ""));
+        match key {
+            "bak" => bak = hash_after_plus_g(rest),
+            "new" => new = hash_after_plus_g(rest),
+            _ => {}
+        }
+    }
+    (bak, new)
+}
+
+/// `<bin> --version` on this machine, first line; `?` when it cannot run.
+/// The probe runs with a cleared environment and an empty HOME: a `.bak` may
+/// be an older build, and an old CLI must never touch the real fleetd home
+/// (seat KB: probing an old binary needs env_clear + empty HOME).
+fn version_of(bin: &std::path::Path) -> String {
+    Command::new(bin)
+        .arg("--version")
+        .env_clear()
+        .env("HOME", "")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).lines().next().unwrap_or("").to_string())
+        .map(|v| hash_after_plus_g(&v))
+        .unwrap_or_else(|| "?".to_string())
+}
+
 /// Remote hosts the update face knows, in default update order. Mirrors the
 /// infra-watch machine list (same three ships).
 pub const UPDATE_HOSTS: &[&str] = &["local", "work-runner", "imac"];
@@ -124,8 +192,8 @@ fn auto_tick_inner() -> Result<String> {
             ));
         }
     }
-    let (from, to) = update_local(true)?;
-    Ok(format!("updated {from} -> {to}"))
+    let swap = update_local(true)?;
+    Ok(format!("updated {}", swap.line()))
 }
 
 /// The total running+queued load across the live machine pool, via the
@@ -175,8 +243,9 @@ fn note(kind: &str, note: &str) {
 
 /// Local update: the systemd unit points at target/release, so "replace" is
 /// a rebuild plus a unit restart. The `.bak` keeps the pre-update binary for
-/// `update --rollback`. Returns from→to hashes.
-pub fn update_local(restart: bool) -> Result<(String, String)> {
+/// `update --rollback`. The swap is read off the files, not off this CLI's
+/// build hash (see `Swap`).
+pub fn update_local(restart: bool) -> Result<Swap> {
     let active = built_binary();
     let bak = active.with_extension("bak");
     if active.exists() {
@@ -187,16 +256,19 @@ pub fn update_local(restart: bool) -> Result<(String, String)> {
         .context("git pull failed; local tree left untouched")?;
     sh("cargo build --release --manifest-path /home/cui/workspaces/fleetd/Cargo.toml")
         .context("release build failed; old binary still in place")?;
-    let from = BUILD_HASH.to_string();
-    let to = sh("git -C /home/cui/workspaces/fleetd rev-parse --short HEAD")?;
+    let swap = Swap {
+        pushed: sh("git -C /home/cui/workspaces/fleetd rev-parse --short HEAD")?,
+        remote_before: version_of(&bak),
+        remote_after: version_of(&active),
+    };
     if restart {
         sh("systemctl --user restart fleetd").context("restart fleetd unit")?;
     }
     note(
         "update_applied",
-        &format!("local {from}->{to} restart={restart}"),
+        &format!("local {} restart={restart}", swap.line()),
     );
-    Ok((from, to))
+    Ok(swap)
 }
 
 /// The libpython shared library this binary dynamically links (pyhost
@@ -278,7 +350,26 @@ fn remote_restart_script(dir: &str, ld: &str) -> String {
 /// `--restart` restarts the `fleetd.service` user unit when the ship has one
 /// (work-runner does), else bounces the bare `fleetd serve` process
 /// (observed: `/home/<user>/.fleetd/fleetd serve --port 3790`).
-pub fn update_remote_linux(host: &str, restart: bool) -> Result<(String, String)> {
+/// The swap part of a remote linux update script (runs under `set -e`).
+/// After the rename it prints the two versions the swap produced, `bak` and
+/// `new`, for `swap_versions` to parse. The new binary's probe stays a real
+/// step (a binary that cannot even print its version fails the round, as
+/// before); the `.bak` probe has its own `|| echo ?`: a `.bak` that cannot
+/// run (too old, missing its runtime) must not abort the chain before the
+/// restart tail — the swap itself already succeeded.
+fn remote_swap_script(dir: &str, ld: &str) -> String {
+    format!(
+        "set -e; \
+         cp {dir}/fleetd {dir}/fleetd.bak; \
+         mv {dir}/fleetd.new {dir}/fleetd; \
+         chmod +x {dir}/fleetd; \
+         new=$({ld} {dir}/fleetd --version); \
+         echo \"bak $(timeout 10 {ld} {dir}/fleetd.bak --version 2>/dev/null || echo ?)\"; \
+         echo \"new $new\""
+    )
+}
+
+pub fn update_remote_linux(host: &str, restart: bool) -> Result<Swap> {
     let active = built_binary();
     // Home-relative paths: sftp resolves them against the login dir and an
     // absolute `host:/home/...` target once exited 0 without landing the
@@ -318,30 +409,63 @@ pub fn update_remote_linux(host: &str, restart: bool) -> Result<(String, String)
     // LD_LIBRARY_PATH uses $HOME on purpose: the whole script sits inside a
     // single-quoted ssh command, so the REMOTE shell expands it.
     let ld = "LD_LIBRARY_PATH=$HOME/.fleetd/runtime/lib";
-    let mut script = format!(
-        "set -e; \
-         cp {dir}/fleetd {dir}/fleetd.bak; \
-         mv {dir}/fleetd.new {dir}/fleetd; \
-         chmod +x {dir}/fleetd; \
-         {ld} {dir}/fleetd --version"
-    );
+    let mut script = remote_swap_script(dir, ld);
     if restart {
         script.push_str(&format!("; {}", remote_restart_script(dir, ld)));
     }
     let version_out = sh(&format!("ssh -o BatchMode=yes {host} '{script}'"))
         .with_context(|| format!("remote swap on {host}"))?;
-    let to = version_out
-        .rsplit("+g")
-        .next()
-        .and_then(|s| s.split_whitespace().next())
-        .unwrap_or("?")
-        .to_string();
-    let from = BUILD_HASH.to_string();
+    let (remote_before, remote_after) = swap_versions(&version_out);
+    let swap = Swap {
+        pushed: BUILD_HASH.to_string(),
+        remote_before,
+        remote_after,
+    };
     note(
         "update_applied",
-        &format!("{host} {from}->{to} restart={restart}"),
+        &format!("{host} {} restart={restart}", swap.line()),
     );
-    Ok((from, to))
+    Ok(swap)
+}
+
+/// The windows swap script (PowerShell 5.1): stop-service → backup → swap →
+/// start-service, stop window measured in-script, then the two versions the
+/// swap produced as `bak`/`new` lines for `swap_versions`. The version
+/// probes only exec `fleetd.exe --version` (the version face returns before
+/// any config); `tray.exe` has no version face and is never probed.
+fn windows_swap_script() -> String {
+    // Swap via Copy-Item -Force, NOT Move-Item: Windows PowerShell 5.1
+    // refuses to Move over an existing file ("cannot rename because the file
+    // already exists", observed live 2026-11-28 — the service bounced but
+    // the old exe stayed). Overwrite-copy then drop the temp file.
+    // After Stop-Service, drain-wait up to 8 s for the exe to unlock: a
+    // stray serve started outside the service (observed live: PID from the
+    // previous day) keeps fleetd.exe locked and Stop-Service never touches
+    // it — bounded wait, then a hard kill so the swap always proceeds.
+    format!(
+        "$ErrorActionPreference='Stop'; \
+         $d='C:/Users/cui/.fleetd'; \
+         $t = Measure-Command {{ \
+             Stop-Service FleetD -Force; \
+             $deadline = (Get-Date).AddSeconds(8); \
+             while ((Get-Date) -lt $deadline -and \
+                    (Get-Process fleetd -ErrorAction SilentlyContinue)) {{ \
+                 Start-Sleep -Milliseconds 200 }}; \
+             if (Get-Process fleetd -ErrorAction SilentlyContinue) {{ \
+                 Stop-Process -Name fleetd -Force -ErrorAction SilentlyContinue }}; \
+             Copy-Item \"$d/fleetd.exe\" \"$d/fleetd.exe.bak\" -Force; \
+             Copy-Item \"$d/fleetd.new.exe\" \"$d/fleetd.exe\" -Force; \
+             Remove-Item \"$d/fleetd.new.exe\" -Force; \
+             if (Test-Path \"$d/fleetd-tray.exe.new\") {{ \
+                 Copy-Item \"$d/fleetd-tray.exe\" \"$d/fleetd-tray.exe.bak\" -Force -ErrorAction SilentlyContinue; \
+                 Copy-Item \"$d/fleetd-tray.exe.new\" \"$d/fleetd-tray.exe\" -Force; \
+                 Remove-Item \"$d/fleetd-tray.exe.new\" -Force }}; \
+             Start-Service FleetD }}; \
+         Write-Output ('stop_window_ms=' + [int]$t.TotalMilliseconds); \
+         (Get-Service FleetD).Status; \
+         try {{ Write-Output ('bak ' + (& \"$d/fleetd.exe.bak\" --version)) }} catch {{ Write-Output 'bak ?' }}; \
+         try {{ Write-Output ('new ' + (& \"$d/fleetd.exe\" --version)) }} catch {{ Write-Output 'new ?' }}"
+    )
 }
 
 /// Windows update: the msvc exe cannot be produced on this linux control
@@ -349,8 +473,9 @@ pub fn update_remote_linux(host: &str, restart: bool) -> Result<(String, String)
 /// (see .github/workflows/windows.yml). One PowerShell script then does
 /// stop-service → backup → swap → start-service (plus tray replacement when
 /// the artifact carries it), with the stop window measured in-script.
-/// Returns from→to hashes.
-pub fn update_remote_windows(host: &str, restart: bool) -> Result<(String, String)> {
+/// `pushed` is origin/main's tip: the artifact's own commit is built by CI
+/// and is not readable from here.
+pub fn update_remote_windows(host: &str, restart: bool) -> Result<Swap> {
     let _ = restart; // the service bounce IS the restart; guard ran upstream
     let tmp = std::env::temp_dir().join("fleetd-imac-update");
     sh(&format!(
@@ -375,36 +500,7 @@ pub fn update_remote_windows(host: &str, restart: bool) -> Result<(String, Strin
         "scp -o BatchMode=yes {}/tray.exe {host}:C:/Users/cui/.fleetd/fleetd-tray.exe.new",
         tmp.display()
     ));
-    // Swap via Copy-Item -Force, NOT Move-Item: Windows PowerShell 5.1
-    // refuses to Move over an existing file ("cannot rename because the file
-    // already exists", observed live 2026-11-28 — the service bounced but
-    // the old exe stayed). Overwrite-copy then drop the temp file.
-    // After Stop-Service, drain-wait up to 8 s for the exe to unlock: a
-    // stray serve started outside the service (observed live: PID from the
-    // previous day) keeps fleetd.exe locked and Stop-Service never touches
-    // it — bounded wait, then a hard kill so the swap always proceeds.
-    let ps = format!(
-        "$ErrorActionPreference='Stop'; \
-         $d='C:/Users/cui/.fleetd'; \
-         $t = Measure-Command {{ \
-             Stop-Service FleetD -Force; \
-             $deadline = (Get-Date).AddSeconds(8); \
-             while ((Get-Date) -lt $deadline -and \
-                    (Get-Process fleetd -ErrorAction SilentlyContinue)) {{ \
-                 Start-Sleep -Milliseconds 200 }}; \
-             if (Get-Process fleetd -ErrorAction SilentlyContinue) {{ \
-                 Stop-Process -Name fleetd -Force -ErrorAction SilentlyContinue }}; \
-             Copy-Item \"$d/fleetd.exe\" \"$d/fleetd.exe.bak\" -Force; \
-             Copy-Item \"$d/fleetd.new.exe\" \"$d/fleetd.exe\" -Force; \
-             Remove-Item \"$d/fleetd.new.exe\" -Force; \
-             if (Test-Path \"$d/fleetd-tray.exe.new\") {{ \
-                 Copy-Item \"$d/fleetd-tray.exe\" \"$d/fleetd-tray.exe.bak\" -Force -ErrorAction SilentlyContinue; \
-                 Copy-Item \"$d/fleetd-tray.exe.new\" \"$d/fleetd-tray.exe\" -Force; \
-                 Remove-Item \"$d/fleetd-tray.exe.new\" -Force }}; \
-             Start-Service FleetD }}; \
-         Write-Output ('stop_window_ms=' + [int]$t.TotalMilliseconds); \
-         (Get-Service FleetD).Status"
-    );
+    let ps = windows_swap_script();
     // The script rides a FILE, not the command line: a quoted one-liner
     // inside `bash -c "ssh ... powershell -Command '...'"` gets its $vars
     // expanded by the LOCAL bash (observed live 2026-11-28: $d/$t arrived
@@ -425,14 +521,18 @@ pub fn update_remote_windows(host: &str, restart: bool) -> Result<(String, Strin
          \"powershell -NoProfile -Command \\\"& 'C:/Users/cui/.fleetd/update.ps1'\\\"\""
     ))
     .with_context(|| format!("windows swap on {host}"))?;
-    println!("{out}"); // stop_window_ms=... + service status — the evidence
-    let from = BUILD_HASH.to_string();
-    let to = origin_head().unwrap_or_else(|_| "?".into());
+    println!("{out}"); // stop_window_ms=... + service status + bak/new — the evidence
+    let (remote_before, remote_after) = swap_versions(&out);
+    let swap = Swap {
+        pushed: origin_head().unwrap_or_else(|_| "?".into()),
+        remote_before,
+        remote_after,
+    };
     note(
         "update_applied",
-        &format!("{host} {from}->{to} restart=true"),
+        &format!("{host} {} restart=true", swap.line()),
     );
-    Ok((from, to))
+    Ok(swap)
 }
 
 /// Rollback: restore the `.bak` over the active binary on the given host
@@ -508,5 +608,84 @@ mod tests {
     fn guard_allows_idle_or_absent_face() {
         // Whatever the live face says, an explicit --restart always passes.
         assert!(guard_live_work(true).is_ok());
+    }
+
+    #[test]
+    fn hash_after_plus_g_reads_the_short_hash() {
+        assert_eq!(hash_after_plus_g("fleetd 0.1.0+g56782de"), "56782de");
+        assert_eq!(
+            hash_after_plus_g("fleetd 0.1.0+g56782de\nsecond line"),
+            "56782de"
+        );
+        // No +g suffix (a release build, an empty probe) reads as unknown.
+        assert_eq!(hash_after_plus_g("fleetd 0.1.0"), "?");
+        assert_eq!(hash_after_plus_g(""), "?");
+    }
+
+    #[test]
+    fn swap_versions_reads_the_linux_swap_output() {
+        // What the work-runner round prints: bak/new lines, then the pgrep
+        // tail of the restart script.
+        let out = "bak fleetd 0.1.0+g2e08d18\nnew fleetd 0.1.0+g56782de\n12345\n";
+        assert_eq!(
+            swap_versions(out),
+            ("2e08d18".to_string(), "56782de".to_string())
+        );
+    }
+
+    #[test]
+    fn swap_versions_keeps_unknown_when_a_probe_did_not_answer() {
+        assert_eq!(
+            swap_versions("stop_window_ms=8184\nRunning\nbak ?\nnew fleetd 0.1.0+g56782de"),
+            ("?".to_string(), "56782de".to_string())
+        );
+        assert_eq!(swap_versions(""), ("?".to_string(), "?".to_string()));
+    }
+
+    #[test]
+    fn swap_line_names_pushed_and_both_remote_versions() {
+        let s = Swap {
+            pushed: "56782de".into(),
+            remote_before: "2e08d18".into(),
+            remote_after: "56782de".into(),
+        };
+        assert_eq!(s.line(), "pushed 56782de, remote 2e08d18 -> 56782de");
+    }
+
+    #[test]
+    fn remote_swap_script_probes_after_the_rename_and_never_aborts_on_the_bak() {
+        let ld = "LD_LIBRARY_PATH=$HOME/.fleetd/runtime/lib";
+        let s = remote_swap_script(".fleetd", ld);
+        let mv = s.find("mv .fleetd/fleetd.new .fleetd/fleetd;").unwrap();
+        let bak = s
+            .find(&format!("echo \"bak $(timeout 10 {ld} .fleetd/fleetd.bak --version 2>/dev/null || echo ?)\";"))
+            .unwrap();
+        let new = s.find("echo \"new $new\"").unwrap();
+        assert!(mv < bak && bak < new, "versions are read after the swap: {s}");
+        assert!(s.starts_with("set -e;"), "{s}");
+        // The new binary's probe is a plain step: under set -e a binary that
+        // cannot even print its version fails the round, as before.
+        assert!(s.contains(&format!("new=$({ld} .fleetd/fleetd --version);")), "{s}");
+        assert!(
+            !s.contains('\''),
+            "the script sits inside single quotes on the ssh command line: {s}"
+        );
+    }
+
+    #[test]
+    fn windows_swap_script_probes_only_the_version_face() {
+        let s = windows_swap_script();
+        let start = s.find("Start-Service FleetD };").unwrap();
+        let bak = s
+            .find("try { Write-Output ('bak ' + (& \"$d/fleetd.exe.bak\" --version)) } catch { Write-Output 'bak ?' };")
+            .unwrap();
+        let new = s
+            .find("try { Write-Output ('new ' + (& \"$d/fleetd.exe\" --version)) } catch { Write-Output 'new ?' }")
+            .unwrap();
+        assert!(start < bak && bak < new, "{s}");
+        assert!(
+            !s.contains("tray.exe\" --version"),
+            "tray.exe has no version face and must never be probed: {s}"
+        );
     }
 }

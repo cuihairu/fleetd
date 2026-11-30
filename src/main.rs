@@ -3460,18 +3460,19 @@ fn main() -> Result<()> {
             } else {
                 // The live-work guard covers every path that bounces a face.
                 scheduler::selfupdate::guard_live_work(restart)?;
-                let from_to = match host.as_str() {
+                let swap = match host.as_str() {
                     "local" => scheduler::selfupdate::update_local(restart)?,
                     "imac" => scheduler::selfupdate::update_remote_windows(&host, restart)?,
                     _ => scheduler::selfupdate::update_remote_linux(&host, restart)?,
                 };
+                // Both versions are read off the target's binaries — never
+                // this CLI's own build hash, which is usually the new one
+                // already (UPDATE-FACE-LABEL).
                 println!(
-                    "update on {host}: {} -> {}{}",
-                    from_to.0,
-                    from_to.1,
+                    "update on {host}: {}{}",
+                    swap.line(),
                     if restart { " (restarted)" } else { "" }
                 );
-                println!("before: {}", scheduler::selfupdate::version_string());
             }
         }
         Some("infra-check") => {
