@@ -138,12 +138,28 @@ pub fn snapshot_tick_at(c: &Connection, out: &Path) -> Result<String> {
 }
 
 /// Gating parameters exposed for tests (`u64::MAX` trigger = time-only,
-/// `0` trigger = writes-only) — production uses 300s / 50 writes.
+/// `0` trigger = writes-only) — production uses 300s / 50 writes. Reads the
+/// process-wide write counter.
 pub fn snapshot_tick_with(
     c: &Connection,
     out: &Path,
     interval_secs: i64,
     write_trigger: u64,
+) -> Result<String> {
+    snapshot_tick_counting(c, out, interval_secs, write_trigger, queue::queue_writes())
+}
+
+/// `snapshot_tick_with` with the write count handed in: the gate is a pure
+/// function of (meta markers, now, writes). Tests own their counter this way
+/// instead of racing the process-wide one — a parallel test's bump once
+/// landed between the "dump" and the "quiet" assertions (1 in 4 full-suite
+/// runs, MCP-SCHEMA-STALE) and the quiet tick dumped again.
+pub fn snapshot_tick_counting(
+    c: &Connection,
+    out: &Path,
+    interval_secs: i64,
+    write_trigger: u64,
+    cur: u64,
 ) -> Result<String> {
     let now = now_secs();
     let last: i64 = ledger::get_meta(c, "queue_snapshot_at")?
@@ -152,7 +168,6 @@ pub fn snapshot_tick_with(
     let base: u64 = ledger::get_meta(c, "queue_snapshot_writes_base")?
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    let cur = queue::queue_writes();
     let since = cur.saturating_sub(base);
     let age = if last == 0 { i64::MAX } else { now - last };
     if age >= 0 && age < interval_secs && since < write_trigger {
@@ -469,37 +484,38 @@ mod tests {
         let c = mem_db();
         let brief = dir.join("t.md");
         task(&brief, "# t\n");
-        // Time gate in isolation (write trigger disabled: the process-wide
-        // mutation counter is shared with parallel tests, so the write
-        // condition is exercised with its own parameter below).
+        // Time gate in isolation (write trigger disabled). The write count
+        // is this test's own: the gate takes it as a parameter, so a
+        // parallel test bumping the process-wide counter cannot leak in.
         // First tick: no meta markers -> due immediately.
-        let line = snapshot_tick_with(&c, &snap, 300, u64::MAX).unwrap();
+        let line = snapshot_tick_counting(&c, &snap, 300, u64::MAX, 0).unwrap();
         assert!(line.contains("rows="), "first tick must dump: {line}");
         // Second tick right away: young -> skip.
-        let line = snapshot_tick_with(&c, &snap, 300, u64::MAX).unwrap();
+        let line = snapshot_tick_counting(&c, &snap, 300, u64::MAX, 0).unwrap();
         assert!(line.contains("skip"), "second tick must skip: {line}");
         // Backdate the marker past the interval -> due again.
         crate::ledger::set_meta(&c, "queue_snapshot_at", &(now_secs() - 400).to_string())
             .unwrap();
-        let line = snapshot_tick_with(&c, &snap, 300, u64::MAX).unwrap();
+        let line = snapshot_tick_counting(&c, &snap, 300, u64::MAX, 0).unwrap();
         assert!(line.contains("rows="), "old marker must dump: {line}");
         // Write gate in isolation (interval huge): writes-only mode fires
-        // on any write delta since the base marker. The mutation counter is
-        // process-wide (shared with parallel tests), so give it a nonzero
-        // floor first — with an untouched counter (0) the base lands on 0
-        // and the delta stays 0, failing this test in isolation.
-        crate::queue::bump_writes();
-        crate::ledger::set_meta(
-            &c,
-            "queue_snapshot_writes_base",
-            &queue::queue_writes().saturating_sub(1).to_string(),
-        )
-        .unwrap();
+        // on any write delta since the base marker. Base 5, one write
+        // since -> dump, and the dump moves the base to the current count.
+        crate::ledger::set_meta(&c, "queue_snapshot_writes_base", "5").unwrap();
         crate::ledger::set_meta(&c, "queue_snapshot_at", &now_secs().to_string()).unwrap();
-        let line = snapshot_tick_with(&c, &snap, i64::MAX, 1).unwrap();
+        let line = snapshot_tick_counting(&c, &snap, i64::MAX, 1, 6).unwrap();
         assert!(line.contains("rows="), "write trigger must dump: {line}");
-        // ...and stays quiet while no further writes land.
-        let line = snapshot_tick_with(&c, &snap, i64::MAX, 1).unwrap();
+        assert_eq!(
+            crate::ledger::get_meta(&c, "queue_snapshot_writes_base").unwrap().as_deref(),
+            Some("6"),
+            "the dump moves the base to the count it saw"
+        );
+        // ...and stays quiet while the count does not move.
+        let line = snapshot_tick_counting(&c, &snap, i64::MAX, 1, 6).unwrap();
         assert!(line.contains("skip"), "quiet tick must skip: {line}");
+        // A count below the base (restart with a fresh counter) never
+        // trips the write trigger.
+        let line = snapshot_tick_counting(&c, &snap, i64::MAX, 1, 1).unwrap();
+        assert!(line.contains("skip"), "counter below base must skip: {line}");
     }
 }
