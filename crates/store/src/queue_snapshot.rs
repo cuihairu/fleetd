@@ -484,7 +484,11 @@ mod tests {
         let line = snapshot_tick_with(&c, &snap, 300, u64::MAX).unwrap();
         assert!(line.contains("rows="), "old marker must dump: {line}");
         // Write gate in isolation (interval huge): writes-only mode fires
-        // on any write delta since the base marker.
+        // on any write delta since the base marker. The mutation counter is
+        // process-wide (shared with parallel tests), so give it a nonzero
+        // floor first — with an untouched counter (0) the base lands on 0
+        // and the delta stays 0, failing this test in isolation.
+        crate::queue::bump_writes();
         crate::ledger::set_meta(
             &c,
             "queue_snapshot_writes_base",

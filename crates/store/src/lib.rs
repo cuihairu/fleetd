@@ -3,6 +3,7 @@
 //! (`dispatch_io`) so fleetd_core::dispatcher stays a pure decision function.
 
 pub mod dispatch_io;
+pub mod iroh;
 pub mod kb;
 pub mod ledger;
 pub mod loadsample;

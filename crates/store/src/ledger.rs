@@ -58,7 +58,7 @@ pub const META_SCHEMA_VERSION: &str = "schema_version";
 pub const META_SCHEMA_HISTORY: &str = "schema_history";
 
 /// Latest schema version this binary knows how to write and read.
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 12;
 
 /// Baseline tables (schema v1). CREATE IF NOT EXISTS everywhere: v1 runs
 /// over both fresh databases and pre-versioning legacy databases, where the
@@ -368,6 +368,14 @@ fn m11_ci_check_pending(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// IROH-001 v12: iroh_endpoints — stable EndpointId (public key) per fleet
+/// host. Identity rows live apart from the resources sampling face: probes
+/// expire, identities persist.
+fn m12_iroh_endpoints(c: &Connection) -> Result<()> {
+    c.execute_batch(crate::iroh::endpoints_ddl())?;
+    Ok(())
+}
+
 /// JOB-PAYLOAD v9: the dispatches table carries the parsed env/data halves
 /// of the job payload trio as JSON (observability + machine consumption).
 /// NULL = the task book declared no trio (legacy shape).
@@ -466,6 +474,11 @@ static MIGRATIONS: &[Migration] = &[
         version: 11,
         description: "ci_check_pending: delayed CI check queue (WEBHOOK-001 supplement)",
         up: m11_ci_check_pending,
+    },
+    Migration {
+        version: 12,
+        description: "iroh_endpoints: EndpointId <-> host identity map (IROH-001)",
+        up: m12_iroh_endpoints,
     },
 ];
 

@@ -173,6 +173,204 @@ fn detect_os(h: &Host) -> Result<String> {
 /// Show fleet status: per host running/max, and the pick result. The LOAD
 /// column shows the LOADGUARD-001 gate word (numeric load lives in
 /// `fleetd load`).
+/// Start the flagship-side iroh accept face (IROH-001). The endpoint and
+/// its accept loop live on a dedicated thread with its own tokio runtime;
+/// on each hb envelope we register the sender's EndpointId in the ledger
+/// and feed the event body through the same ingest used by the HTTP
+/// fallback — one ledger path, two transports. Exporting the endpoint
+/// handle for `close()` is deferred to serve shutdown (the process owns
+/// the thread's lifetime today).
+fn start_iroh_face() {
+    let secret = match scheduler::iroh_face::load_or_create_secret(
+        &scheduler::iroh_face::secret_file_path(),
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("fleetd iroh face disabled (secret load failed): {e:#}");
+            return;
+        }
+    };
+    let on_hb = std::sync::Arc::new(
+        |env: fleetd_core::iroh_proto::HbEnvelope, remote: iroh::EndpointId| {
+            let now = store::loadsample::now_secs();
+            let c = match store::ledger::open() {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("fleetd iroh hb: ledger open failed: {e:#}");
+                    return;
+                }
+            };
+            if let Err(e) = store::iroh::endpoint_upsert(&c, &env.host, &remote.to_string(), now) {
+                eprintln!("fleetd iroh hb: endpoint register failed: {e:#}");
+            }
+            let body = match serde_json::to_string(&env.event) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("fleetd iroh hb: event encode failed: {e:#}");
+                    return;
+                }
+            };
+            match events::ingest_and_dispatch(&body, false) {
+                Ok((verdict, _)) => eprintln!("fleetd iroh hb: {} -> {verdict}", env.host),
+                Err(e) => eprintln!("fleetd iroh hb: ingest failed: {e:#}"),
+            }
+        },
+    );
+    let face = scheduler::iroh_face::spawn_accept_face(secret, on_hb);
+    match face.endpoint.recv_timeout(std::time::Duration::from_secs(10)) {
+        Ok(Ok(ep)) => {
+            // Bound sockets in the log: without a relay or lookup service a
+            // dialer needs an operator-supplied --addr hint (PoC CLI face).
+            eprintln!(
+                "fleetd iroh face: listening as {} bound={:?}",
+                ep.id(),
+                ep.bound_sockets()
+            );
+        }
+        Ok(Err(e)) => eprintln!("fleetd iroh face: bind failed: {e:#}"),
+        Err(e) => eprintln!("fleetd iroh face: thread did not start: {e}"),
+    }
+    // The handle is intentionally dropped: the thread lives as long as
+    // serve does. `Endpoint` clones inside it keep the face alive.
+    drop(face.join);
+}
+
+/// Resolve the transport a host would be reached through (IROH-001).
+/// Pure decision: `route::resolve` + observed facts from the ledger and
+/// infra-watch state. `local` applies to this machine by name.
+fn via_for(c: &Connection, host: &str, self_host: &str, cfg: &FleetConfig) -> String {
+    use fleetd_core::route::{Channel, RouteInput};
+    let agent_seen = c
+        .query_row(
+            "SELECT 1 FROM events WHERE seat = ?1 AND ts >= ?2 LIMIT 1",
+            rusqlite::params![host, store::loadsample::now_secs()
+                - scheduler::iroh_face::AGENT_SEEN_WINDOW_SECS],
+            |_| Ok(()),
+        )
+        .is_ok();
+    let infra_state: std::collections::HashMap<String, String> = serde_json::from_str(
+        &std::fs::read_to_string(scheduler::infra::state_path()).unwrap_or_default(),
+    )
+    .unwrap_or_default();
+    let infra_watch = infra_state.get(host).map(String::as_str) == Some("up");
+    let channel = cfg
+        .workers()
+        .into_iter()
+        .find(|w| w.name == host)
+        .map(|w| Channel::parse(&w.channel))
+        .unwrap_or(Channel::Auto);
+    let input = RouteInput {
+        dst_host: host,
+        self_host,
+        agent_seen,
+        infra_watch,
+        channel,
+        now: store::loadsample::now_secs(),
+        // Hysteresis state is not persisted in this ticket: each status
+        // call is a cold-start decision. The pure function keeps its
+        // hysteresis behavior for callers that track the prior route.
+        last_route: None,
+        last_flip: None,
+    };
+    fleetd_core::route::resolve(&input).as_str().into()
+}
+
+/// `fleetd iroh …` — identity, peer map, heartbeat PoC dialer, route view
+/// (IROH-001). Every command works without fleet.toml; the peer/route faces
+/// use the ledger when present.
+fn iroh_cli(args: &[String], cfg: Option<&FleetConfig>) -> Result<()> {
+    use fleetd_core::iroh_proto::HbEnvelope;
+    let sub = args.get(2).map(String::as_str).unwrap_or("id");
+    let flag = |name: &str| -> Option<&str> {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .map(String::as_str)
+    };
+    match sub {
+        "id" => {
+            let secret = scheduler::iroh_face::load_or_create_secret(
+                &scheduler::iroh_face::secret_file_path(),
+            )?;
+            println!("{}", secret.public());
+        }
+        "peers" => {
+            let c = ledger::open()?;
+            for (host, id, seen) in store::iroh::endpoint_list(&c)? {
+                println!("{host:<16} {id}  last_seen={seen}");
+            }
+        }
+        "hb-send" => {
+            let target: iroh::EndpointId = args
+                .get(3)
+                .context("usage: fleetd iroh hb-send <endpoint-id> [--addr ip:port]")?
+                .parse()
+                .context("invalid endpoint id")?;
+            let hint: Option<std::net::SocketAddr> = match flag("--addr") {
+                Some(a) => Some(a.parse().context("invalid --addr (want ip:port)")?),
+                None => None,
+            };
+            let host = flag("--host")
+                .map(str::to_string)
+                .unwrap_or_else(|| "local".into());
+            let secret = scheduler::iroh_face::load_or_create_secret(
+                &scheduler::iroh_face::secret_file_path(),
+            )?;
+            let env = HbEnvelope {
+                host,
+                event: fleetd_core::verdict::SeatEvent {
+                    seat: "fleetd".into(),
+                    head: None,
+                    open: Some(1),
+                    blocked: None,
+                    dirty: None,
+                    kind: "heartbeat".into(),
+                },
+            };
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            let outcome = rt.block_on(async {
+                let ep = scheduler::iroh_face::build_endpoint(&secret).await?;
+                println!("dialer id={}", ep.id());
+                println!("dialer addr={:?}", ep.bound_sockets());
+                let conn = ep
+                    .connect(
+                        scheduler::iroh_face::dial_addr(target, hint),
+                        fleetd_core::iroh_proto::ALPN_HB,
+                    )
+                    .await?;
+                scheduler::iroh_face::hb_roundtrip(&conn, &env).await
+            })?;
+            match outcome {
+                scheduler::iroh_face::EchoOutcome::Matched => {
+                    println!("echo: matched ({} -> {target})", env.host)
+                }
+                scheduler::iroh_face::EchoOutcome::Mismatch => {
+                    anyhow::bail!("echo mismatch: hb channel is up but bytes differ")
+                }
+            }
+        }
+        "status" => {
+            let cfg = cfg.context("config required for route status")?;
+            let c = ledger::open()?;
+            let self_host = std::env::var("FLEETD_SELF_HOST").unwrap_or_else(|_| "local".into());
+            println!("{:16} {:8} {:8}", "HOST", "ENDPOINT", "VIA");
+            for h in &cfg.hosts {
+                let id = store::iroh::endpoint_get(&c, &h.name).unwrap_or(None);
+                println!(
+                    "{:16} {:8} {:8}",
+                    h.name,
+                    id.as_deref().unwrap_or("-"),
+                    via_for(&c, &h.name, &self_host, cfg),
+                );
+            }
+        }
+        other => anyhow::bail!("unknown iroh subcommand `{other}` (id|peers|hb-send|status)"),
+    }
+    Ok(())
+}
+
 fn status(cfg: &FleetConfig) -> Result<()> {
     let mut running = Vec::new();
     let gate_conn = ledger::open().ok();
@@ -184,20 +382,30 @@ fn status(cfg: &FleetConfig) -> Result<()> {
             .map(|(_, g)| g.as_str().to_uppercase())
             .unwrap_or_else(|| "-".into())
     };
-    println!("{:12} {:>8} {:>8} {:>8}", "HOST", "RUNNING", "MAX", "GATE");
+    println!(
+        "{:12} {:>8} {:>8} {:>8} {:>8}",
+        "HOST", "RUNNING", "MAX", "GATE", "VIA"
+    );
     for h in &cfg.hosts {
+        // IROH-001: transport decision shown alongside the load columns;
+        // `local` for this machine, direct/relay/down for the rest.
+        let self_host = std::env::var("FLEETD_SELF_HOST").unwrap_or_else(|_| "local".into());
+        let via = gate_conn
+            .as_ref()
+            .map(|c| via_for(c, &h.name, &self_host, cfg))
+            .unwrap_or_else(|| "down".into());
         match count_claude(h) {
             Ok(n) => {
                 running.push((h.name.clone(), n));
                 println!(
-                    "{:12} {:>8} {:>8} {:>8}",
-                    h.name, n, h.max_concurrent, gate_word(&h.name)
+                    "{:12} {:>8} {:>8} {:>8} {:>8}",
+                    h.name, n, h.max_concurrent, gate_word(&h.name), via
                 );
             }
             Err(_) => {
                 println!(
-                    "{:12} {:>8} {:>8} {:>8}",
-                    h.name, "-", h.max_concurrent, "UNREACHABLE"
+                    "{:12} {:>8} {:>8} {:>8} {:>8}",
+                    h.name, "-", h.max_concurrent, "UNREACHABLE", via
                 );
             }
         }
@@ -2331,6 +2539,7 @@ fn main() -> Result<()> {
         }
         Some("hosts") => hosts(cfg.as_ref().context("config required")?)?,
         Some("machines") => machines(cfg.as_ref().context("config required")?)?,
+        Some("iroh") => iroh_cli(&args, cfg.as_ref())?,
         Some("cleanup") => cleanup(cfg.as_ref().context("config required")?)?,
         Some("dispatch") => {
             // Natural-language dispatch: fleetd dispatch "修一下 kode 的登录超时"
@@ -3541,6 +3750,9 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
             .ok()
             .and_then(|c| c.serve.bind)
             .is_some();
+    // IROH-001: flagship-side iroh accept face (best effort — a failed bind
+    // never takes serve down; HTTP fallback keeps the fleet on its feet).
+    start_iroh_face();
     #[cfg(unix)]
     {
         if http {

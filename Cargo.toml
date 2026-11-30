@@ -33,6 +33,10 @@ schemars = "1"
 libtmux = { version = "=0.1.2", features = ["blocking"] }
 async-trait = "0.1"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "macros", "time", "io-std", "io-util"] }
+# Locked to the 1.5 minor per the iroh transport design (docs/design/
+# iroh-transport.md): the 1.x API is still evolving, so any bump past 1.5
+# needs a full-workspace CI regression before it lands.
+iroh = ">=1.5.0, <1.6.0"
 
 [package]
 name = "fleetd"
@@ -64,6 +68,8 @@ schemars.workspace = true
 chrono.workspace = true
 rmcp = { version = "3.8", features = ["server", "transport-io", "macros"] }
 tokio.workspace = true
+# Minor-locked in the workspace root (see [workspace.dependencies]).
+iroh.workspace = true
 toml.workspace = true
 rusqlite.workspace = true
 dirs.workspace = true

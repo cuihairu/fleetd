@@ -218,7 +218,7 @@ pub fn task_body(row: &QueueRow) -> String {
 /// serve restart the wall-clock condition covers the gap.
 static QUEUE_WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-fn bump_writes() {
+pub(crate) fn bump_writes() {
     use std::sync::atomic::Ordering::Relaxed;
     QUEUE_WRITES.fetch_add(1, Relaxed);
 }

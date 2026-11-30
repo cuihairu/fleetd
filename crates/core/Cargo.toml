@@ -16,6 +16,9 @@ dirs.workspace = true
 schemars.workspace = true
 async-trait.workspace = true
 tokio.workspace = true
+# iroh mesh transport (IROH-001): minor-locked in the workspace root — a
+# bump past 1.5 must pass a full-workspace CI regression first.
+iroh.workspace = true
 
 # libtmux itself refuses to build on non-unix targets (`compile_error!`), so
 # the dependency rides the unix gate; the executor face that uses it is

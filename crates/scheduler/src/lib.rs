@@ -7,6 +7,7 @@ pub mod attach;
 pub mod events;
 pub mod headless;
 pub mod infra;
+pub mod iroh_face;
 pub mod jobs;
 pub mod loadwatch;
 pub mod presence;
