@@ -42,6 +42,21 @@ pub struct QueueDoneQuery {
     pub evidence: String,
 }
 
+/// Seat knowledge base (SEATKB-001) parameters.
+#[derive(Deserialize, serde::Serialize, rmcp::schemars::JsonSchema)]
+pub struct KbReadQuery {
+    /// Seat name (seat == repo name in the fleet convention).
+    pub seat: String,
+}
+
+#[derive(Deserialize, serde::Serialize, rmcp::schemars::JsonSchema)]
+pub struct KbSearchQuery {
+    /// Seat name whose lessons/decisions are searched.
+    pub seat: String,
+    /// Case-insensitive substring to find (pit keyword, decision id...).
+    pub query: String,
+}
+
 #[derive(Deserialize, serde::Serialize, rmcp::schemars::JsonSchema)]
 pub struct QueueHeartbeatQuery {
     /// Job id from the task header `[fleetd-job] id=...` line.
@@ -248,6 +263,34 @@ impl FleetMcp {
             ));
         }
         out
+    }
+
+    /// Seat knowledge base quick sheet (SEATKB-001): the KB.md every new
+    /// session gets injected — project, key commands, pit TOP5, decisions,
+    /// current state.
+    #[tool(
+        name = "kb_read",
+        description = "Seat knowledge base (SEATKB-001): return the seat's KB.md quick sheet (project/key commands/pit TOP5/decisions/state). None when the seat has no KB yet."
+    )]
+    pub async fn kb_read(&self, Parameters(q): Parameters<KbReadQuery>) -> String {
+        match store::kb::read_kb(&q.seat) {
+            Some(text) => text,
+            None => format!("(no KB for {} — run: fleetd kb init {})", q.seat, q.seat),
+        }
+    }
+
+    /// Search one seat's KB: lessons/, decisions/ and KB.md pit list.
+    #[tool(
+        name = "kb_search",
+        description = "Search a seat's knowledge base (SEATKB-001): case-insensitive substring over lessons/, decisions/ and KB.md. Returns file: matching-line rows; empty list = no hit."
+    )]
+    pub async fn kb_search(&self, Parameters(q): Parameters<KbSearchQuery>) -> String {
+        let hits = store::kb::search(&q.seat, &q.query);
+        if hits.is_empty() {
+            return format!("(no hit for `{}` in {} KB)", q.query, q.seat);
+        }
+        hits.join("
+")
     }
 
     /// One host's full fact sheet from the resources ledger (FLEETD-RES-002).

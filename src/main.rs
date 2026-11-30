@@ -1705,6 +1705,34 @@ fn main() -> Result<()> {
                             String::from_utf8_lossy(&created.stderr)
                         );
                     }
+                    // SEATKB-001: first-message injection — the seat's KB
+                    // quick sheet (pit list, key commands) lands as the very
+                    // first prompt text, so the fresh session starts with
+                    // everything the seat already learned. Best effort: no
+                    // KB yet = nothing injected.
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(2500));
+                        let kb = store::kb::read_kb(&name).unwrap_or_default();
+                        if !kb.is_empty() {
+                            let buf = std::process::Command::new("tmux")
+                                .args(["load-buffer", "-b", "fleetd-bootstrap", "-"])
+                                .stdin(std::process::Stdio::piped())
+                                .spawn();
+                            if let Ok(mut child) = buf {
+                                use std::io::Write as _;
+                                if let Some(mut stdin) = child.stdin.take() {
+                                    let _ = stdin.write_all(kb.as_bytes());
+                                }
+                                let _ = child.wait();
+                                let _ = std::process::Command::new("tmux")
+                                    .args(["paste-buffer", "-b", "fleetd-bootstrap", "-t", &name, "-p"])
+                                    .output();
+                                let _ = std::process::Command::new("tmux")
+                                    .args(["send-keys", "-t", &name, "Enter"])
+                                    .output();
+                            }
+                        }
+                    }
                     // 2. ledger row so presence/dispatch see it.
                     c.execute(
                         "INSERT OR IGNORE INTO seats (seat, status, executor) VALUES (?1, 'idle', 'tmux')",
@@ -1732,8 +1760,12 @@ fn main() -> Result<()> {
                     if !has {
                         anyhow::bail!("{name}: NO_SESSION");
                     }
+                    // SEATKB-001: the seat's KB quick sheet rides in front
+                    // of the task text — a new session reads the pit list
+                    // before touching anything. Missing KB = silent skip.
+                    let kb = store::kb::read_kb(name).unwrap_or_default();
                     let text = format!(
-                        "执行 {task} (dispatch {})",
+                        "{kb}\n执行 {task} (dispatch {})",
                         chrono::Local::now().format("%Y-%m-%d")
                     );
                     let mut paste = std::process::Command::new("tmux")
@@ -2771,6 +2803,71 @@ fn main() -> Result<()> {
                 for (host, kind) in &written {
                     println!("infra-check: {host} -> {kind}");
                 }
+            }
+        }
+        Some("kb") => {
+            // Seat knowledge base (SEATKB-001): fleetd kb init <seat> |
+            // kb show <seat> | kb search <seat> <query...>
+            let sub = args.get(2).map(String::as_str).context(
+                "usage: fleetd kb init <seat> | show <seat> | search <seat> <query...>",
+            )?;
+            match sub {
+                "init" => {
+                    let seat = args.get(3).context("usage: fleetd kb init <seat>")?;
+                    let repo_dir = std::path::PathBuf::from("/home/cui/workspaces").join(seat);
+                    let c = ledger::open()?;
+                    let mut events: Vec<String> = Vec::new();
+                    if let Ok(mut st) = c.prepare(
+                        "SELECT kind, COALESCE(head,''), COALESCE(note,'') FROM events
+                         WHERE seat = ?1 ORDER BY ts DESC LIMIT 20",
+                    ) {
+                        let rows = st
+                            .query_map(rusqlite::params![seat], |r| {
+                                let kind: String = r.get(0)?;
+                                let head: String = r.get(1)?;
+                                let note: String = r.get(2)?;
+                                Ok(if note.is_empty() {
+                                    format!("{kind} {head}")
+                                } else {
+                                    format!("{kind} {} {note}", &head[..head.len().min(8)])
+                                })
+                            })
+                            .context("query events")?;
+                        for r in rows.flatten() {
+                            events.push(r);
+                        }
+                    }
+                    let kb = store::kb::init_under(
+                        &dirs::home_dir()
+                            .context("home dir")?
+                            .join(".claude"),
+                        seat,
+                        &repo_dir,
+                        &events,
+                    )?;
+                    println!("KB initialized: {}", kb.display());
+                }
+                "show" => {
+                    let seat = args.get(3).context("usage: fleetd kb show <seat>")?;
+                    match store::kb::read_kb(seat) {
+                        Some(text) => println!("{text}"),
+                        None => println!("(no KB for {seat} — run: fleetd kb init {seat})"),
+                    }
+                }
+                "search" => {
+                    let seat = args.get(3).context("usage: fleetd kb search <seat> <query...>")?;
+                    let query = args[4..].join(" ");
+                    anyhow::ensure!(!query.trim().is_empty(), "empty search query");
+                    let hits = store::kb::search(seat, &query);
+                    if hits.is_empty() {
+                        println!("(no hit for `{query}` in {seat} KB)");
+                    } else {
+                        for h in hits {
+                            println!("{h}");
+                        }
+                    }
+                }
+                other => anyhow::bail!("unknown kb subcommand `{other}` (init|show|search)"),
             }
         }
         Some("load") => {
