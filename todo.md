@@ -33,7 +33,7 @@
 
 - [ ] VAULT-001 [P2] 凭据面切面（docs/vault-design.md）：trait 切口默认 persona + scope token，两后端并存证明切口够窄，update 面接 cred_ref（D10 预留）；不做 vault 服务端：验收=换后端=换 crate，调度面零改动
 - [ ] MCP-TOOLS-001 [P3] ops 工具组收编 fleetd MCP（任务书枚举定稿版，现有 review/memory/job/seat 之外）：ops.process Windows 提权路由（/RL HIGHEST schtask 包装，不直 Stop-Process）等：验收=每工具一条 MCP 实调记录
-- [ ] MCP-SCHEMA-STALE [P1] schema 升版静默打死在跑的旧 `fleetd mcp`（IROH-007 验收实录：旗舰 27 个 mcp 进程里 25 个早在 v5/v7 升版时就死了，v13 又打死 kode/falcon 两个 v12 席位）：`migrate` 拒新版本无提示，各席 heartbeat/queue/kb 全哑直到重连。修法=mcp 启动与每次 open 撞「newer than this fleetd supports」时打一行明确 stderr 并退出（让宿主会话感知重连）；加 `fleetd mcp stale` 列出 schema 落后的在跑 mcp pid/所属会话；升版 runbook 加一步。验收=用旧二进制起 mcp 打新账本 → 立即退出带提示；stale 列表与 /proc 映射一致
+- [x] MCP-SCHEMA-STALE [P1] schema 升版静默打死在跑的旧 `fleetd mcp`（IROH-007 验收实录：旗舰 27 个 mcp 进程里 25 个早在 v5/v7 升版时就死了，v13 又打死 kode/falcon 两个 v12 席位）：`migrate` 拒新版本无提示，各席 heartbeat/queue/kb 全哑直到重连。修法=mcp 启动与每次 open 撞「newer than this fleetd supports」时打一行明确 stderr 并退出（让宿主会话感知重连）；加 `fleetd mcp stale` 列出 schema 落后的在跑 mcp pid/所属会话；升版 runbook 加一步。验收=用旧二进制起 mcp 打新账本 → 立即退出带提示；stale 列表与 /proc 映射一致（edb115e 2e08d18，证据 docs/evidence/mcp-schema-stale/；fleetd schema / fleetd mcp stale / exit 75）
 - [ ] TOOLFACE-001 [P3] 席位工具面集中管理 skill/mcp/tools，`fleetd mcp list` 显示各席注册状态；不做技能内容审核：验收=bootstrap 装的席全绿
 - [ ] COMPONENT-TREE-001 [P3] 组件树：机器能力树形组织与路由（用户令 11-28）；依赖 MCP-TOOLS（capabilities 实体）+ DBMETA（已交付）：验收=树查询 API + 路由命中单测
 - [ ] RITUAL-001 [P3] 需求流程化：需求拆解→用户核对（硬门）→原子化 todo（格式 `- [ ] ID：动词一句 + 验收一行 + 依赖`），执行席只拿原子 todo（用户令 11-28）：验收=一份真实需求走完全链
@@ -44,6 +44,7 @@
 
 ## 小修
 
+- [ ] QUEUE-SNAPSHOT-TEST-FLAKE [P3] `queue_snapshot::snapshot_tick_gates_on_time_and_writes` 写门依赖进程级 queue_writes 计数，并行测试里别的用例插一脚就假红（MCP-SCHEMA-STALE 全仓实录 1/4 次）：验收=计数按连接注入或用例独占，`cargo test -p store --lib` 连跑 20 次零红
 - [ ] PROBE-ADB-TIMEOUT [P1] probe adb getprop 加超时：`probe_adb_devices` 对 `adb -s <serial> shell getprop` 无 deadline，模拟器僵死时 `cargo test --workspace` 卡 42 分钟（iroh-001 验收实录）；probe() 层统一 timeout：验收=kill 模拟器 adb 后 probe 套件 10s 内返回
 - [ ] SELFUPDATE-001b [P3] fleet.toml `[update]` 配置段未落（D10 如实登记，内置三机清单够用）：验收=fleet.toml 可覆盖 host 清单
 - [ ] LIBTMUX-MIGRATE [P3] tmux_run 14 处调用点渐进迁 libtmux typed API（随 EXECUTOR-001 后续）

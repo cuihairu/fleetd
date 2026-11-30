@@ -1,0 +1,149 @@
+# MCP-SCHEMA-STALE live run — 2026-11-30T18:55:38Z — fleetd 0.1.0+gedb115e
+
+## 3. fleetd schema + fleetd mcp stale on the flagship (real ledger v13)
+$ fleetd schema
+13
+$ tail -f /dev/null | HOME=/tmp/iroh002-stranger fleetd mcp &     (a server built with this change, so it can answer the schema probe)
+probe server pid=184919
+$ fleetd mcp stale
+ledger schema v13, this binary 0.1.0+gedb115e, 28 fleetd mcp server(s) running
+     PID  SCHEMA  VERSION                      AGE  VERDICT  CWD  EXE
+  825096  ?       0.1.0+gf15bf71               31h  unknown  /home/cui/workspaces/seep  /home/cui/workspaces/fleetd/target/release/fleetd (deleted)
+  825174  ?       0.1.0+gf15bf71               31h  unknown  /home/cui/workspaces/servify  /home/cui/workspaces/fleetd/target/release/fleetd (deleted)
+  825244  ?       0.1.0+gf15bf71               31h  unknown  /home/cui/workspaces/wingman  /home/cui/workspaces/fleetd/target/release/fleetd (deleted)
+ 1176396  ?       0.1.0+g542f783               28h  unknown  /home/cui/workspaces/rillane  /home/cui/workspaces/fleetd/target/release/fleetd (deleted)
+ 2034413  ?       0.2.0+g37ba2dc               58h  unknown  /home/cui/workspaces/sandtable  /home/cui/workspaces/fleetd/target/release/fleetd (deleted)
+ 2034539  ?       0.2.0+g37ba2dc               58h  unknown  /home/cui/workspaces/chirp  /home/cui/workspaces/fleetd/target/release/fleetd (deleted)
+ 2034946  ?       0.2.0+g37ba2dc               58h  unknown  /home/cui/workspaces/persona  /home/cui/workspaces/fleetd/target/release/fleetd (deleted)
+ 2035022  ?       0.2.0+g37ba2dc               58h  unknown  /home/cui/workspaces/apollo  /home/cui/workspaces/fleetd/target/release/fleetd (deleted)
+ 2035082  ?       0.2.0+g37ba2dc               58h  unknown  /home/cui/workspaces/fishpond  /home/cui/workspaces/fleetd/target/release/fleetd (deleted)
+ 2157036  ?       0.2.0+g37ba2dc               56h  unknown  /home/cui/workspaces  /home/cui/workspaces/fleetd/target/release/fleetd (deleted)
+ 2423710  ?       0.2.0+gf6330fc               53h  unknown  /home/cui/workspaces  /home/cui/workspaces/fleetd/target/release/fleetd (deleted)
+ 2436361  ?       0.2.0+gf6330fc               52h  unknown  /home/cui/workspaces  /home/cui/workspaces/fleetd/target/release/fleetd (deleted)
+ 2439104  ?       0.2.0+gf6330fc               52h  unknown  /home/cui/workspaces  /home/cui/workspaces/fleetd/target/release/fleetd (deleted)
+ 2563030  ?       0.2.0+gf6330fc               52h  unknown  /home/cui/workspaces  /home/cui/workspaces/fleetd/target/release/fleetd (deleted)
+ 2563810  ?       0.2.0+gf6330fc               52h  unknown  /home/cui/workspaces/soar  /home/cui/workspaces/fleetd/target/release/fleetd (deleted)
+ 2563875  ?       0.2.0+gf6330fc               52h  unknown  /home/cui/workspaces/ikunism  /home/cui/workspaces/fleetd/target/release/fleetd (deleted)
+ 2563922  ?       0.2.0+gf6330fc               52h  unknown  /home/cui/workspaces/spawn  /home/cui/workspaces/fleetd/target/release/fleetd (deleted)
+ 2563966  ?       0.2.0+gf6330fc               52h  unknown  /home/cui/workspaces/meshio  /home/cui/workspaces/fleetd/target/release/fleetd (deleted)
+ 2564046  ?       0.2.0+gf6330fc               52h  unknown  /home/cui/workspaces/croupier  /home/cui/workspaces/fleetd/target/release/fleetd (deleted)
+ 2564067  ?       0.2.0+gf6330fc               52h  unknown  /home/cui/workspaces/BigWorld  /home/cui/workspaces/fleetd/target/release/fleetd (deleted)
+ 2564091  ?       0.2.0+gf6330fc               52h  unknown  /home/cui/workspaces/game-civilization  /home/cui/workspaces/fleetd/target/release/fleetd (deleted)
+ 2564123  ?       0.2.0+gf6330fc               52h  unknown  /home/cui/workspaces/custos  /home/cui/workspaces/fleetd/target/release/fleetd (deleted)
+ 2564159  ?       0.2.0+gf6330fc               52h  unknown  /home/cui/workspaces/venue-seats  /home/cui/workspaces/fleetd/target/release/fleetd (deleted)
+ 2564167  ?       0.2.0+gf6330fc               52h  unknown  /home/cui/workspaces/ferry  /home/cui/workspaces/fleetd/target/release/fleetd (deleted)
+ 2584801  ?       0.2.0+gf6330fc               51h  unknown  /home/cui/workspaces  /home/cui/workspaces/fleetd/target/release/fleetd (deleted)
+ 3695950  ?       0.1.0+g1b216f1                6h  unknown  /home/cui/workspaces/kode  /home/cui/workspaces/fleetd/target/release/fleetd (deleted)
+ 3922714  ?       0.1.0+g975e256                3h  unknown  /home/cui/workspaces/falcon  /home/cui/workspaces/fleetd/target/release/fleetd (deleted)
+  184919  13      0.1.0+gedb115e                0m  current  /home/cui/workspaces/fleetd  /home/cui/workspaces/fleetd/target/release/fleetd
+0 stale, 27 unknown (built before `fleetd schema`; date them with `/proc/<pid>/exe --version`), exit 0
+exit=0
+
+## 4. same scan against the ledger copy stamped v14 (FLEETD_DB): the probe server is STALE, exit 1
+$ FLEETD_DB=/tmp/mcp-stale-copy.db fleetd mcp stale | grep -v unknown
+Error: migrate ledger /tmp/mcp-stale-copy.db
+
+Caused by:
+    database schema version 14 is newer than this fleetd supports (13); downgrade not supported — update fleetd instead of rolling the binary back
+exit=1
+
+(step 3 above ran on the first build; a later finding: the report itself refused a newer ledger through open()+migrate — fixed to a raw read-only connection before this run)
+
+## 4. same scan against the ledger copy stamped v14 (FLEETD_DB): the probe server is STALE, exit 1
+probe server pid=185990
+$ FLEETD_DB=/tmp/mcp-stale-copy.db fleetd mcp stale | grep -v ' unknown  '
+ledger schema v14, this binary 0.1.0+gedb115e, 28 fleetd mcp server(s) running
+     PID  SCHEMA  VERSION                      AGE  VERDICT  CWD  EXE
+  185990  13      0.1.0+gedb115e                0m  STALE    /home/cui/workspaces/fleetd  /home/cui/workspaces/fleetd/target/release/fleetd
+1 stale, 27 unknown (built before `fleetd schema`; date them with `/proc/<pid>/exe --version`), exit 1
+exit=1
+probe server gone: yes; tail gone: yes
+
+## 1+2. startup probe and tool-call exit path (driver /tmp/mcp-stale-driver.py: ledger copy stamped v14 before start / after init)
+## 1. startup probe: ledger copy stamped v14, binary supports 13 -> no serving, exit 75
+$ FLEETD_DB=/tmp/mcp-stale-copy.db fleetd mcp < /dev/null
+exit=75
+fleetd mcp: ledger is schema v14 but this binary supports v13 — not serving; it would fail every call. Reconnect the MCP server on the current binary (exit 75).
+stdout bytes: 0
+
+## 2. tool-call path: server starts on a v13 copy, ledger becomes v14 after the handshake, first tool call answers the hint and the process exits 75
+initialize -> ok
+(ledger copy stamped v14)
+tools/call seat_status -> ledger error: migrate ledger /tmp/mcp-stale-copy.db — this MCP server was built for schema v13 and cannot read v14: reconnect it (`/mcp` → fleetd → reconnect) so it restarts on the current binary
+process exit=75 after 0.5s
+stderr: fleetd mcp: ledger is schema v14 but this server binary supports v13 — exiting with 75 so the host restarts it on the current binary (reconnect the MCP server)
+
+/bin/bash: line 17: schema: command not found
+## cross-check: the unknown rows are pre-`schema` builds; their schema from git at the printed hash
+37ba2dc v
+f6330fc v4
+542f783 v6
+f15bf71 v6
+1b216f1 v12
+975e256 v12
+
+## deploy 2e08d18 to both ships (serve does not use the mcp paths; the ships stay on one head)
+flagship: pid 213316 pid=213316 serve=fleetd 0.1.0+g2e08d18 serve-count=1
+work-runner: n=2 fleetd 0.1.0+g8e4d93d
+Error: config required
+work-runner fleetd schema: fleetd: dispatch <自然语言任务> | status | hosts | machines | cleanup | dispatch-file <task.md> <repo> | event <seat> | blocked | seat ... | review list|pass|fail | memory ... | infra-check | load [host]|sample|sample-remote <host> | serve
+flagship fleetd schema: 13
+$ fleetd iroh peers (pins intact across the restart)
+HOST             PINNED   ENDPOINT                                                           LAST_SEEN
+work-runner      yes      f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc  last_seen=1796064217
+work-runner: n=1 pid=214373 etimes=46 NRestarts=0 fleetd 0.1.0+g2e08d18 schema=13 load=71.42
+ports: flagship= work-runner=
+Error: invalid --addr (want ip:port)
+
+Caused by:
+    invalid socket address syntax
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+    import json,sys; d=json.load(sys.stdin); print("flagship -> work-runner:", repr(d["stdout"]), "exit", d["exit"], "via", d["via"], d["elapsed_ms"], "ms")
+                       ~~~~~~~~~^^^^^^^^^^^
+  File "/home/cui/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/json/__init__.py", line 298, in load
+    return loads(fp.read(),
+        cls=cls, object_hook=object_hook,
+        parse_float=parse_float, parse_int=parse_int,
+        parse_constant=parse_constant, object_pairs_hook=object_pairs_hook, **kw)
+  File "/home/cui/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/json/__init__.py", line 352, in loads
+    return _default_decoder.decode(s)
+           ~~~~~~~~~~~~~~~~~~~~~~~^^^
+  File "/home/cui/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/json/decoder.py", line 345, in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/cui/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/json/decoder.py", line 363, in raw_decode
+    raise JSONDecodeError("Expecting value", s, err.value) from None
+json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+    import json,sys; d=json.load(sys.stdin); print("work-runner -> flagship:", repr(d["stdout"]), "exit", d["exit"], "via", d["via"], d["elapsed_ms"], "ms")
+                       ~~~~~~~~~^^^^^^^^^^^
+  File "/home/cui/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/json/__init__.py", line 298, in load
+    return loads(fp.read(),
+        cls=cls, object_hook=object_hook,
+        parse_float=parse_float, parse_int=parse_int,
+        parse_constant=parse_constant, object_pairs_hook=object_pairs_hook, **kw)
+  File "/home/cui/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/json/__init__.py", line 352, in loads
+    return _default_decoder.decode(s)
+           ~~~~~~~~~~~~~~~~~~~~~~~^^^
+  File "/home/cui/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/json/decoder.py", line 345, in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/cui/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/json/decoder.py", line 363, in raw_decode
+    raise JSONDecodeError("Expecting value", s, err.value) from None
+json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
+
+(ports read from ss under load: work-runner iroh UDP 38141, flagship 41558)
+flagship -> work-runner: 'work-runner' exit 0 via direct 1387 ms
+work-runner -> flagship: 'coding' exit 0 via direct 3 ms
+
+## deploy stall, honestly
+The first `fleetd update --host work-runner --restart` of this head hung for ~6 min (sftp swap
+script waiting in `systemctl --user restart`), and plain ssh commands (`ps`, `systemctl --user
+is-active`) stalled with them. Cause on the host, not in fleetd: work-runner is a self-hosted CI
+runner and a `cargo test --tests` job (rillane_protocols, many rust-lld links) had pushed its load
+average to 72 on 8 cores (`uptime` → `load average: 72.37, 67.04, 41.83`). Every step completed
+once the link phase ended: binary 2e08d18 in place, unit active, NRestarts=0, one serve (pid
+214373), `fleetd schema` = 13, pins intact, exec both directions green (flagship → work-runner
+1387 ms under load; reverse 3 ms). No second serve was ever started.
