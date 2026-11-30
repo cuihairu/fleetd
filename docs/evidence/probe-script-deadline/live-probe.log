@@ -1,0 +1,68 @@
+== fleetd fleetd 0.1.0+g90f0d47 2026-11-30T23:02:16Z
+
+=== resources probe local
+fleetd probe: local: `/home/cui/Android/sdk/platform-tools/adb -s emulator-5556 shell getprop 2>/dev/null` timed out after 15s, killed
+local: tools=12 devices=1
+
+real	0m15.969s
+user	0m0.448s
+sys	0m0.334s
+rc=0
+
+=== resources probe imac (windows ps1 file channel)
+imac: tools=0 devices=0
+
+real	0m3.092s
+user	0m0.008s
+sys	0m0.016s
+rc=0
+
+=== resources profile local --fresh (bash file channel, default cap)
+=== local capability profile [fresh] ===
+host local | os=Ubuntu 26.04.1 LTS | cpu=Intel(R) Core(TM) i9-10880H CPU @ 2.30GHz (14 cores, x86_64) | mem total=48207108 kB avail=40021476 kB | product=Standard PC (Q35 + ICH9, 2009)
+  disk / total=1.5T avail=437G
+  disk /boot total=2.0G avail=1.7G
+  disk /boot/efi total=1.1G avail=1.1G
+compilers: gcc=gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, g++=g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0, clang=Ubuntu clang version 21.1.8 (6ubuntu1), clang++=Ubuntu clang version 21.1.8 (6ubuntu1), javac=javac 21.0.13.1, rustc=rustc 1.100.1 (20ddd0171 2026-11-25), python=Python 3.14.9, python3=Python 3.14.9, dotnet=10.0.401, make=GNU Make 4.4.1, cmake=cmake version 4.2.3, ninja=1.13.2, gradle=, go=go version go1.27.1 linux/amd64
+runtimes: flutter= [] (/home/cui/.local/flutter/bin/flutter), python=Python 3.14.9 [Python 3.14.9] (/home/cui/.hermes/tools/python-3.14.9+20261021-linux-x64/bin/python), python3=Python 3.14.9 [Python 3.14.9] (/home/cui/.hermes/tools/python-3.14.9+20261021-linux-x64/bin/python3), node=v24.21.0 [v24.21.0] (/usr/local/lib/nodejs/current/bin/node), java=openjdk 21.0.13.1 2026-11-17 [openjdk 21.0.13.1 2026-11-17] (/usr/bin/java), dart=Dart SDK version: 3.10.0 (stable) (Thu Nov 6 05:24:55 2025 -0800) on "linux_x64" [Dart SDK version: 3.10.0 (stable) (Thu Nov 6 05:24:55 2025 -0800) on "linux_x64"] (/home/cui/.local/flutter/bin/dart), lua=Lua 5.4.8  Copyright (C) 1994-2025 Lua.org, PUC-Rio [Lua 5.4.8  Copyright (C) 1994-2025 Lua.org, PUC-Rio] (/usr/local/bin/lua), lua5.1=Lua 5.1.5  Copyright (C) 1994-2012 Lua.org, PUC-Rio [Lua 5.1.5  Copyright (C) 1994-2012 Lua.org, PUC-Rio] (/usr/bin/lua5.1), lua5.4=Lua 5.4.8  Copyright (C) 1994-2025 Lua.org, PUC-Rio [Lua 5.4.8  Copyright (C) 1994-2025 Lua.org, PUC-Rio] (/usr/local/bin/lua5.4), luarocks=Usage: luarocks [-h] [--version] [--dev] [--server <server>] [Usage: luarocks [-h] [--version] [--dev] [--server <server>]] (/usr/local/bin/luarocks), go=go version go1.27.1 linux/amd64 [go version go1.27.1 linux/amd64] (/usr/local/go/bin/go), perl=5.40.1 [5.40.1] (/usr/bin/perl)
+tools: cargo=cargo 1.100.1 (3acc79c0c 2026-11-05), node=v24.21.0, pnpm=12.10.1, adb=Android Debug Bridge version 1.0.41, docker=Docker version 29.1.3, build 29.1.3-0ubuntu4.1, git=git version 2.53.0, gh=gh version 2.103.3 (2026-10-26), claude=2.1.282 (Claude Code)
+apps: chrome:(absent), edge:(absent), firefox:(absent), wps:(absent), libreoffice:(absent), 7zip:(absent), notepad++:(absent), powertoys:(absent), sunlogin:(absent), todesk:(absent), wechat:(absent), dingtalk:(absent), wecom:(absent), ime:(absent), potplayer:(absent), vlc:(absent), vscode:(absent), adobe:(absent), office:(absent)
+package managers: apt=apt 3.2.1 (amd64) (2345 installed), snap=snap          2.77.1+ubuntu26.04.2, cargo=cargo 1.100.1 (3acc79c0c 2026-11-05), pip=pip 26.2.2 from /home/cui/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/site-packages/pip (python 3.14), pipx=1.8.0, npm=11.19.0, pnpm=12.10.1, yarn=
+gateways: (none)
+caps: [cc:clang++-21.1,cc:clang-21.1,cc:cmake-4.2,cc:dotnet-10.0,cc:g++-15.2,cc:gcc-15.2,cc:go-1.27,cc:javac-21.0,cc:make-4.4,cc:ninja-1.13,cc:python-3.14,cc:python3-3.14,cc:rustc-1.100,clang,clang++,cmake,dotnet,g++,gcc,go,gradle,javac,lang:dart-3.10,lang:go-1.27,lang:java-21.0,lang:lua-5.4,lang:lua5.1-5.1,lang:lua5.4-5.4,lang:node-24.21,lang:perl-5.40,lang:python-3.14,lang:python3-3.14,make,ninja,pkg:apt,pkg:cargo,pkg:npm,pkg:pip,pkg:pipx,pkg:pnpm,pkg:snap,pkg:yarn,python,python3,rustc]
+
+{"host":"local","hardware":{"cpu_model":"Intel(R) Core(TM) i9-10880H CPU @ 2.30GHz","cpu_cores":"14","cpu_arch":"x86_64","mem_total":"48207108 kB","mem_avail":"40021476 kB","disks":[{"mount":"/","total":"1.5T","avail":"437G"},{"mount":"/boot","total":"2.0G","avail":"1.7G"},{"mount":"/boot/efi","total":"1.1G","avail":"1.1G"}],"gpu":null,"product":"Standard PC (Q35 + ICH9, 2009)","os":"Ubuntu 26.04.1 LTS"},"compilers":[{"name":"gcc","version":"gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0","path":"/usr/bin/gcc"},{"name":"g++","version":"g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0","path":"/usr/bin/g++"},{"name":"clang","version":"Ubuntu clang version 21.1.8 (6ubuntu1)","path":"/usr/bin/clang"},{"name":"clang++","version":"Ubuntu clang version 21.1.8 (6ubuntu1)","path":"/usr/bin/clang++"},{"name":"javac","version":"javac 21.0.13.1","path":"/usr/bin/javac"},{"name":"rustc","version":"rustc 1.100.1 (20ddd0171 2026-11-25)","path":"/home/cui/.cargo/bin/rustc"},{"name":"python","version":"Python 3.14.9","path":"/home/cui/.hermes/tools/python-3.14.9+20261021-linux-x64/bin/python"},{"name":"python3","version":"Python 3.14.9","path":"/home/cui/.hermes/tools/python-3.14.9+20261021-linux-x64/bin/python3"},{"name":"dotnet","version":"10.0.401","path":"/usr/local/share/dotnet/dotnet"},{"name":"make","version":"GNU Make 4.4.1","path":"/usr/bin/make"},{"name":"cmake","version":"cmake version 4.2.3","path":"/usr/bin/cmake"},{"name":"ninja","version":"1.13.2","path":"/usr/bin/ninja"},{"name":"gradle","version":"","path":"/home/cui/.sdkman/candidates/gradle/current/bin/gradle"},{"name":"go","version":"go version go1.27.1 linux/amd64","path":"/usr/local/go/bin/go"}],"runtimes":[{"name":"flutter","version":"","path":"/home/cui/.local/flutter/bin/flutter","manager":"","versions":[]},{"name":"python","version":"Python 3.14.9","path":"/home/cui/.hermes/tools/python-3.14.9+20261021-linux-x64/bin/python","manager":"","versions":["Python 3.14.9"]},{"name":"python3","version":"Python 3.14.9","path":"/home/cui/.hermes/tools/python-3.14.9+20261021-linux-x64/bin/python3","manager":"","versions":["Python 3.14.9"]},{"name":"node","version":"v24.21.0","path":"/usr/local/lib/nodejs/current/bin/node","manager":"","versions":["v24.21.0"]},{"name":"java","version":"openjdk 21.0.13.1 2026-11-17","path":"/usr/bin/java","manager":"","versions":["openjdk 21.0.13.1 2026-11-17"]},{"name":"dart","version":"Dart SDK version: 3.10.0 (stable) (Thu Nov 6 05:24:55 2025 -0800) on \"linux_x64\"","path":"/home/cui/.local/flutter/bin/dart","manager":"","versions":["Dart SDK version: 3.10.0 (stable) (Thu Nov 6 05:24:55 2025 -0800) on \"linux_x64\""]},{"name":"lua","version":"Lua 5.4.8  Copyright (C) 1994-2025 Lua.org, PUC-Rio","path":"/usr/local/bin/lua","manager":"","versions":["Lua 5.4.8  Copyright (C) 1994-2025 Lua.org, PUC-Rio"]},{"name":"lua5.1","version":"Lua 5.1.5  Copyright (C) 1994-2012 Lua.org, PUC-Rio","path":"/usr/bin/lua5.1","manager":"","versions":["Lua 5.1.5  Copyright (C) 1994-2012 Lua.org, PUC-Rio"]},{"name":"lua5.4","version":"Lua 5.4.8  Copyright (C) 1994-2025 Lua.org, PUC-Rio","path":"/usr/local/bin/lua5.4","manager":"","versions":["Lua 5.4.8  Copyright (C) 1994-2025 Lua.org, PUC-Rio"]},{"name":"luarocks","version":"Usage: luarocks [-h] [--version] [--dev] [--server <server>]","path":"/usr/local/bin/luarocks","manager":"","versions":["Usage: luarocks [-h] [--version] [--dev] [--server <server>]"]},{"name":"go","version":"go version go1.27.1 linux/amd64","path":"/usr/local/go/bin/go","manager":"","versions":["go version go1.27.1 linux/amd64"]},{"name":"perl","version":"5.40.1","path":"/usr/bin/perl","manager":"","versions":["5.40.1"]}],"tools":[{"name":"cargo","version":"cargo 1.100.1 (3acc79c0c 2026-11-05)","path":"/home/cui/.cargo/bin/cargo"},{"name":"node","version":"v24.21.0","path":"/usr/local/lib/nodejs/current/bin/node"},{"name":"pnpm","version":"12.10.1","path":"/home/cui/.local/bin/pnpm"},{"name":"adb","version":"Android Debug Bridge version 1.0.41","path":"/home/cui/android-sdk/platform-tools/adb"},{"name":"docker","version":"Docker version 29.1.3, build 29.1.3-0ubuntu4.1","path":"/usr/bin/docker"},{"name":"git","version":"git version 2.53.0","path":"/usr/bin/git"},{"name":"gh","version":"gh version 2.103.3 (2026-10-26)","path":"/usr/bin/gh"},{"name":"claude","version":"2.1.282 (Claude Code)","path":"/home/cui/.local/bin/claude"}],"apps":[{"app":"chrome","version":"","present":false,"detail":""},{"app":"edge","version":"","present":false,"detail":""},{"app":"firefox","version":"","present":false,"detail":""},{"app":"wps","version":"","present":false,"detail":""},{"app":"libreoffice","version":"","present":false,"detail":""},{"app":"7zip","version":"","present":false,"detail":""},{"app":"notepad++","version":"","present":false,"detail":""},{"app":"powertoys","version":"","present":false,"detail":""},{"app":"sunlogin","version":"","present":false,"detail":""},{"app":"todesk","version":"","present":false,"detail":""},{"app":"wechat","version":"","present":false,"detail":""},{"app":"dingtalk","version":"","present":false,"detail":""},{"app":"wecom","version":"","present":false,"detail":""},{"app":"ime","version":"","present":false,"detail":""},{"app":"potplayer","version":"","present":false,"detail":""},{"app":"vlc","version":"","present":false,"detail":""},{"app":"vscode","version":"","present":false,"detail":""},{"app":"adobe","version":"","present":false,"detail":""},{"app":"office","version":"","present":false,"detail":""}],"pkgmgrs":[{"pkgmgr":"apt","version":"apt 3.2.1 (amd64)","installed_count":2345,"registries":[]},{"pkgmgr":"snap","version":"snap          2.77.1+ubuntu26.04.2","installed_count":null,"registries":[]},{"pkgmgr":"cargo","version":"cargo 1.100.1 (3acc79c0c 2026-11-05)","installed_count":null,"registries":[]},{"pkgmgr":"pip","version":"pip 26.2.2 from /home/cui/.hermes/tools/python-3.14.9+20261021-linux-x64/lib/python3.14/site-packages/pip (python 3.14)","installed_count":null,"registries":[]},{"pkgmgr":"pipx","version":"1.8.0","installed_count":null,"registries":[]},{"pkgmgr":"npm","version":"11.19.0","installed_count":null,"registries":[]},{"pkgmgr":"pnpm","version":"12.10.1","installed_count":null,"registries":[]},{"pkgmgr":"yarn","version":"","installed_count":null,"registries":[]}],"gateways":[]}
+
+real	0m9.145s
+user	0m3.489s
+sys	0m1.382s
+rc=0
+
+=== same with FLEETD_PROBE_SCRIPT_TIMEOUT_SECS=1 (cap fires in the production entry)
+fleetd probe: local: bash /tmp/fleetd-discover-local-0.sh timed out after 1s, killed
+=== local capability profile [fresh] ===
+host local | os= | cpu= ( cores, ) | mem total= avail= | product=
+compilers: (none)
+runtimes: (none)
+tools: (none)
+apps: chrome:(absent), edge:(absent), firefox:(absent), wps:(absent), libreoffice:(absent), 7zip:(absent), notepad++:(absent), powertoys:(absent), sunlogin:(absent), todesk:(absent), wechat:(absent), dingtalk:(absent), wecom:(absent), ime:(absent), potplayer:(absent), vlc:(absent), vscode:(absent), adobe:(absent), office:(absent)
+package managers: (none)
+gateways: (none)
+caps: []
+
+{"host":"local","hardware":{"cpu_model":"","cpu_cores":"","cpu_arch":"","mem_total":"","mem_avail":"","disks":[],"gpu":null,"product":"","os":""},"compilers":[],"runtimes":[],"tools":[],"apps":[{"app":"chrome","version":"","present":false,"detail":""},{"app":"edge","version":"","present":false,"detail":""},{"app":"firefox","version":"","present":false,"detail":""},{"app":"wps","version":"","present":false,"detail":""},{"app":"libreoffice","version":"","present":false,"detail":""},{"app":"7zip","version":"","present":false,"detail":""},{"app":"notepad++","version":"","present":false,"detail":""},{"app":"powertoys","version":"","present":false,"detail":""},{"app":"sunlogin","version":"","present":false,"detail":""},{"app":"todesk","version":"","present":false,"detail":""},{"app":"wechat","version":"","present":false,"detail":""},{"app":"dingtalk","version":"","present":false,"detail":""},{"app":"wecom","version":"","present":false,"detail":""},{"app":"ime","version":"","present":false,"detail":""},{"app":"potplayer","version":"","present":false,"detail":""},{"app":"vlc","version":"","present":false,"detail":""},{"app":"vscode","version":"","present":false,"detail":""},{"app":"adobe","version":"","present":false,"detail":""},{"app":"office","version":"","present":false,"detail":""}],"pkgmgrs":[],"gateways":[]}
+
+real	0m1.047s
+user	0m0.417s
+sys	0m0.193s
+rc=0
+
+=== restore: resources profile local --fresh again with the default cap (2026-11-30T23:03:14Z)
+host local | os=Ubuntu 26.04.1 LTS | cpu=Intel(R) Core(TM) i9-10880H CPU @ 2.30GHz (14 cores, x86_64) | mem total=48207108 kB avail=39856596 kB | product=Standa
+compilers: gcc=gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, g++=g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0, clang=Ubuntu clang version 21.1.8 (6ubuntu1), clang++=Ubuntu clan
+caps: [cc:clang++-21.1,cc:clang-21.1,cc:cmake-4.2,cc:dotnet-10.0,cc:g++-15.2,cc:gcc-15.2,cc:go-1.27,cc:javac-21.0,cc:make-4.4,cc:ninja-1.13,cc:python-3.14,cc:py
+
+real	0m8.021s
+user	0m3.203s
+sys	0m1.123s
+rc=0

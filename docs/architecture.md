@@ -113,7 +113,7 @@ L0 领域模型  core（config/topology/agent/schedule/dispatcher/verdict）
 |---|---|---|---|
 | `core` | config、topology、agent 抽象、schedule 解析、dispatcher 决策、verdict 分类、gate、presence、executor、machine | 纯逻辑零 IO | 不碰 SQLite/网络/进程 |
 | `store` | ledger（SQLite 台账）、dispatch_io（派单副作用）、queue（任务队列）、oplog（操作日志）、notify（infra_down→ntfy 推送）、watch、resources | 持久化 + 写副作用 | 不做调度 |
-| `probe` | probe | 机器事实采集（清单式探测命令逐条 15s 帽，`FLEETD_PROBE_TIMEOUT_SECS` 覆盖；脚本面 run_bash_script/run_ps1_script 未加帽） | 不写台账 |
+| `probe` | probe | 机器事实采集（清单式探测命令逐条 15s 帽，`FLEETD_PROBE_TIMEOUT_SECS` 覆盖；脚本面 run_bash_script/run_ps1_script 脚本本体 120s 帽，`FLEETD_PROBE_SCRIPT_TIMEOUT_SECS` 覆盖，scp/收尾 ssh 仍 15s；超时=None 与主机不可达同义） | 不写台账 |
 | `register` | registry | ship 心跳登记/存活 | — |
 | `relay` | forward、relay | 任务队列投递/取件 | — |
 | `scheduler` | scheduler 循环、jobs、events、headless、pyhost、selfupdate（自我更新+6h auto_tick）、attach、infra（设施探测）、machines、review | 调度执行面 | 不装服务（归 service） |
