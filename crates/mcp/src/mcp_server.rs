@@ -858,7 +858,7 @@ impl FleetMcp {
                 let id: iroh::EndpointId = store::iroh::endpoint_get(&c, &q.host)?
                     .with_context(|| {
                         format!(
-                            "host {:?} has no registered EndpointId (needs a heartbeat first)",
+                            "host {:?} has no pinned EndpointId (pin it with fleetd iroh trust, config iroh_id or FLEETD_IROH_TRUST)",
                             q.host
                         )
                     })?

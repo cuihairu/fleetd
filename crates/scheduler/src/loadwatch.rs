@@ -425,6 +425,7 @@ mod tests {
             scratch: String::new(),
             cleanup_hours: 0,
             jump: String::new(),
+            iroh_id: None,
         };
         let hosts = vec![host("a"), host("b")];
         let (gated, caps) = dispatch_gates(&c, &hosts).unwrap();

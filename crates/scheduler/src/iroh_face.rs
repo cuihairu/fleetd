@@ -251,21 +251,76 @@ pub fn self_host() -> String {
     std::env::var("FLEETD_SELF_HOST").unwrap_or_else(|_| "local".into())
 }
 
-/// Whether a heartbeat's host claim may be registered as
-/// `host -> EndpointId`. A claim of our own name is not: an unconfigured
-/// peer (default `local`) and a hijack look the same, and either would map
-/// this ship's own name to a remote endpoint (observed on both ships,
-/// IROH-002). The claim is still trusted for every other name — an
-/// allowlist against the configured hosts is a follow-up (IROH-007).
-pub fn claim_registrable(claimed: &str, self_host: &str) -> bool {
-    claimed != self_host
+/// `(host, EndpointId)` pins declared by `FLEETD_IROH_TRUST`, the trust
+/// source for ships without a fleet.toml (work-runner runs the pair in its
+/// unit's `Environment=`). Shape: `host=<id>,host2=<id2>`; whitespace is
+/// ignored, entries without a parsable id are skipped with a note (a typo
+/// must not take the serve down, and must not be silent either).
+pub fn pins_from_env() -> Vec<(String, EndpointId)> {
+    parse_pins(&std::env::var("FLEETD_IROH_TRUST").unwrap_or_default())
+}
+
+/// `(host, EndpointId)` pins from fleet.toml: `[[hosts]]` entries carrying
+/// an optional `iroh_id`. Configured hosts without one pin nothing.
+pub fn config_pins(cfg: &fleetd_core::config::FleetConfig) -> Vec<(String, EndpointId)> {
+    cfg.hosts
+        .iter()
+        .filter_map(|h| {
+            let id = h.iroh_id.as_deref()?.trim();
+            if id.is_empty() {
+                return None;
+            }
+            match id.parse::<EndpointId>() {
+                Ok(id) => Some((h.name.clone(), id)),
+                Err(_) => {
+                    eprintln!("fleetd iroh: host {} has a malformed iroh_id, skipped", h.name);
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
+/// Parse the `host=<id>,…` pin list (the env shape; shared by tests).
+fn parse_pins(spec: &str) -> Vec<(String, EndpointId)> {
+    spec.split(',')
+        .filter_map(|entry| {
+            let (host, id) = entry.split_once('=')?;
+            let host = host.trim();
+            let id = id.trim();
+            if host.is_empty() || id.is_empty() {
+                return None;
+            }
+            match id.parse::<EndpointId>() {
+                Ok(id) => Some((host.to_string(), id)),
+                Err(_) => {
+                    eprintln!("fleetd iroh: FLEETD_IROH_TRUST entry {entry:?} has a malformed id, skipped");
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
+/// Write pins into the ledger (idempotent; a re-pin under a name replaces
+/// the id). Called at serve start from config + env, and by
+/// `fleetd iroh trust`. Returns the number of names pinned.
+pub fn apply_pins(c: &Db, pins: &[(String, EndpointId)]) -> Result<usize> {
+    let now = store::loadsample::now_secs();
+    for (host, id) in pins {
+        store::iroh::endpoint_pin(c, host, &id.to_string(), now)?;
+    }
+    Ok(pins.len())
 }
 
 /// The accept side's exec policy:
 ///
-/// 1. Known-peer gate — the EndpointId must be in `iroh_endpoints` (a
-///    heartbeat registered it). Strangers get [`EXEC_EXIT_REFUSED`], nothing
-///    runs. Identity here is TLS-verified by the handshake, not claimed.
+/// 1. Known-peer gate — the EndpointId must be *pinned* for some fleet
+///    host (`iroh_endpoints.pinned`, IROH-007). A heartbeat admits nobody;
+///    only an operator act (config `iroh_id`, `FLEETD_IROH_TRUST`,
+///    `fleetd iroh trust`) does. Strangers get [`EXEC_EXIT_REFUSED`],
+///    nothing runs. Identity here is TLS-verified by the handshake, not
+///    claimed.
 /// 2. Run locally through the HOSTRUN local face (`sh -c`, own process
 ///    group, deadline kill), honoring `workdir`.
 /// 3. Audit: events row + oplog file with the source peer in the output
@@ -281,9 +336,9 @@ pub fn default_exec_handler_with(open_ledger: LedgerOpener) -> Arc<ExecHandler> 
             Ok(c) => c,
             Err(e) => return ExecResult::refused(format!("ledger unavailable: {e:#}")),
         };
-        let known = store::iroh::endpoint_known(&c, &peer).unwrap_or(false);
-        if !known {
-            let msg = "unknown peer: endpoint id not registered by any heartbeat";
+        let pinned = store::iroh::endpoint_pinned(&c, &peer).unwrap_or(false);
+        if !pinned {
+            let msg = "unknown peer: endpoint id not pinned by any fleet host";
             audit(
                 &c,
                 &peer,
@@ -699,7 +754,7 @@ mod tests {
 
     fn register(opener: &LedgerOpener, id: EndpointId) {
         let c = opener().unwrap();
-        store::iroh::endpoint_upsert(&c, "work-runner", &id.to_string(), 1).unwrap();
+        store::iroh::endpoint_pin(&c, "work-runner", &id.to_string(), 1).unwrap();
     }
 
     /// (exit, audit subject) per exec audit row, oldest first.
@@ -1039,16 +1094,80 @@ mod tests {
     }
 
     #[test]
-    fn heartbeat_claim_of_the_self_name_is_not_registered() {
-        // Regression (IROH-002, seen live on both ships): an unconfigured
-        // peer sends host="local" and the ledger grew `local -> <peer id>`,
-        // remapping the ship's own name to a remote endpoint.
-        assert!(!claim_registrable("local", "local"));
-        assert!(!claim_registrable("work-runner", "work-runner"));
-        assert!(claim_registrable("work-runner", "local"));
-        assert!(claim_registrable("flagship", "local"));
-        // Every other name is still taken at face value (IROH-007 tracks
-        // the allowlist): the known-peer gate itself is by EndpointId.
-        assert!(claim_registrable("local", "flagship"));
+    fn trust_list_parses_pairs_and_skips_garbage() {
+        // FLEETD_IROH_TRUST shape: host=<id>,…; whitespace is tolerated,
+        // a malformed entry is skipped (never a silent trust, never a
+        // crash of the serve start).
+        let a: EndpointId = SecretKey::generate().public().into();
+        let b: EndpointId = SecretKey::generate().public().into();
+        let pins = parse_pins(&format!(" flagship = {a} , work-runner={b},bad,=x,y=not-an-id"));
+        assert_eq!(pins.len(), 2);
+        assert_eq!(pins[0], ("flagship".to_string(), a));
+        assert_eq!(pins[1], ("work-runner".to_string(), b));
+        assert!(parse_pins("").is_empty());
+    }
+
+    #[test]
+    fn config_pins_come_from_hosts_iroh_id_only() {
+        use fleetd_core::config::{FleetConfig, Host};
+        let a: EndpointId = SecretKey::generate().public().into();
+        let mut cfg: FleetConfig = toml::from_str(
+            r#"
+            [[hosts]]
+            name = "flagship"
+            ssh = "local"
+            [[hosts]]
+            name = "work-runner"
+            ssh = "work-runner"
+            iroh_id = "not-an-id"
+            [[hosts]]
+            name = "imac"
+            ssh = "imac"
+            "#,
+        )
+        .unwrap();
+        assert!(config_pins(&cfg).is_empty());
+        cfg.hosts[0].iroh_id = Some(a.to_string());
+        assert_eq!(config_pins(&cfg), vec![("flagship".to_string(), a)]);
+    }
+
+    #[test]
+    fn heartbeat_written_row_does_not_open_the_gate_anymore() {
+        // Regression (IROH-007): a pre-pin row — any heartbeat used to
+        // write one — admits nobody; the pin does.
+        let (_dir, opener) = tmp_ledger("unpinned-peer");
+        let stranger: EndpointId = SecretKey::generate().public().into();
+        {
+            let c = opener().unwrap();
+            c.execute(
+                "INSERT INTO iroh_endpoints (host, endpoint_id, added_at, last_seen_at, pinned)
+                 VALUES ('old-peer', ?1, 1, 1, 0)",
+                [&stranger.to_string()],
+            )
+            .unwrap();
+        }
+        let handler = default_exec_handler_with(opener.clone());
+        let res = handler(
+            stranger,
+            ExecRequest {
+                cmd: "echo should-not-run".into(),
+                timeout_ms: None,
+                workdir: None,
+            },
+        );
+        assert_eq!(res.exit, iroh_proto::EXEC_EXIT_REFUSED);
+        assert!(res.error.as_deref().unwrap().contains("not pinned"));
+        assert_eq!(res.stdout(), "");
+        register(&opener, stranger);
+        let res = handler(
+            stranger,
+            ExecRequest {
+                cmd: "echo now-pinned".into(),
+                timeout_ms: None,
+                workdir: None,
+            },
+        );
+        assert_eq!(res.exit, 0, "{:?}", res.error);
+        assert_eq!(res.stdout(), "now-pinned");
     }
 }

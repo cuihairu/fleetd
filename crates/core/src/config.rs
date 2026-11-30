@@ -28,6 +28,11 @@ pub struct Host {
     /// work-runner over its LAN at 0ms). Empty = direct connect.
     #[serde(default)]
     pub jump: String,
+    /// iroh EndpointId this host is trusted under (IROH-007 pin source;
+    /// public key, never a secret). Absent = this host pins nothing — the
+    /// exec face admits nobody claiming its name.
+    #[serde(default)]
+    pub iroh_id: Option<String>,
 }
 
 fn default_max_concurrent() -> usize {
@@ -311,6 +316,7 @@ mod tests {
             scratch: String::new(),
             cleanup_hours: 0,
             jump: String::new(),
+            iroh_id: None,
         }
     }
 

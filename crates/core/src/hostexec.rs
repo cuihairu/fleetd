@@ -216,6 +216,7 @@ pub fn local_host() -> Host {
         scratch: String::new(),
         cleanup_hours: 0,
         jump: String::new(),
+        iroh_id: None,
     }
 }
 
@@ -745,6 +746,7 @@ mod tests {
             scratch: String::new(),
             cleanup_hours: 0,
             jump: String::new(),
+            iroh_id: None,
         }
     }
 

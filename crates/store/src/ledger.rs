@@ -58,7 +58,7 @@ pub const META_SCHEMA_VERSION: &str = "schema_version";
 pub const META_SCHEMA_HISTORY: &str = "schema_history";
 
 /// Latest schema version this binary knows how to write and read.
-pub const SCHEMA_VERSION: i64 = 12;
+pub const SCHEMA_VERSION: i64 = 13;
 
 /// Baseline tables (schema v1). CREATE IF NOT EXISTS everywhere: v1 runs
 /// over both fresh databases and pre-versioning legacy databases, where the
@@ -376,6 +376,20 @@ fn m12_iroh_endpoints(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// IROH-007 v13: iroh_endpoints.pinned — trust becomes an operator act.
+/// Rows a heartbeat wrote before this version stay (history) but read as
+/// pinned = 0, so they resolve to nothing and admit nobody until a pin
+/// source (config `iroh_id`, FLEETD_IROH_TRUST, `fleetd iroh trust`) pins
+/// them again.
+fn m13_iroh_endpoint_pins(c: &Connection) -> Result<()> {
+    add_column_if_missing(
+        c,
+        "iroh_endpoints",
+        "pinned INTEGER NOT NULL DEFAULT 0",
+    )?;
+    Ok(())
+}
+
 /// JOB-PAYLOAD v9: the dispatches table carries the parsed env/data halves
 /// of the job payload trio as JSON (observability + machine consumption).
 /// NULL = the task book declared no trio (legacy shape).
@@ -479,6 +493,11 @@ static MIGRATIONS: &[Migration] = &[
         version: 12,
         description: "iroh_endpoints: EndpointId <-> host identity map (IROH-001)",
         up: m12_iroh_endpoints,
+    },
+    Migration {
+        version: 13,
+        description: "iroh_endpoints: pinned trust flag; heartbeat claims no longer write rows (IROH-007)",
+        up: m13_iroh_endpoint_pins,
     },
 ];
 
@@ -1891,6 +1910,31 @@ mod tests {
         assert!(cols.iter().any(|c| c == "env_spec"), "env_spec added: {cols:?}");
         assert!(cols.iter().any(|c| c == "data_spec"), "data_spec added: {cols:?}");
         assert_eq!(schema_version(&c).unwrap(), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn migration_v13_marks_heartbeat_written_rows_unpinned() {
+        // A v12-shaped table with a heartbeat-written row, then migrate:
+        // the row survives, reads pinned = 0, and the ALTER path is safe to
+        // replay over the pre-existing table.
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(crate::iroh::endpoints_ddl()).unwrap();
+        c.execute(
+            "INSERT INTO iroh_endpoints (host, endpoint_id, added_at, last_seen_at)
+             VALUES ('work-runner', 'abc', 1, 1)",
+            [],
+        )
+        .unwrap();
+        migrate(&c).unwrap();
+        migrate(&c).unwrap();
+        assert_eq!(schema_version(&c).unwrap(), SCHEMA_VERSION);
+        let pinned: i64 = c
+            .query_row("SELECT pinned FROM iroh_endpoints WHERE host = 'work-runner'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(pinned, 0);
+        assert_eq!(crate::iroh::endpoint_get(&c, "work-runner").unwrap(), None);
     }
 
     #[test]

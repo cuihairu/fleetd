@@ -173,15 +173,19 @@ fn detect_os(h: &Host) -> Result<String> {
 /// Show fleet status: per host running/max, and the pick result. The LOAD
 /// column shows the LOADGUARD-001 gate word (numeric load lives in
 /// `fleetd load`).
-/// Start the flagship-side iroh accept face (IROH-001 hb, IROH-002 exec).
-/// The endpoint and its accept loop live on a dedicated thread with its
-/// own tokio runtime; on each hb envelope we register the sender's
-/// EndpointId in the ledger and feed the event body through the same ingest
-/// used by the HTTP fallback — one ledger path, two transports. Exec
-/// requests from registered peers run locally through the default policy.
-/// Exporting the endpoint handle for `close()` is deferred to serve
-/// shutdown (the process owns the thread's lifetime today).
-fn start_iroh_face() {
+/// Start the flagship-side iroh accept face (IROH-001 hb, IROH-002 exec,
+/// IROH-007 pinned trust). The endpoint and its accept loop live on a
+/// dedicated thread with its own tokio runtime. Trust is pinned first:
+/// fleet.toml `[[hosts]] iroh_id` ∪ `FLEETD_IROH_TRUST` are written into the
+/// ledger, and only a heartbeat whose (host, EndpointId) matches a pin
+/// exactly refreshes it and has its event body ingested (same ingest as the
+/// HTTP fallback — one ledger path, two transports). Any other claim is
+/// recorded as `iroh.unknown_peer_claim` and dropped: before IROH-007 a
+/// stranger's heartbeat both mapped its chosen name to its own key and fed
+/// the events stream. Exec requests from pinned peers run locally through
+/// the default policy. Exporting the endpoint handle for `close()` is
+/// deferred to serve shutdown (the process owns the thread's lifetime).
+fn start_iroh_face(cfg: Option<&FleetConfig>) {
     let secret = match scheduler::iroh_face::load_or_create_secret(
         &scheduler::iroh_face::secret_file_path(),
     ) {
@@ -191,7 +195,18 @@ fn start_iroh_face() {
             return;
         }
     };
-    let self_host = scheduler::iroh_face::self_host();
+    // Pin sources → ledger (idempotent; a re-pin replaces the id).
+    let mut pins = scheduler::iroh_face::pins_from_env();
+    if let Some(cfg) = cfg {
+        pins.extend(scheduler::iroh_face::config_pins(cfg));
+    }
+    match store::ledger::open() {
+        Ok(c) => match scheduler::iroh_face::apply_pins(&c, &pins) {
+            Ok(n) => eprintln!("fleetd iroh face: {n} pinned peer(s) from config/env"),
+            Err(e) => eprintln!("fleetd iroh face: pin apply failed: {e:#}"),
+        },
+        Err(e) => eprintln!("fleetd iroh face: ledger open for pins failed: {e:#}"),
+    }
     let on_hb = std::sync::Arc::new(
         move |env: fleetd_core::iroh_proto::HbEnvelope, remote: iroh::EndpointId| {
             let now = store::loadsample::now_secs();
@@ -202,20 +217,21 @@ fn start_iroh_face() {
                     return;
                 }
             };
-            // A peer claiming OUR name is not registered: an unconfigured
-            // ship sends the placeholder `local` (observed on both ships,
-            // IROH-002) and a hijack would look the same — either way the
-            // row would map this ship's own name to a remote endpoint.
-            if scheduler::iroh_face::claim_registrable(&env.host, &self_host) {
-                if let Err(e) = store::iroh::endpoint_upsert(&c, &env.host, &remote.to_string(), now)
-                {
-                    eprintln!("fleetd iroh hb: endpoint register failed: {e:#}");
-                }
-            } else {
-                eprintln!(
-                    "fleetd iroh hb: {remote} claims self name {:?}, endpoint not registered",
-                    env.host
+            // Only an exact pin match (name AND key) refreshes and is heard.
+            // Everything else is noted and dropped — never registered.
+            let matched = store::iroh::endpoint_note_seen(&c, &env.host, &remote.to_string(), now)
+                .unwrap_or(false);
+            if !matched {
+                let note = format!("host={:?} endpoint={remote}", env.host);
+                let _ = store::ledger::record_event(
+                    &c,
+                    "local",
+                    "iroh.unknown_peer_claim",
+                    None,
+                    Some(&note),
                 );
+                eprintln!("fleetd iroh hb: {remote} claims {:?}, no pin matches — dropped", env.host);
+                return;
             }
             let body = match serde_json::to_string(&env.event) {
                 Ok(b) => b,
@@ -317,8 +333,42 @@ fn iroh_cli(args: &[String], cfg: Option<&FleetConfig>) -> Result<()> {
         }
         "peers" => {
             let c = ledger::open()?;
-            for (host, id, seen) in store::iroh::endpoint_list(&c)? {
-                println!("{host:<16} {id}  last_seen={seen}");
+            println!("{:16} {:8} {:66} {}", "HOST", "PINNED", "ENDPOINT", "LAST_SEEN");
+            for (host, id, seen, pinned) in store::iroh::endpoint_list(&c)? {
+                println!(
+                    "{host:<16} {:8} {id}  last_seen={seen}",
+                    if pinned { "yes" } else { "no" }
+                );
+            }
+        }
+        // IROH-007: pinning is the only way a peer becomes trusted (the
+        // same write the serve start applies from config/env). `--unpin`
+        // withdraws the trust; the row stays as history.
+        "trust" => {
+            let c = ledger::open()?;
+            match args.get(3).map(String::as_str) {
+                Some("--unpin") => {
+                    let host = args
+                        .get(4)
+                        .context("usage: fleetd iroh trust --unpin <host>")?;
+                    if store::iroh::endpoint_unpin(&c, host)? {
+                        println!("unpinned {host}");
+                    } else {
+                        println!("{host} was not pinned");
+                    }
+                }
+                Some(host) => {
+                    let id: iroh::EndpointId = args
+                        .get(5)
+                        .context("usage: fleetd iroh trust <host> <endpoint-id>")?
+                        .parse()
+                        .context("invalid endpoint id")?;
+                    let n = scheduler::iroh_face::apply_pins(&c, &[(host.to_string(), id)])?;
+                    println!("pinned {host} -> {id} ({n} name)");
+                }
+                None => anyhow::bail!(
+                    "usage: fleetd iroh trust <host> <endpoint-id> | fleetd iroh trust --unpin <host>"
+                ),
             }
         }
         "hb-send" => {
@@ -414,7 +464,7 @@ fn iroh_cli(args: &[String], cfg: Option<&FleetConfig>) -> Result<()> {
                         let c = ledger::open().context("ledger required to resolve a host name")?;
                         let id = store::iroh::endpoint_get(&c, target)?.with_context(|| {
                             format!(
-                                "unknown host {target:?}: no EndpointId registered (hb-send first)"
+                                "unknown host {target:?}: no pinned EndpointId (fleetd iroh trust first)"
                             )
                         })?;
                         id.parse().context("ledger holds a malformed endpoint id")?
@@ -494,7 +544,7 @@ fn iroh_cli(args: &[String], cfg: Option<&FleetConfig>) -> Result<()> {
                 );
             }
         }
-        other => anyhow::bail!("unknown iroh subcommand `{other}` (id|peers|hb-send|exec|status)"),
+        other => anyhow::bail!("unknown iroh subcommand `{other}` (id|peers|hb-send|exec|trust|status)"),
     }
     Ok(())
 }
@@ -3895,14 +3945,16 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
     // explicit user intent behind the dashboard face (FLEETD-DASHBOARD-001,
     // bind="0.0.0.0:3790" for ZT-net boards) — plain `serve` must not lose
     // it just because --http is absent (regression caught live 2026-11-29).
+    let serve_cfg = FleetConfig::load(None).ok();
     let http = args.iter().any(|a| a == "--http")
-        || FleetConfig::load(None)
-            .ok()
-            .and_then(|c| c.serve.bind)
-            .is_some();
+        || serve_cfg
+            .as_ref()
+            .map(|c| c.serve.bind.is_some())
+            .unwrap_or(false);
     // IROH-001: flagship-side iroh accept face (best effort — a failed bind
     // never takes serve down; HTTP fallback keeps the fleet on its feet).
-    start_iroh_face();
+    // IROH-007: the config is also a pin source (`[[hosts]] iroh_id`).
+    start_iroh_face(serve_cfg.as_ref());
     #[cfg(unix)]
     {
         if http {

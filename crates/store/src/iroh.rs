@@ -1,4 +1,4 @@
-//! EndpointId ↔ host mapping (IROH-001, schema v12).
+//! EndpointId ↔ host mapping (IROH-001, schema v12; pinned trust v13).
 //!
 //! Why a dedicated table instead of reusing `resources`: the resources face
 //! is a *sampling* surface — rows carry volatile probe output with freshness
@@ -8,9 +8,17 @@
 //! lifecycles: probes expire, identities persist. So this table keeps one
 //! row per fleet host, PK = host name.
 //!
+//! Trust is *pinned* (IROH-007): a row counts only when `pinned = 1`, and
+//! only the pin sources write that flag — fleet.toml `[[hosts]] iroh_id`,
+//! `FLEETD_IROH_TRUST` at serve start, or `fleetd iroh trust`. A heartbeat
+//! can refresh `last_seen_at` of a pinned row whose (host, id) it matches
+//! exactly; it can never create a row or change a mapping. Before v13 any
+//! heartbeat claimed any name and the first claim admitted the caller to
+//! the exec face — see the IROH-002 acceptance notes.
+//!
 //! Secrets never land here: the table stores peers' *public* EndpointIds
 //! only. Each node's own secret key stays in a local file (see
-//! `fleetd_core::iroh_face`), never in the ledger.
+//! `scheduler::iroh_face`), never in the ledger.
 
 use anyhow::Result;
 use rusqlite::Connection;
@@ -24,22 +32,48 @@ pub fn endpoints_ddl() -> &'static str {
     );"
 }
 
-/// Register/refresh a host's EndpointId (idempotent; refreshes last_seen).
-pub fn endpoint_upsert(c: &Connection, host: &str, endpoint_id: &str, now: i64) -> Result<()> {
+/// Pin a host's EndpointId (idempotent). A re-pin under the same name
+/// replaces the id: the name follows the operator's pin, never a peer's
+/// claim. Pin sources: config/env at serve start, `fleetd iroh trust`.
+pub fn endpoint_pin(c: &Connection, host: &str, endpoint_id: &str, now: i64) -> Result<()> {
     c.execute(
-        "INSERT INTO iroh_endpoints (host, endpoint_id, added_at, last_seen_at)
-         VALUES (?1, ?2, ?3, ?3)
+        "INSERT INTO iroh_endpoints (host, endpoint_id, added_at, last_seen_at, pinned)
+         VALUES (?1, ?2, ?3, ?3, 1)
          ON CONFLICT(host) DO UPDATE SET
              endpoint_id = excluded.endpoint_id,
-             last_seen_at = excluded.last_seen_at",
+             last_seen_at = excluded.last_seen_at,
+             pinned = 1",
         rusqlite::params![host, endpoint_id, now],
     )?;
     Ok(())
 }
 
-/// Look up a host's EndpointId.
+/// Drop the pin under `host` (the row keeps its history, `pinned = 0`).
+/// Returns true when a pinned row was unpinned.
+pub fn endpoint_unpin(c: &Connection, host: &str) -> Result<bool> {
+    let n = c.execute(
+        "UPDATE iroh_endpoints SET pinned = 0 WHERE host = ?1 AND pinned = 1",
+        rusqlite::params![host],
+    )?;
+    Ok(n > 0)
+}
+
+/// A heartbeat claiming `(host, id)`: refresh `last_seen_at` only when a
+/// pinned row matches BOTH name and id. Returns true when refreshed. A
+/// stranger's claim — unknown name, or a pinned name with another id —
+/// writes nothing here; the caller records it as an event.
+pub fn endpoint_note_seen(c: &Connection, host: &str, endpoint_id: &str, now: i64) -> Result<bool> {
+    let n = c.execute(
+        "UPDATE iroh_endpoints SET last_seen_at = ?3
+         WHERE host = ?1 AND endpoint_id = ?2 AND pinned = 1",
+        rusqlite::params![host, endpoint_id, now],
+    )?;
+    Ok(n > 0)
+}
+
+/// Look up a pinned host's EndpointId.
 pub fn endpoint_get(c: &Connection, host: &str) -> Result<Option<String>> {
-    let mut st = c.prepare("SELECT endpoint_id FROM iroh_endpoints WHERE host = ?1")?;
+    let mut st = c.prepare("SELECT endpoint_id FROM iroh_endpoints WHERE host = ?1 AND pinned = 1")?;
     let mut rows = st.query([host])?;
     match rows.next()? {
         Some(r) => Ok(Some(r.get(0)?)),
@@ -47,27 +81,32 @@ pub fn endpoint_get(c: &Connection, host: &str) -> Result<Option<String>> {
     }
 }
 
-/// All registered (host, endpoint_id, last_seen_at) rows, host-ordered.
-pub fn endpoint_list(c: &Connection) -> Result<Vec<(String, String, i64)>> {
+/// All rows as (host, endpoint_id, last_seen_at, pinned), host-ordered.
+pub fn endpoint_list(c: &Connection) -> Result<Vec<(String, String, i64, bool)>> {
     let mut st = c.prepare(
-        "SELECT host, endpoint_id, last_seen_at FROM iroh_endpoints ORDER BY host",
+        "SELECT host, endpoint_id, last_seen_at, pinned FROM iroh_endpoints ORDER BY host",
     )?;
     let rows = st
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0)))?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(rows)
 }
 
-/// Known-peer gate for the exec face (IROH-002): has this EndpointId ever
-/// been registered (via heartbeat ingest) by any fleet host?
-pub fn endpoint_known(c: &Connection, endpoint_id: &str) -> Result<bool> {
-    let mut st = c.prepare("SELECT 1 FROM iroh_endpoints WHERE endpoint_id = ?1 LIMIT 1")?;
+/// Known-peer gate for the exec face (IROH-002, pinned since IROH-007): is
+/// this EndpointId the pinned id of any fleet host? Only the holder of
+/// that key is admitted; a heartbeat alone admits nobody.
+pub fn endpoint_pinned(c: &Connection, endpoint_id: &str) -> Result<bool> {
+    let mut st = c.prepare(
+        "SELECT 1 FROM iroh_endpoints WHERE endpoint_id = ?1 AND pinned = 1 LIMIT 1",
+    )?;
     Ok(st.exists(rusqlite::params![endpoint_id])?)
 }
 
-/// Reverse lookup: which fleet host registered this EndpointId.
+/// Reverse lookup: which fleet host has this EndpointId pinned.
 pub fn endpoint_host(c: &Connection, endpoint_id: &str) -> Result<Option<String>> {
-    let mut st = c.prepare("SELECT host FROM iroh_endpoints WHERE endpoint_id = ?1 LIMIT 1")?;
+    let mut st = c.prepare(
+        "SELECT host FROM iroh_endpoints WHERE endpoint_id = ?1 AND pinned = 1 LIMIT 1",
+    )?;
     let mut rows = st.query([endpoint_id])?;
     match rows.next()? {
         Some(r) => Ok(Some(r.get(0)?)),
@@ -87,35 +126,84 @@ mod tests {
     }
 
     #[test]
-    fn upsert_get_list_roundtrip() {
+    fn pin_get_list_roundtrip() {
         let c = mem();
-        endpoint_upsert(&c, "work-runner", "abc123", 1000).unwrap();
-        endpoint_upsert(&c, "flagship", "fff000", 1001).unwrap();
+        endpoint_pin(&c, "work-runner", "abc123", 1000).unwrap();
+        endpoint_pin(&c, "flagship", "fff000", 1001).unwrap();
         assert_eq!(endpoint_get(&c, "work-runner").unwrap().as_deref(), Some("abc123"));
         assert_eq!(endpoint_get(&c, "nope").unwrap(), None);
-        // Re-register with a new id: update, not duplicate.
-        endpoint_upsert(&c, "work-runner", "abc999", 2000).unwrap();
+        // Re-pin with a new id: the name follows the operator's pin.
+        endpoint_pin(&c, "work-runner", "abc999", 2000).unwrap();
         let all = endpoint_list(&c).unwrap();
         assert_eq!(all.len(), 2);
-        let wr = all.iter().find(|(h, _, _)| h == "work-runner").unwrap();
+        let wr = all.iter().find(|(h, _, _, _)| h == "work-runner").unwrap();
         assert_eq!(wr.1, "abc999");
         assert_eq!(wr.2, 2000);
+        assert!(wr.3);
         // Host ordering is stable.
         assert_eq!(all[0].0, "flagship");
+        // Unpin keeps the row, drops the trust.
+        assert!(endpoint_unpin(&c, "work-runner").unwrap());
+        assert!(!endpoint_unpin(&c, "work-runner").unwrap());
+        assert_eq!(endpoint_get(&c, "work-runner").unwrap(), None);
+        assert!(!endpoint_pinned(&c, "abc999").unwrap());
+        assert_eq!(endpoint_list(&c).unwrap().len(), 2);
     }
 
     #[test]
-    fn known_and_host_lookup_by_endpoint_id() {
+    fn heartbeat_only_refreshes_an_exact_pinned_match() {
         let c = mem();
-        assert!(!endpoint_known(&c, "abc123").unwrap());
+        endpoint_pin(&c, "work-runner", "abc123", 1000).unwrap();
+        // Exact match: refreshed.
+        assert!(endpoint_note_seen(&c, "work-runner", "abc123", 1500).unwrap());
+        assert_eq!(endpoint_get(&c, "work-runner").unwrap().as_deref(), Some("abc123"));
+        assert_eq!(endpoint_list(&c).unwrap()[0].2, 1500);
+        // A pinned name with another id: no overwrite, no refresh.
+        assert!(!endpoint_note_seen(&c, "work-runner", "evil99", 1600).unwrap());
+        assert_eq!(endpoint_get(&c, "work-runner").unwrap().as_deref(), Some("abc123"));
+        assert_eq!(endpoint_list(&c).unwrap()[0].2, 1500);
+        // An unknown name: nothing is created.
+        assert!(!endpoint_note_seen(&c, "stranger", "str1", 1700).unwrap());
+        assert_eq!(endpoint_list(&c).unwrap().len(), 1);
+        assert!(!endpoint_pinned(&c, "str1").unwrap());
+        assert!(!endpoint_pinned(&c, "evil99").unwrap());
+    }
+
+    #[test]
+    fn gate_and_host_lookup_by_endpoint_id() {
+        let c = mem();
+        assert!(!endpoint_pinned(&c, "abc123").unwrap());
         assert_eq!(endpoint_host(&c, "abc123").unwrap(), None);
-        endpoint_upsert(&c, "work-runner", "abc123", 1000).unwrap();
-        assert!(endpoint_known(&c, "abc123").unwrap());
+        endpoint_pin(&c, "work-runner", "abc123", 1000).unwrap();
+        assert!(endpoint_pinned(&c, "abc123").unwrap());
         assert_eq!(
             endpoint_host(&c, "abc123").unwrap().as_deref(),
             Some("work-runner")
         );
         // Exact match only: a prefix is a stranger.
-        assert!(!endpoint_known(&c, "abc12").unwrap());
+        assert!(!endpoint_pinned(&c, "abc12").unwrap());
+    }
+
+    #[test]
+    fn legacy_unpinned_rows_are_not_trust() {
+        // A pre-v13 row (heartbeat-written, pinned = 0 by the column
+        // default) resolves to nothing and admits nobody.
+        let c = mem();
+        c.execute(
+            "INSERT INTO iroh_endpoints (host, endpoint_id, added_at, last_seen_at)
+             VALUES ('old-peer', 'old1', 1, 1)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(endpoint_get(&c, "old-peer").unwrap(), None);
+        assert!(!endpoint_pinned(&c, "old1").unwrap());
+        assert!(!endpoint_note_seen(&c, "old-peer", "old1", 2).unwrap());
+        let all = endpoint_list(&c).unwrap();
+        assert_eq!(all.len(), 1);
+        assert!(!all[0].3);
+        // Pinning it is an operator act, and then it counts.
+        endpoint_pin(&c, "old-peer", "old1", 3).unwrap();
+        assert!(endpoint_pinned(&c, "old1").unwrap());
+        assert_eq!(endpoint_list(&c).unwrap().len(), 1);
     }
 }
