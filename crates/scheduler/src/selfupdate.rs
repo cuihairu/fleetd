@@ -304,9 +304,12 @@ pub fn update_remote_linux(host: &str, restart: bool) -> Result<(String, String)
         // Kill then relaunch detached; the SSH session must not own the
         // process, hence setsid + nohup + redirect. Same LD_LIBRARY_PATH
         // injection, or the new exec dies where the version probe did.
+        // The serve log lands in the fleetd home (truncated per launch):
+        // the iroh face prints its bound sockets there, and a remote ship
+        // has no journald unit to read them from (IROH-002).
         script.push_str(&format!(
             "; pkill -x fleetd; sleep 1; \
-             {ld} setsid nohup {dir}/fleetd serve --port 3790 --http >/dev/null 2>&1 & \
+             {ld} setsid nohup {dir}/fleetd serve --port 3790 --http >$HOME/{dir}/serve.log 2>&1 & \
              sleep 1; pgrep -x fleetd"
         ));
     }
@@ -447,7 +450,7 @@ pub fn rollback(host: &str, restart: bool) -> Result<()> {
                 sh(&format!(
                     "ssh -o BatchMode=yes {host} \
                      'pkill -x fleetd; sleep 1; {ld} setsid nohup {dir}/fleetd serve \
-                      --port 3790 --http >/dev/null 2>&1 & sleep 1; pgrep -x fleetd'"
+                      --port 3790 --http >$HOME/{dir}/serve.log 2>&1 & sleep 1; pgrep -x fleetd'"
                 ))?;
             }
         }
