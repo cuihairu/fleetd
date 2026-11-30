@@ -75,3 +75,14 @@
 - 新只读端点：GET /v1/queue（counts+active+dead+summary）、GET /v1/load（每主机最新样本+gate 词）；与既有读面同一 open 读策略，写面仍 loopback 门控
 - 30s 轮询（REFRESH_MS=30000），页头显示数据时间；Promise.allSettled 单端点挂不糊全板；HTML 全 esc() 转义
 - 视口两档：>640px 全列；≤640px 机器行塌缩（隐藏 fact 列）、席位格变窄、表格横向滚动
+
+## D-14 Job 载荷三件套 JOB-PAYLOAD（有效 2026-11-30）
+- Job 三件套定型 core/job.rs：TaskPayload(path/text/acceptance/baseline) + EnvSpec(runtime: Tmux|Container{image}|Vm{profile}|Native + repo + tools + host_constraints) + DataSpec(inputs/outputs/volumes/cred_refs)
+- 声明块在任务书头：env-repo/env-runtime/env-tools/env-host/data-input/data-output/data-volume/cred/baseline；语法沿用 acceptance: 的宽容口径（列表符/全角冒号/反引号），多值行累加
+- 派单前置闸在 dispatch() 入口（queue tick 与 dispatch-file 都过这里）：拒绝一次列出全部缺口（不是第一个），拒绝发生在任何席位被触碰之前
+- data.outputs × runtime 一致性：container/vm 任务声明产物但无 data-volume=拒绝（产物会随容器蒸发）；tmux/native 豁免（产物落 workspace checkout）
+- tools 校验器按 runtime 分派：container/vm 要求 name@version 钉版（镜像/快照预装必须可复现），tmux/native 裸名即可（活体探测归 SCM-ENV-001）
+- cred 只存引用并校验引用形状（短 key、无 ://、无空白）；值形状的字符串拒绝；真值检测归 VAULT-001
+- 旧任务书兼容：零三件套声明=Tmux+全放行+repo 从派单 repo 名猜（github.com/cuihairu/<repo>@main），acceptance 照旧解析——存量任务书与队列 inline brief 全部原语义流动
+- 落账：dispatches 表 v9 加 env_spec/data_spec JSON 列（守卫式 ALTER）；声明书存解析结果、旧书存 NULL、坏声明存 invalid: 拒绝文（台账留 why）
+- runtime 字 unknown 词=错误不降级（误声明 runtime 不得静默滑进跑不动的 tmux 席位）

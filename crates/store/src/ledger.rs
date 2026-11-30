@@ -58,7 +58,7 @@ pub const META_SCHEMA_VERSION: &str = "schema_version";
 pub const META_SCHEMA_HISTORY: &str = "schema_history";
 
 /// Latest schema version this binary knows how to write and read.
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 /// Baseline tables (schema v1). CREATE IF NOT EXISTS everywhere: v1 runs
 /// over both fresh databases and pre-versioning legacy databases, where the
@@ -344,6 +344,16 @@ fn m7_queue_persistence(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// JOB-PAYLOAD v9: the dispatches table carries the parsed env/data halves
+/// of the job payload trio as JSON (observability + machine consumption).
+/// NULL = the task book declared no trio (legacy shape).
+fn m9_dispatch_payload(c: &Connection) -> Result<()> {
+    for col in ["env_spec TEXT", "data_spec TEXT"] {
+        add_column_if_missing(c, "dispatches", col)?;
+    }
+    Ok(())
+}
+
 /// LOADGUARD-001 v8: water-level sample history. Raw rows keep 24 h,
 /// hourly rollups keep 7 d (retention enforced by store::loadsample on
 /// every write, not by the schema).
@@ -417,6 +427,11 @@ static MIGRATIONS: &[Migration] = &[
         version: 8,
         description: "load_samples: water-level history + hourly rollups (LOADGUARD-001)",
         up: m8_load_samples,
+    },
+    Migration {
+        version: 9,
+        description: "dispatches: env_spec/data_spec JSON columns (JOB-PAYLOAD trio)",
+        up: m9_dispatch_payload,
     },
 ];
 
@@ -792,15 +807,16 @@ fn close_dispatch(
     Ok(())
 }
 
-/// Resolve the TaskSpec for a dispatch tag. The tag may carry an inline
-/// `acceptance:` declaration (natural-language dispatches paste the whole
-/// task text as the tag), name a task file on disk (seat fire / relay queue
-/// pass full paths), or be a bare task-file name under the hermes scratch
-/// dir. Anything unreadable defaults to adversarial — the safe gate.
-fn task_spec_for_tag(tag: &str) -> fleetd_core::gate::TaskSpec {
-    use fleetd_core::gate::{parse_acceptance, TaskSpec};
-    if let Some(a) = parse_acceptance(tag) {
-        return TaskSpec { acceptance: a };
+/// Resolve the task text behind a dispatch tag: the tag itself when it
+/// looks like inline task text (carries declarations or many words), else a
+/// task file on disk (seat fire / relay queue pass full paths), else a bare
+/// task-file name under the hermes scratch dir. None = nothing readable.
+fn task_text_for_tag(tag: &str) -> Option<String> {
+    // any trio/acceptance declaration in the tag means the tag IS the text
+    let looks_inline = fleetd_core::gate::parse_acceptance(tag).is_some()
+        || !fleetd_core::job::declared_keys(tag).is_empty();
+    if looks_inline {
+        return Some(tag.to_string());
     }
     let candidates = [
         std::path::PathBuf::from(tag.trim()),
@@ -811,11 +827,46 @@ fn task_spec_for_tag(tag: &str) -> fleetd_core::gate::TaskSpec {
     for path in &candidates {
         if path.is_file() {
             if let Ok(text) = std::fs::read_to_string(path) {
-                return TaskSpec::from_task_text(&text);
+                return Some(text);
             }
         }
     }
+    None
+}
+
+/// Resolve the TaskSpec for a dispatch tag. The tag may carry an inline
+/// `acceptance:` declaration (natural-language dispatches paste the whole
+/// task text as the tag), name a task file on disk (seat fire / relay queue
+/// pass full paths), or be a bare task-file name under the hermes scratch
+/// dir. Anything unreadable defaults to adversarial — the safe gate.
+fn task_spec_for_tag(tag: &str) -> fleetd_core::gate::TaskSpec {
+    use fleetd_core::gate::{parse_acceptance, TaskSpec};
+    if let Some(a) = parse_acceptance(tag) {
+        return TaskSpec { acceptance: a };
+    }
+    if let Some(text) = task_text_for_tag(tag) {
+        return TaskSpec::from_task_text(&text);
+    }
     TaskSpec::default()
+}
+
+/// Resolve the full job payload trio for a dispatch tag (JOB-PAYLOAD):
+/// parse the task text's declaration block; the seat name doubles as the
+/// repo hint (seat == workspace == repo in the fleet convention).
+/// Ok(None) = the book declares no trio (legacy shape — nothing to store).
+/// Err = the book declares a broken trio — the dispatch() pre-gate refuses
+/// these before launch; the recorder keeps the error for the ledger.
+fn payload_for_tag(
+    tag: &str,
+    seat: &str,
+) -> Result<Option<fleetd_core::job::JobPayload>, String> {
+    let Some(text) = task_text_for_tag(tag) else {
+        return Ok(None);
+    };
+    if fleetd_core::job::declared_keys(&text).is_empty() {
+        return Ok(None);
+    }
+    fleetd_core::job::JobPayload::from_task_text(&text, Some(seat)).map(Some)
 }
 
 /// Register a dispatch so later events can be classified. The acceptance
@@ -840,15 +891,25 @@ pub fn record_dispatch(
     let captured = baseline
         .map(|b| b.to_string())
         .or_else(|| capture_seat_head(seat));
+    // Payload trio (JOB-PAYLOAD): declared books store their env/data
+    // halves as JSON for observability; legacy books store NULL. A broken
+    // trio stores the refusal text in env_spec — the ledger keeps the why.
+    let (env_spec, data_spec) = match payload_for_tag(tag, seat) {
+        Ok(Some(p)) => p.spec_json(),
+        Ok(None) => (None, None),
+        Err(why) => (Some(format!("invalid: {why}")), None),
+    };
     c.execute(
-        "INSERT INTO dispatches(seat,tag,fired_at,baseline_head,acceptance)
-         VALUES(?1,?2,?3,?4,?5)",
+        "INSERT INTO dispatches(seat,tag,fired_at,baseline_head,acceptance,env_spec,data_spec)
+         VALUES(?1,?2,?3,?4,?5,?6,?7)",
         rusqlite::params![
             seat,
             tag,
             ts,
             captured,
-            task_spec_for_tag(tag).acceptance.as_str()
+            task_spec_for_tag(tag).acceptance.as_str(),
+            env_spec,
+            data_spec
         ],
     )?;
     Ok(())
@@ -1271,7 +1332,8 @@ mod tests {
                 head_at_finish TEXT, open_at_finish INTEGER, dirty_at_finish INTEGER, note TEXT,
                 state TEXT NOT NULL DEFAULT 'active', acceptance TEXT,
                 evidence_path TEXT, review_note TEXT,
-                reject_count INTEGER NOT NULL DEFAULT 0);
+                reject_count INTEGER NOT NULL DEFAULT 0,
+                env_spec TEXT, data_spec TEXT);
              CREATE TABLE events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 ts INTEGER NOT NULL, seat TEXT NOT NULL, head TEXT,
@@ -1712,6 +1774,76 @@ mod tests {
         assert!(set_executor(&c, "boxcar", "").is_err());
         // The rejection must not have written a row.
         assert_eq!(executor_of(&c, "boxcar").unwrap(), "tmux");
+    }
+
+    // --- job payload trio (FLEETD-JOB-PAYLOAD, 2026-11-30) ---
+
+    #[test]
+    fn dispatch_payload_columns_carry_declared_trio_and_null_for_legacy() {
+        // a declared book: the tag IS inline text (any trio key flips the
+        // inline path), columns carry the parsed halves as JSON
+        let c = mem();
+        let tag = "do the thing\nenv-repo: github:cuihairu/boundless@main\n\
+                   data-input: /srv/seed.json\ndata-output: out/*.wasm\ncred: github-push\n";
+        record_dispatch(&c, "boundless", tag, None).unwrap();
+        let (env, data): (Option<String>, Option<String>) = c
+            .query_row(
+                "SELECT env_spec, data_spec FROM dispatches WHERE seat='boundless'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let env = env.expect("declared book stores env_spec");
+        assert!(env.contains("\"branch\":\"main\""), "{env}");
+        assert!(env.contains("\"runtime\":\"tmux\""), "{env}");
+        let data = data.expect("declared book stores data_spec");
+        assert!(data.contains("seed.json"), "{data}");
+        assert!(data.contains("github-push"), "{data}");
+
+        // a legacy book (no trio declarations): columns stay NULL, the row
+        // still records — the compatibility shape
+        let c2 = mem();
+        record_dispatch(&c2, "servify", "fix the login null check", None).unwrap();
+        let (env2, data2): (Option<String>, Option<String>) = c2
+            .query_row(
+                "SELECT env_spec, data_spec FROM dispatches WHERE seat='servify'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(env2.is_none() && data2.is_none(), "legacy book must store NULLs");
+
+        // a broken trio: the refusal lands in env_spec so the ledger keeps
+        // the why (the dispatch() pre-gate refuses these before launch)
+        let c3 = mem();
+        record_dispatch(&c3, "x", "t\nenv-repo: not a repo shape at all\n", None).unwrap();
+        let (env3, _): (Option<String>, Option<String>) = c3
+            .query_row(
+                "SELECT env_spec, data_spec FROM dispatches WHERE seat='x'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(env3.expect("refusal stored").starts_with("invalid: illegal env-repo"));
+    }
+
+    #[test]
+    fn migration_v9_adds_payload_columns() {
+        // fresh db takes the full v1..v9 path; the payload columns must be
+        // present at the head version (replay on a pre-v9 real ledger is
+        // covered live by add_column_if_missing's presence guard)
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        let cols: Vec<String> = c
+            .prepare("PRAGMA table_info(dispatches)")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(cols.iter().any(|c| c == "env_spec"), "env_spec added: {cols:?}");
+        assert!(cols.iter().any(|c| c == "data_spec"), "data_spec added: {cols:?}");
+        assert_eq!(schema_version(&c).unwrap(), SCHEMA_VERSION);
     }
 
     // --- adversarial review gate (FLEETD-GATE-001, 2026-11-28) ---

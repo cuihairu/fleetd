@@ -354,6 +354,15 @@ fn cleanup_local(scratch: &str, hours: u64) -> Result<()> {
 /// `extra_gated` carries LOADGUARD-001 hosts (paused/frozen water levels)
 /// to gate out on top of the disabled-seat list.
 fn dispatch(cfg: &FleetConfig, task_file: &str, repo: &str, extra_gated: &[String]) -> Result<()> {
+    // Job payload pre-gate (FLEETD-JOB-PAYLOAD): the trio must be complete
+    // BEFORE any seat is contacted — a seat must never idle on an
+    // incomplete job. Task books that declare none of the trio stay on the
+    // legacy default (Tmux + everything allowed), so old books and queue
+    // briefs keep flowing. The refusal lists every gap, not just the first.
+    let payload_text = std::fs::read_to_string(task_file)
+        .with_context(|| format!("read task file {task_file}"))?;
+    let _payload = fleetd_core::job::JobPayload::from_task_text(&payload_text, Some(repo))
+        .map_err(|why| anyhow::anyhow!("dispatch refused (job payload invalid): {why}"))?;
     // Gate check: a disabled seat must never receive dispatches (2026-11-26
     // falcon incident). The gate lives in the ledger keyed by seat name;
     // host name and seat name are the same identifier in this deployment.
