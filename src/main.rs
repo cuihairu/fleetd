@@ -417,28 +417,10 @@ fn iroh_cli(args: &[String], cfg: Option<&FleetConfig>) -> Result<()> {
                     Some(a) => Some(a.parse().context("invalid --addr (want ip:port)")?),
                     None => None,
                 };
-                let rt = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()?;
-                // Dial bounded: a peer that never answers must come back as
-                // "unreachable", not hang the CLI.
-                let dial = async {
-                    let ep = scheduler::iroh_face::build_endpoint(&secret).await?;
-                    ep.connect(
-                        scheduler::iroh_face::dial_addr(id, hint),
-                        fleetd_core::iroh_proto::ALPN_EXEC,
-                    )
-                    .await
-                    .map_err(|e| anyhow::anyhow!("{e:#}"))
-                };
-                let conn = match rt.block_on(async {
-                    tokio::time::timeout(std::time::Duration::from_secs(10), dial).await
-                }) {
-                    Ok(Ok(c)) => c,
-                    Ok(Err(e)) => anyhow::bail!("unreachable: {id}: {e:#}"),
-                    Err(_) => anyhow::bail!("unreachable: {id}: dial timed out after 10s (no --addr hint, relay disabled)"),
-                };
-                rt.block_on(async { scheduler::iroh_face::exec_roundtrip(&conn, &req).await })?
+                // Dial is bounded: a peer that never answers comes back as
+                // "unreachable", not a hung CLI, and never as success.
+                scheduler::iroh_face::exec_remote(&secret, id, hint, &req)
+                    .map_err(|e| anyhow::anyhow!("unreachable: {id}: {e:#}"))?
             };
             if json_out {
                 println!("{}", serde_json::to_string_pretty(&res)?);

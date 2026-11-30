@@ -876,26 +876,8 @@ impl FleetMcp {
                     }
                     _ => None,
                 };
-                let rt = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()?;
-                let dial = async {
-                    let ep = scheduler::iroh_face::build_endpoint(&secret).await?;
-                    ep.connect(
-                        scheduler::iroh_face::dial_addr(id, hint),
-                        fleetd_core::iroh_proto::ALPN_EXEC,
-                    )
-                    .await
-                    .map_err(|e| anyhow::anyhow!("{e:#}"))
-                };
-                let conn = match rt.block_on(async {
-                    tokio::time::timeout(std::time::Duration::from_secs(10), dial).await
-                }) {
-                    Ok(Ok(c)) => c,
-                    Ok(Err(e)) => anyhow::bail!("unreachable: {id}: {e:#}"),
-                    Err(_) => anyhow::bail!("unreachable: {id}: dial timed out after 10s"),
-                };
-                rt.block_on(async { scheduler::iroh_face::exec_roundtrip(&conn, &req).await })?
+                scheduler::iroh_face::exec_remote(&secret, id, hint, &req)
+                    .map_err(|e| anyhow::anyhow!("unreachable: {id}: {e:#}"))?
             };
             let mut v = serde_json::to_value(&res)?;
             v["via"] = serde_json::Value::String(via.into());

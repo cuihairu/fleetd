@@ -246,13 +246,38 @@ pub fn system_stdlib_dir() -> Option<String> {
     None
 }
 
+/// The `--restart` tail of a remote update/rollback script. Two shapes of
+/// remote ship: with a `fleetd.service` user unit (work-runner) the unit
+/// owns serve — restart it, and never pkill + relaunch by hand, because the
+/// unit auto-restarts whatever was killed and the hand-launched process
+/// becomes a SECOND serve on the same ledger and socket (observed live,
+/// IROH-002). Without a unit the relaunch is detached: the SSH session must
+/// not own the process, hence setsid + nohup + redirect (same
+/// LD_LIBRARY_PATH injection, or the new exec dies where the version probe
+/// did). The serve log lands in the fleetd home (truncated per launch): the
+/// iroh face prints its bound sockets there, and a bare process has no
+/// journald unit to read them from. Ends in `pgrep` so a dead serve fails
+/// the ssh round.
+fn remote_restart_script(dir: &str, ld: &str) -> String {
+    format!(
+        "if systemctl --user cat fleetd.service >/dev/null 2>&1; then \
+             systemctl --user restart fleetd.service; sleep 2; \
+         else \
+             pkill -x fleetd || true; sleep 1; \
+             {ld} setsid nohup {dir}/fleetd serve --port 3790 --http >$HOME/{dir}/serve.log 2>&1 & \
+             sleep 1; \
+         fi; pgrep -x fleetd"
+    )
+}
+
 /// Remote linux update: scp to an absolute `.new` path (sftp does not expand
 /// `$HOME` in target paths), ship the libpython dependency alongside, then
 /// one `set -e` ssh round keeps `.bak` and renames — a failing step aborts
 /// the whole chain and the ssh exit code carries the failure (a bare `;`
 /// chain once masked a rc=127 and left the ship half-updated, observed live).
-/// `--restart` bounces the bare `fleetd serve` process the way the ship runs
-/// it (observed: `/home/<user>/.fleetd/fleetd serve --port 3790`).
+/// `--restart` restarts the `fleetd.service` user unit when the ship has one
+/// (work-runner does), else bounces the bare `fleetd serve` process
+/// (observed: `/home/<user>/.fleetd/fleetd serve --port 3790`).
 pub fn update_remote_linux(host: &str, restart: bool) -> Result<(String, String)> {
     let active = built_binary();
     // Home-relative paths: sftp resolves them against the login dir and an
@@ -301,17 +326,7 @@ pub fn update_remote_linux(host: &str, restart: bool) -> Result<(String, String)
          {ld} {dir}/fleetd --version"
     );
     if restart {
-        // Kill then relaunch detached; the SSH session must not own the
-        // process, hence setsid + nohup + redirect. Same LD_LIBRARY_PATH
-        // injection, or the new exec dies where the version probe did.
-        // The serve log lands in the fleetd home (truncated per launch):
-        // the iroh face prints its bound sockets there, and a remote ship
-        // has no journald unit to read them from (IROH-002).
-        script.push_str(&format!(
-            "; pkill -x fleetd; sleep 1; \
-             {ld} setsid nohup {dir}/fleetd serve --port 3790 --http >$HOME/{dir}/serve.log 2>&1 & \
-             sleep 1; pgrep -x fleetd"
-        ));
+        script.push_str(&format!("; {}", remote_restart_script(dir, ld)));
     }
     let version_out = sh(&format!("ssh -o BatchMode=yes {host} '{script}'"))
         .with_context(|| format!("remote swap on {host}"))?;
@@ -442,17 +457,13 @@ pub fn rollback(host: &str, restart: bool) -> Result<()> {
         _ => {
             let dir = ".fleetd";
             let ld = "LD_LIBRARY_PATH=$HOME/.fleetd/runtime/lib";
-            let script =
+            let mut script =
                 format!("set -e; cp {dir}/fleetd.bak {dir}/fleetd; {ld} {dir}/fleetd --version");
+            if restart {
+                script.push_str(&format!("; {}", remote_restart_script(dir, ld)));
+            }
             sh(&format!("ssh -o BatchMode=yes {host} '{script}'"))
                 .with_context(|| format!("rollback on {host}"))?;
-            if restart {
-                sh(&format!(
-                    "ssh -o BatchMode=yes {host} \
-                     'pkill -x fleetd; sleep 1; {ld} setsid nohup {dir}/fleetd serve \
-                      --port 3790 --http >$HOME/{dir}/serve.log 2>&1 & sleep 1; pgrep -x fleetd'"
-                ))?;
-            }
         }
     }
     note("update_rollback", &format!("{host} restart={restart}"));
@@ -462,6 +473,19 @@ pub fn rollback(host: &str, restart: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_restart_prefers_the_unit_and_never_fails_on_pkill() {
+        let script = remote_restart_script(".fleetd", "LD_LIBRARY_PATH=$HOME/.fleetd/runtime/lib");
+        // Unit first: a pkill+relaunch next to a unit yields a second serve.
+        assert!(script.starts_with("if systemctl --user cat fleetd.service"));
+        assert!(script.contains("systemctl --user restart fleetd.service"));
+        assert!(script.contains("pkill -x fleetd || true"), "set -e must not abort on nothing to kill");
+        assert!(script.contains("setsid nohup .fleetd/fleetd serve --port 3790 --http"));
+        assert!(script.contains("LD_LIBRARY_PATH=$HOME/.fleetd/runtime/lib setsid"));
+        assert!(script.contains(">$HOME/.fleetd/serve.log"), "bare ships keep the serve log");
+        assert!(script.trim_end().ends_with("fi; pgrep -x fleetd"), "a dead serve fails the round");
+    }
 
     #[test]
     fn version_string_carries_hash_suffix() {

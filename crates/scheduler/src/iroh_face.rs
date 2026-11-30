@@ -21,7 +21,7 @@
 //! current-thread runtime, so the HTTP fallback world and the iroh world
 //! never share an executor.
 
-use std::{net::SocketAddr, path::Path, sync::Arc};
+use std::{net::SocketAddr, path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use iroh::{
@@ -182,6 +182,54 @@ pub async fn exec_roundtrip(conn: &Connection, req: &ExecRequest) -> Result<Exec
     write_frame(&mut send, &payload).await?;
     let raw = read_frame(&mut recv).await.context("read exec result")?;
     serde_json::from_slice(&raw).context("decode exec result")
+}
+
+/// How long the dialer waits for the peer's handshake before reporting
+/// `unreachable` (no relay: an absent peer is silence, not a refusal).
+pub const EXEC_DIAL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Dialer side in one call: build an endpoint, connect on the exec ALPN
+/// within [`EXEC_DIAL_TIMEOUT`], one roundtrip, done. The endpoint is kept
+/// alive until the stream finishes — a `Connection` does not outlive the
+/// `Endpoint` that opened it, and dropping the endpoint first kills the
+/// stream mid-read with "endpoint driver future was dropped" (observed
+/// live: dial in one block_on, roundtrip in the next).
+pub fn exec_remote(
+    secret: &SecretKey,
+    id: EndpointId,
+    hint: Option<SocketAddr>,
+    req: &ExecRequest,
+) -> Result<ExecResult> {
+    exec_remote_within(secret, id, hint, req, EXEC_DIAL_TIMEOUT)
+}
+
+/// [`exec_remote`] with an explicit dial bound (tests use a short one).
+pub fn exec_remote_within(
+    secret: &SecretKey,
+    id: EndpointId,
+    hint: Option<SocketAddr>,
+    req: &ExecRequest,
+    dial_timeout: Duration,
+) -> Result<ExecResult> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(async {
+        let ep = build_endpoint(secret).await?;
+        let conn = tokio::time::timeout(
+            dial_timeout,
+            ep.connect(dial_addr(id, hint), iroh_proto::ALPN_EXEC),
+        )
+        .await
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "dial timed out after {}ms (no --addr hint, relay disabled)",
+                dial_timeout.as_millis()
+            )
+        })?
+        .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        exec_roundtrip(&conn, req).await
+    })
 }
 
 /// Executes one exec request on this machine. Synchronous and blocking (up
@@ -481,7 +529,6 @@ pub fn spawn_accept_face(
 mod tests {
     use super::*;
     use std::path::PathBuf;
-    use std::time::Duration;
 
     fn tmp_key(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("fleetd-iroh-face-test-{tag}"));
@@ -746,6 +793,60 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(tmp_key("exec-server").parent().unwrap());
         let _ = std::fs::remove_dir_all(tmp_key("exec-client").parent().unwrap());
+    }
+
+    /// The dialer exactly as the CLI/MCP tool call it ([`exec_remote`]):
+    /// endpoint built, dialed, roundtrip, dropped — in that order. A split
+    /// "dial in one block_on, read in the next" dropped the endpoint first
+    /// and the stream died mid-read (caught live on work-runner, not by
+    /// the loopback test that kept the endpoint in scope).
+    #[test]
+    fn exec_remote_keeps_the_endpoint_alive_through_the_stream() {
+        let (dir, opener) = tmp_ledger("dialer");
+        let server_key = load_or_create_secret(&tmp_key("dial-server")).unwrap();
+        let client_key = load_or_create_secret(&tmp_key("dial-client")).unwrap();
+        register(&opener, client_key.public());
+        let face = spawn_accept_face_with(
+            server_key,
+            Arc::new(|_, _| {}),
+            default_exec_handler_with(opener.clone()),
+        );
+        let server_ep = face
+            .endpoint
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        let hint = server_ep
+            .bound_sockets()
+            .iter()
+            .find(|sa| sa.is_ipv4())
+            .copied()
+            .unwrap();
+        let req = ExecRequest {
+            cmd: "echo via-exec-remote".into(),
+            timeout_ms: None,
+            workdir: None,
+        };
+        let res = exec_remote(&client_key, server_ep.id(), Some(hint), &req).unwrap();
+        assert_eq!(res.exit, 0);
+        assert_eq!(res.stdout, "via-exec-remote");
+
+        // Nothing listening there: an explicit error, never a result.
+        let dead: SocketAddr = "127.0.0.1:1".parse().unwrap();
+        let err = exec_remote_within(
+            &client_key,
+            server_ep.id(),
+            Some(dead),
+            &req,
+            Duration::from_millis(1500),
+        )
+        .err()
+        .expect("unreachable peer must be an error");
+        assert!(format!("{err:#}").contains("timed out"), "{err:#}");
+        shutdown(face, server_ep);
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(tmp_key("dial-server").parent().unwrap());
+        let _ = std::fs::remove_dir_all(tmp_key("dial-client").parent().unwrap());
     }
 
     #[test]
