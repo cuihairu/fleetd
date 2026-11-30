@@ -19,7 +19,8 @@
 use anyhow::Result;
 use std::process::Command;
 
-use store::resources::{upsert, DeviceState, ResourceKind};
+use crate::device_caps;
+use store::resources::{set_caps, upsert, DeviceState, ResourceKind};
 
 /// Host OS flavor deciding which command syntax a probe uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,7 +93,13 @@ fn probe(host: &str, remote_cmd: &str) -> Option<String> {
 /// docker | podman | nerdctl(containerd) | incus(lxd). Aliases map onto the
 /// canonical label; rejected runtimes (vagrant/openstack) normalize to None.
 pub fn normalize_runtime(s: &str) -> Option<&'static str> {
-    match s.to_ascii_lowercase().split('(').next().unwrap_or("").trim() {
+    match s
+        .to_ascii_lowercase()
+        .split('(')
+        .next()
+        .unwrap_or("")
+        .trim()
+    {
         "docker" => Some("docker"),
         "podman" => Some("podman"),
         "nerdctl" | "containerd" => Some("nerdctl(containerd)"),
@@ -174,17 +181,16 @@ pub fn daemon_verdict(info_out: Option<&str>) -> (DeviceState, String) {
 /// podman (user-ratified); podman has the `version --format` fallback
 /// because its info template differs across releases. Emits one
 /// `<runtime>-daemon` tool row (online + server version / offline).
-fn probe_daemons(
-    c: &rusqlite::Connection,
-    host: &str,
-    tools_found: &[String],
-) -> Result<()> {
+fn probe_daemons(c: &rusqlite::Connection, host: &str, tools_found: &[String]) -> Result<()> {
     for rt in ["docker", "podman"] {
         // No CLI on the host → no daemon row (nothing to judge).
         if !tools_found.iter().any(|t| t == rt) {
             continue;
         }
-        let mut out = probe(host, &format!("{rt} info --format '{{{{.ServerVersion}}}}'"));
+        let mut out = probe(
+            host,
+            &format!("{rt} info --format '{{{{.ServerVersion}}}}'"),
+        );
         if out.is_none() && rt == "podman" {
             out = probe(host, "podman version --format '{{.Server.Version}}'");
         }
@@ -411,12 +417,28 @@ fn store_windows_facts(
 ) -> Result<usize> {
     for (name, detail) in &facts.tools {
         let d: String = detail.chars().take(60).collect();
-        upsert(c, ResourceKind::Tool, host, name, &d, DeviceState::Online, "")?;
+        upsert(
+            c,
+            ResourceKind::Tool,
+            host,
+            name,
+            &d,
+            DeviceState::Online,
+            "",
+        )?;
     }
     match &facts.host {
         Some(h) => {
             let d = h.split('\t').collect::<Vec<_>>().join(" · ");
-            upsert(c, ResourceKind::Host, host, host, &d, DeviceState::Online, "")?;
+            upsert(
+                c,
+                ResourceKind::Host,
+                host,
+                host,
+                &d,
+                DeviceState::Online,
+                "",
+            )?;
         }
         None => {
             // Script ran but yielded no HOST line: reachable, thin facts.
@@ -455,10 +477,7 @@ fn store_windows_facts(
         let (state, detail) = if *on {
             (DeviceState::Online, ver.clone())
         } else {
-            (
-                DeviceState::Offline,
-                "daemon unreachable".to_string(),
-            )
+            (DeviceState::Offline, "daemon unreachable".to_string())
         };
         upsert(
             c,
@@ -470,6 +489,10 @@ fn store_windows_facts(
             "",
         )?;
     }
+    // RES-CAPS-001: Windows hosts also advertise their tool set as caps
+    // (msbuild/VS on those boxes), written after the host row exists.
+    let caps: Vec<String> = facts.tools.iter().map(|(n, _)| n.clone()).collect();
+    set_caps(c, ResourceKind::Host, host, host, &caps)?;
     Ok(facts.tools.len())
 }
 
@@ -494,12 +517,76 @@ fn probe_windows_host(c: &rusqlite::Connection, host: &str) -> Result<usize> {
     }
 }
 
+/// Resolve the adb binary for a host (RES-CAPS-001): this fleet keeps adb
+/// outside PATH at the standard SDK location, so a bare `adb` probe would
+/// silently report zero devices. Precedence: FLEETD_ADB env override, then
+/// the SDK path for local probes, then PATH lookup for remote hosts (their
+/// own PATH is their business).
+fn adb_bin(host: &str) -> String {
+    if let Ok(p) = std::env::var("FLEETD_ADB") {
+        if !p.trim().is_empty() {
+            return p;
+        }
+    }
+    const SDK_ADB: &str = "/home/cui/Android/sdk/platform-tools/adb";
+    if host == "local" && std::path::Path::new(SDK_ADB).exists() {
+        return SDK_ADB.to_string();
+    }
+    "adb".to_string()
+}
+
+/// Parse a full `adb shell getprop` dump: lines shaped
+/// `[ro.serialno]: [value]` → (key, value) pairs. Multi-word values are
+/// preserved; unparseable lines are skipped honestly.
+fn parse_getprop(dump: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in dump.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix('[') else {
+            continue;
+        };
+        let Some((key, value)) = rest.split_once("]: [") else {
+            continue;
+        };
+        let value = value.strip_suffix(']').unwrap_or(value);
+        out.push((key.trim().to_string(), value.trim().to_string()));
+    }
+    out
+}
+
+/// Pick the profile-relevant properties out of a parsed getprop dump
+/// (RES-CAPS-001 field list). Missing props stay None — the profile
+/// builder fills empty strings, the JSON shape stays stable.
+fn props_from_getprop(props: &[(String, String)]) -> device_caps::DeviceProps {
+    let get = |key: &str| -> Option<String> {
+        props
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+    };
+    device_caps::DeviceProps {
+        serialno: get("ro.serialno"),
+        qemu: get("ro.kernel.qemu"),
+        hardware: get("ro.hardware"),
+        platform: get("ro.board.platform"),
+        model: get("ro.product.model"),
+        vendor: get("ro.product.manufacturer"),
+        abi: get("ro.product.cpu.abi"),
+        abilist: get("ro.product.cpu.abilist"),
+        android: get("ro.build.version.release"),
+    }
+}
+
 /// Probe adb devices on a host (local or remote). Each device becomes a
-/// `device` resource: name = adb serial, detail = model/state line.
+/// `device` resource: name = adb serial. Online devices get the structured
+/// profile JSON as detail plus capability tags (android / android-real|emu
+/// / android-<arch>); offline devices keep their previous profile with the
+/// status flipped to offline (spec: offline devices keep their old profile).
 pub fn probe_adb_devices(c: &rusqlite::Connection, host: &str) -> Result<usize> {
     let mut found = 0;
+    let adb = adb_bin(host);
     // adb devices -l output: serial device product:model:... device:...
-    if let Some(out) = probe(host, "adb devices -l 2>/dev/null") {
+    if let Some(out) = probe(host, &format!("{adb} devices -l 2>/dev/null")) {
         for line in out.lines().skip(1) {
             let parts: Vec<&str> = line.split_whitespace().collect();
             if parts.len() < 2 {
@@ -507,18 +594,55 @@ pub fn probe_adb_devices(c: &rusqlite::Connection, host: &str) -> Result<usize> 
             }
             let serial = parts[0];
             let usb_state = parts[1]; // device | offline | unauthorized
-            let model = parts
-                .iter()
-                .find(|p| p.starts_with("model:"))
-                .map(|p| p.trim_start_matches("model:"))
-                .unwrap_or("android");
             let state = if usb_state == "device" {
                 DeviceState::Online
             } else {
                 DeviceState::Offline
             };
-            let detail = format!("android {model} ({usb_state})");
+            // offline/unauthorized: read the previous detail BEFORE the
+            // upsert overwrites it, so the old profile can be preserved.
+            let previous: Option<String> = if state == DeviceState::Online {
+                None
+            } else {
+                c.query_row(
+                    "SELECT detail FROM resources WHERE kind='device' AND host=?1 AND name=?2",
+                    rusqlite::params![host, serial],
+                    |r| r.get(0),
+                )
+                .ok()
+            };
+            let detail: String = if state == DeviceState::Online {
+                // One full getprop dump per device: the profile is the
+                // detail (structured, spec-shaped JSON), caps ride along.
+                match probe(host, &format!("{adb} -s {serial} shell getprop 2>/dev/null")) {
+                    Some(dump) => {
+                        let profile = device_caps::profile_from(
+                            &props_from_getprop(&parse_getprop(&dump)),
+                            serial,
+                        );
+                        serde_json::to_string(&profile).unwrap_or_else(|_| "android".to_string())
+                    }
+                    None => {
+                        // Present but getprop failed: keep the plain fact.
+                        "android (device, getprop failed)".to_string()
+                    }
+                }
+            } else {
+                match previous
+                    .as_deref()
+                    .and_then(|prev| device_caps::merge_offline(prev, serial))
+                    .and_then(|p| serde_json::to_string(&p).ok())
+                {
+                    Some(j) => j,
+                    None => format!("android ({usb_state})"),
+                }
+            };
             upsert(c, ResourceKind::Device, host, serial, &detail, state, "")?;
+            // Caps land after the upsert: on first sighting the row only
+            // exists from here on, and set_caps must find it.
+            if let Ok(profile) = serde_json::from_str::<device_caps::DeviceProfile>(&detail) {
+                set_caps(c, ResourceKind::Device, host, serial, &device_caps::device_caps(&profile))?;
+            }
             found += 1;
         }
     }
@@ -608,6 +732,9 @@ pub fn probe_all(c: &rusqlite::Connection, host: &str, os: HostOs) -> Result<(us
             probe_daemons(c, host, &names)?;
             probe_carrier_linux(c, host)?;
             probe_host_resources(c, host)?;
+            // RES-CAPS-001: host caps = the tools this sweep answered with
+            // (after the host row exists — first sweep included).
+            set_caps(c, ResourceKind::Host, host, host, &names)?;
             Ok((names.len(), devices))
         }
     }
@@ -673,7 +800,10 @@ mod tests {
         assert_eq!(daemon_verdict(None).0, DeviceState::Offline);
         assert_eq!(daemon_verdict(Some("")).0, DeviceState::Offline);
         // warning prose on stdout is not a server version → offline
-        assert_eq!(daemon_verdict(Some("Cannot connect")).0, DeviceState::Offline);
+        assert_eq!(
+            daemon_verdict(Some("Cannot connect")).0,
+            DeviceState::Offline
+        );
     }
 
     // ---- Windows branch: line-protocol parse + ledger face ----
@@ -690,7 +820,10 @@ mod tests {
         assert_eq!(f.tools.len(), 2);
         assert_eq!(
             f.tools[0],
-            ("git".to_string(), "git version 2.47.1.windows.1".to_string())
+            (
+                "git".to_string(),
+                "git version 2.47.1.windows.1".to_string()
+            )
         );
         assert!(f.wsl);
         assert_eq!(
@@ -731,7 +864,10 @@ mod tests {
         assert_eq!(tools, 2);
         let rows = store::resources::query(&c, None, Some("openclaw")).unwrap();
         let host = rows.iter().find(|r| r.kind == "host").unwrap();
-        assert_eq!(host.state, "online", "no offline mislabel on reachable windows");
+        assert_eq!(
+            host.state, "online",
+            "no offline mislabel on reachable windows"
+        );
         let daemon = rows.iter().find(|r| r.name == "docker-daemon").unwrap();
         assert_eq!(daemon.state, "online");
         assert_eq!(daemon.detail, "27.5.1");
@@ -762,7 +898,10 @@ mod tests {
         assert_eq!(v, "native-linux");
         assert_eq!(ev, "Ubuntu 26.04.1 LTS");
         // bare kernel without os-release → no carrier row
-        assert_eq!(classify_carrier_linux(Some("Linux version 6.8"), None), None);
+        assert_eq!(
+            classify_carrier_linux(Some("Linux version 6.8"), None),
+            None
+        );
         assert_eq!(classify_carrier_linux(None, None), None);
     }
 
@@ -800,7 +939,11 @@ mod tests {
         store::resources::init(&c).unwrap();
         let found = probe_tools(&c, "local").unwrap();
         // local dev box must have at least git+python3+rust toolchain
-        assert!(found.len() >= 3, "expected >=3 tools, found {}", found.len());
+        assert!(
+            found.len() >= 3,
+            "expected >=3 tools, found {}",
+            found.len()
+        );
         let rows = store::resources::query(&c, Some(ResourceKind::Tool), Some("local")).unwrap();
         assert!(rows.iter().any(|r| r.name == "git"));
     }
@@ -825,5 +968,47 @@ mod tests {
         // local box may or may not have adb; either way this must not error
         let n = probe_adb_devices(&c, "local").unwrap();
         let _ = n; // 0 when no adb / no devices
+    }
+
+    #[test]
+    fn parse_getprop_extracts_bracketed_properties() {
+        let dump = "[ro.serialno]: [EMULATOR37X3X10X0]\n\
+                    [ro.kernel.qemu]: [1]\n\
+                    [ro.product.model]: [sdk_gphone64_x86_64]\n\
+                    [ro.product.cpu.abilist]: [x86_64,arm64-v8a]\n\
+                    garbage line\n";
+        let props = parse_getprop(dump);
+        let got = props_from_getprop(&props);
+        assert_eq!(got.serialno.as_deref(), Some("EMULATOR37X3X10X0"));
+        assert_eq!(got.qemu.as_deref(), Some("1"));
+        assert_eq!(got.model.as_deref(), Some("sdk_gphone64_x86_64"));
+        assert_eq!(got.abilist.as_deref(), Some("x86_64,arm64-v8a"));
+        assert_eq!(got.vendor, None, "absent props stay None (honest absence)");
+    }
+
+    #[test]
+    fn adb_bin_prefers_override_then_sdk_then_path() {
+        // The env override wins for both local and remote hosts.
+        std::env::set_var("FLEETD_ADB", "/opt/custom/adb");
+        assert_eq!(adb_bin("local"), "/opt/custom/adb");
+        assert_eq!(adb_bin("imac"), "/opt/custom/adb");
+        std::env::remove_var("FLEETD_ADB");
+        assert_eq!(adb_bin("imac"), "adb", "remote hosts keep their own PATH");
+    }
+
+    #[test]
+    fn caps_column_is_idempotent_on_an_existing_db() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        store::resources::init(&c).unwrap();
+        // init is called on every CLI face — re-running must not fail.
+        store::resources::init(&c).unwrap();
+        let n: i64 = c
+            .query_row(
+                "SELECT count(*) FROM pragma_table_info('resources') WHERE name='caps'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1, "one and only one caps column");
     }
 }

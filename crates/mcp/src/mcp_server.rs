@@ -122,6 +122,14 @@ pub struct HostFactsQuery {
     pub host: String,
 }
 
+/// RES-CAPS-001 capability query parameters: comma-separated tokens,
+/// every token must be covered by a returned resource row.
+#[derive(Deserialize, serde::Serialize, rmcp::schemars::JsonSchema)]
+pub struct CapsQuery {
+    /// Required caps, e.g. "android-real" or "ios-sign,test:openwrt".
+    pub caps: String,
+}
+
 impl FleetMcp {
     pub fn new() -> Self {
         Self {
@@ -355,6 +363,50 @@ impl FleetMcp {
             ));
         }
         out
+    }
+
+    /// Resources whose caps cover ALL the given tokens (RES-CAPS-001).
+    /// The sanctioned way to answer "which host/device can do X" — the
+    /// same coverage rule the dispatch gate applies when a task declares
+    /// `[requires: …]`.
+    #[tool(
+        name = "ops.caps-query",
+        description = "Find hosts/devices whose capability tags cover ALL given tokens (comma-separated). Caps come from tool probes (cargo/go/node...), android device profiles (android/android-real/android-emu/android-<arch>), and manual `fleetd resources register`. Read-only; run `fleetd resources probe [host]` first when facts look stale."
+    )]
+    pub async fn ops_caps_query(&self, Parameters(q): Parameters<CapsQuery>) -> String {
+        let caps: Vec<String> = q
+            .caps
+            .split([',', '，'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
+        if caps.is_empty() {
+            return "caps query needs at least one token".to_string();
+        }
+        let c = match store::ledger::open() {
+            Ok(c) => c,
+            Err(e) => return format!("ledger error: {e}"),
+        };
+        if let Err(e) = store::resources::init(&c) {
+            return format!("resources init error: {e}");
+        }
+        let rows = match store::resources::query_by_caps(&c, &caps) {
+            Ok(r) => r,
+            Err(e) => return format!("resources query error: {e}"),
+        };
+        if rows.is_empty() {
+            return format!("(no resource covers all caps: {})", caps.join(", "));
+        }
+        rows.iter()
+            .map(|r| {
+                format!(
+                    "{}/{} {}: state={} holder={} caps={} detail={}",
+                    r.host, r.name, r.kind, r.state, r.holder, r.caps, r.detail
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// Adversarial-review backlog (FLEETD-GATE-001): dispatches whose seat

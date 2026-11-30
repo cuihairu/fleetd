@@ -1064,12 +1064,32 @@ impl Pool {
 ///
 /// Must run inside a tokio runtime (starts the resident tasks).
 pub fn build_machines(cfg: &FleetConfig, tmux_paste: bool) -> Vec<Arc<dyn Machine>> {
+    build_machines_with_caps(cfg, tmux_paste, &HashMap::new())
+}
+
+/// Same as [`build_machines`] with probed capability tags merged into each
+/// machine's declared tags (RES-CAPS-001). Map keys are worker ids
+/// (ssh workers use the host alias). Resource facts augment, never replace,
+/// config declarations.
+pub fn build_machines_with_caps(
+    cfg: &FleetConfig,
+    tmux_paste: bool,
+    extra_caps: &HashMap<String, Vec<String>>,
+) -> Vec<Arc<dyn Machine>> {
     cfg.workers()
         .iter()
         .map(|w| {
+            let mut tags = w.tags.clone();
+            if let Some(caps) = extra_caps.get(&w.name) {
+                for c in caps {
+                    if !tags.contains(c) {
+                        tags.push(c.clone());
+                    }
+                }
+            }
             let caps = Caps {
                 executors: w.executors.iter().map(|e| e.kind.clone()).collect(),
-                tags: w.tags.clone(),
+                tags,
                 os: w.os.clone(),
             };
             let slots = w.max_concurrent().max(1);

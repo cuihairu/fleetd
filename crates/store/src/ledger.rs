@@ -58,7 +58,7 @@ pub const META_SCHEMA_VERSION: &str = "schema_version";
 pub const META_SCHEMA_HISTORY: &str = "schema_history";
 
 /// Latest schema version this binary knows how to write and read.
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 
 /// Baseline tables (schema v1). CREATE IF NOT EXISTS everywhere: v1 runs
 /// over both fresh databases and pre-versioning legacy databases, where the
@@ -318,6 +318,7 @@ fn m7_queue_persistence(c: &Connection) -> Result<()> {
             dedup_key TEXT,
             task_brief TEXT,
             completed_at INTEGER,
+            requires TEXT NOT NULL DEFAULT '[]',
             archived_at INTEGER NOT NULL
          );
          CREATE INDEX IF NOT EXISTS idx_task_archive_dedup
@@ -340,6 +341,21 @@ fn m7_queue_persistence(c: &Connection) -> Result<()> {
                 )?;
             }
         }
+    }
+    Ok(())
+}
+
+/// RES-CAPS-001 v10: the task_queue carries capability requirements
+/// parsed from the `[requires: …]` header. '[]' = no capability gate,
+/// so legacy rows keep routing to any host (default-allow, same rule as
+/// caps-less resources).
+fn m10_queue_requires(c: &Connection) -> Result<()> {
+    for table in ["task_queue", "task_archive"] {
+        add_column_if_missing(
+            c,
+            table,
+            "requires TEXT NOT NULL DEFAULT '[]'",
+        )?;
     }
     Ok(())
 }
@@ -432,6 +448,11 @@ static MIGRATIONS: &[Migration] = &[
         version: 9,
         description: "dispatches: env_spec/data_spec JSON columns (JOB-PAYLOAD trio)",
         up: m9_dispatch_payload,
+    },
+    Migration {
+        version: 10,
+        description: "task_queue: requires JSON column (RES-CAPS-001 capability routing)",
+        up: m10_queue_requires,
     },
 ];
 
@@ -1843,6 +1864,23 @@ mod tests {
             .unwrap();
         assert!(cols.iter().any(|c| c == "env_spec"), "env_spec added: {cols:?}");
         assert!(cols.iter().any(|c| c == "data_spec"), "data_spec added: {cols:?}");
+        assert_eq!(schema_version(&c).unwrap(), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn migration_v10_adds_queue_requires_column() {
+        // RES-CAPS-001: fresh db takes v1..v10; requires carries the JSON
+        // array parsed from the task header at submit time.
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        let cols: Vec<String> = c
+            .prepare("PRAGMA table_info(task_queue)")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(cols.iter().any(|c| c == "requires"), "requires added: {cols:?}");
         assert_eq!(schema_version(&c).unwrap(), SCHEMA_VERSION);
     }
 

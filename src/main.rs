@@ -353,7 +353,13 @@ fn cleanup_local(scratch: &str, hours: u64) -> Result<()> {
 /// Dispatch one task file to the least-loaded host, record in ledger.
 /// `extra_gated` carries LOADGUARD-001 hosts (paused/frozen water levels)
 /// to gate out on top of the disabled-seat list.
-fn dispatch(cfg: &FleetConfig, task_file: &str, repo: &str, extra_gated: &[String]) -> Result<()> {
+fn dispatch(
+    cfg: &FleetConfig,
+    task_file: &str,
+    repo: &str,
+    extra_gated: &[String],
+    host_caps: &std::collections::HashMap<String, Vec<String>>,
+) -> Result<()> {
     // Job payload pre-gate (FLEETD-JOB-PAYLOAD): the trio must be complete
     // BEFORE any seat is contacted — a seat must never idle on an
     // incomplete job. Task books that declare none of the trio stay on the
@@ -389,7 +395,7 @@ fn dispatch(cfg: &FleetConfig, task_file: &str, repo: &str, extra_gated: &[Strin
     // HeadlessExecutor slot consumer performs the launch). The CLI face
     // never regresses: any machine-plane failure falls through to the
     // legacy pick+launch path, unchanged.
-    match dispatch_via_machines(cfg, task_file, repo, &gated) {
+    match dispatch_via_machines(cfg, task_file, repo, &gated, host_caps) {
         Ok(()) => return Ok(()),
         Err(e) => eprintln!("fleetd: machine route unavailable ({e}); legacy path"),
     }
@@ -406,15 +412,24 @@ fn dispatch_via_machines(
     task_file: &str,
     repo: &str,
     gated: &[String],
+    host_caps: &std::collections::HashMap<String, Vec<String>>,
 ) -> Result<()> {
     let text = std::fs::read_to_string(task_file).context("read task file")?;
+    // RES-CAPS-001: task-declared caps become machine-plane tag constraints
+    // (Caps::satisfies requires all tags). The queue_tick gate already
+    // vetted candidates against resources; this second filter keeps the
+    // machine pool honest when dispatch is invoked from other faces.
+    let required_tags = fleetd_core::queue::parse_requires(&text);
     // Coding standards auto-injection (2026-11-28 user directive): every dispatched
     // task carries the standards block so seat-side agents cannot claim ignorance.
     let standards = include_str!("../assets/coding-standards.md");
     let text = format!("{standards}\n---\n\n{text}");
     let rt = tokio::runtime::Runtime::new().context("tokio runtime")?;
     rt.block_on(async move {
-        let mut machines = fleetd_core::machine::build_machines(cfg, false);
+        // Probed host caps are merged into each machine's tags so requires
+        // naming a tool (cargo/go/node) routes on facts, not just static
+        // fleet.toml declarations.
+        let mut machines = fleetd_core::machine::build_machines_with_caps(cfg, false, host_caps);
         machines.retain(|m| !gated.iter().any(|g| g == m.id()));
         anyhow::ensure!(!machines.is_empty(), "no machines left after gate filter");
         let pool = fleetd_core::machine::Pool::new(machines);
@@ -426,6 +441,7 @@ fn dispatch_via_machines(
             task_file: task_file.to_string(),
             requires: fleetd_core::machine::Requires {
                 executor: Some("claude".into()),
+                tags: required_tags.clone(),
                 ..Default::default()
             },
         };
@@ -679,10 +695,119 @@ fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
         .sum();
     let mut running = store::queue::active_count(c)?;
     let mut dispatched = 0usize;
+    // RES-CAPS-001: the capability facts used by the routing gate. Host
+    // caps come from resource rows; seat/worker tags carry host caps into
+    // the machine plane on top of their config declaration.
+    let caps_conn = ledger::open()?;
+    let _ = resources::init(&caps_conn);
+    let resource_rows = resources::query(&caps_conn, None, None).unwrap_or_default();
+    let mut host_caps: std::collections::HashMap<String, Vec<String>> = resource_rows
+        .iter()
+        .filter(|r| r.kind == "host")
+        .map(|r| (r.host.clone(), fleetd_core::queue::list_from_caps_json(&r.caps)))
+        .collect();
+    // A host can run what its attached ONLINE devices can verify: device
+    // caps (android-real/android-emu/...) ride on the host that holds the
+    // device, because the seat drives it over adb from that host.
+    for r in resource_rows.iter().filter(|r| r.kind == "device" && r.state == "online") {
+        let entry = host_caps.entry(r.host.clone()).or_default();
+        for cap in fleetd_core::queue::list_from_caps_json(&r.caps) {
+            if !entry.contains(&cap) {
+                entry.push(cap);
+            }
+        }
+    }
+    // Worker names and host aliases usually match; index both shapes so
+    // `ssh:<alias>` workers also find their probed caps.
+    for w in cfg.workers() {
+        if let Some(caps) = host_caps.get(&w.name).cloned() {
+            let host = if w.channel == "local" {
+                "local".to_string()
+            } else {
+                w.channel.strip_prefix("ssh:").unwrap_or(&w.channel).to_string()
+            };
+            host_caps.entry(host).or_insert(caps);
+        }
+    }
+    let device_caps: Vec<(String, Vec<String>)> = resource_rows
+        .iter()
+        .filter(|r| r.kind == "device" && r.state == "online")
+        .map(|r| (format!("{}:{}", r.host, r.name), fleetd_core::queue::list_from_caps_json(&r.caps)))
+        .collect();
     while running < slots as i64 {
         let Some(job) = store::queue::claim_next(c, store::queue::DISPATCHER)? else {
             break;
         };
+        // Capability gate (RES-CAPS-001): a candidate covers the job's
+        // requires only when some dispatchable host OR a free online device
+        // carries every token. A miss keeps the job queued with a note —
+        // never attempt-counted, never dead-lettered; it dispatches as soon
+        // as the missing cap is registered/attached.
+        let requires = fleetd_core::queue::list_from_caps_json(&job.requires);
+        if !requires.is_empty() {
+            let held_ids: Vec<String> = resource_rows
+                .iter()
+                .filter(|r| r.kind == "device" && !r.holder.is_empty())
+                .map(|r| format!("{}:{}", r.host, r.name))
+                .collect();
+            // Candidate 1: a dispatchable worker whose declared tags plus
+            // probed host caps (own tools + attached online devices) cover
+            // every required token.
+            let host_ok = cfg.workers().iter().any(|w| {
+                let host_name = if w.channel == "local" {
+                    "local".to_string()
+                } else {
+                    w.channel.strip_prefix("ssh:").unwrap_or(&w.channel).to_string()
+                };
+                let mut have = host_caps.get(&host_name).cloned().unwrap_or_default();
+                have.extend(w.tags.iter().cloned());
+                fleetd_core::queue::caps_missing(&have, &requires).is_empty()
+            });
+            // Candidate 2: a FREE online device covering every token on its
+            // own (an exclusive android-real rig, for example). Occupancy
+            // itself stays with the seat-side claim/release protocol (spec:
+            // 复用现有 claim/release) — the gate only judges availability,
+            // it never reserves; a reservation made here would leak on any
+            // dispatch failure (caught live 2026-11-30).
+            let device_ok = device_caps.iter().any(|(id, caps)| {
+                !held_ids.contains(id)
+                    && fleetd_core::queue::caps_missing(caps, &requires).is_empty()
+            });
+            if !host_ok && !device_ok {
+                // The honest gap for the note: everything the fleet could
+                // offer right now, minus what this job demands.
+                let mut available: Vec<String> = cfg
+                    .workers()
+                    .iter()
+                    .flat_map(|w| w.tags.iter().cloned())
+                    .collect();
+                for caps in host_caps.values() {
+                    available.extend(caps.iter().cloned());
+                }
+                for (id, caps) in &device_caps {
+                    if !held_ids.contains(id) {
+                        available.extend(caps.iter().cloned());
+                    }
+                }
+                let gap = fleetd_core::queue::caps_missing(&available, &requires);
+                store::queue::release_waiting(
+                    c,
+                    &job.id,
+                    &format!("waiting-caps: {}", gap.join(", ")),
+                )?;
+                eprintln!(
+                    "QUEUE waiting-caps: {} (requires: {})",
+                    job.id,
+                    requires.join(", ")
+                );
+                // break, not continue: claim_next would hand back the same
+                // just-released head (still the top candidate) and the
+                // drain loop would spin on it until the next 5 s tick
+                // (livelock, caught live 2026-11-30: 185k lines in 22 s).
+                // One blocked head pauses the drain for this tick only.
+                break;
+            }
+        }
         // Job-id header injection: the seat must know how to report done
         // and how to heartbeat, or reclaim will just eat the work again.
         let header = format!(
@@ -710,7 +835,7 @@ fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
             .join(format!("{}.md", job.id));
         std::fs::create_dir_all(tmp.parent().expect("queue dir parent"))?;
         std::fs::write(&tmp, format!("{header}{original}"))?;
-        match dispatch(cfg, tmp.to_string_lossy().as_ref(), &job.repo, &load_gated) {
+        match dispatch(cfg, tmp.to_string_lossy().as_ref(), &job.repo, &load_gated, &host_caps) {
             Ok(()) => {
                 // Ownership handoff: the seat becomes the claim owner so its
                 // stop-hook heartbeats match claimed_by (heartbeat-fix).
@@ -720,11 +845,22 @@ fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
                 dispatched += 1;
             }
             Err(e) => {
-                store::queue::requeue_after_failure(
-                    c,
-                    &job.id,
-                    &format!("dispatch failed: {e:#}"),
-                )?;
+                // Caps-pinned jobs never take the attempt counter: a failed
+                // dispatch is a routing fact, not a task failure (it stays
+                // queued and keeps waiting for its capability).
+                if requires.is_empty() {
+                    store::queue::requeue_after_failure(
+                        c,
+                        &job.id,
+                        &format!("dispatch failed: {e:#}"),
+                    )?;
+                } else {
+                    store::queue::release_waiting(
+                        c,
+                        &job.id,
+                        &format!("waiting-caps (dispatch failed: {e:#})"),
+                    )?;
+                }
                 eprintln!("QUEUE dispatch failed: {} ({e:#}); requeued", job.id);
                 break;
             }
@@ -1968,30 +2104,92 @@ fn main() -> Result<()> {
                 }
                 Some("list") => {
                     // fleetd resources list [kind] [host] — or `list <host>`
-                    // for all kinds of one host.
+                    // for all kinds of one host. RES-CAPS-001: caps column
+                    // renders alongside the facts (JSON array, '[]' = none).
                     let (kind, host) =
                         match args.get(3).and_then(|k| resources::ResourceKind::from_str(k)) {
                             Some(k) => (Some(k), args.get(4).map(String::as_str)),
                             None => (None, args.get(3).map(String::as_str)),
                         };
                     let rows = resources::query(&c, kind, host)?;
-                    println!("{:<10} {:<12} {:<22} {:<10} {:<8} {}", "kind", "host", "name", "state", "holder", "detail");
+                    println!("{:<10} {:<12} {:<22} {:<10} {:<8} {:<28} {}", "kind", "host", "name", "state", "holder", "caps", "detail");
                     for r in rows {
-                        println!("{:<10} {:<12} {:<22} {:<10} {:<8} {}", r.kind, r.host, r.name, r.state, r.holder, r.detail);
+                        println!("{:<10} {:<12} {:<22} {:<10} {:<8} {:<28} {}", r.kind, r.host, r.name, r.state, r.holder, r.caps, r.detail);
                     }
                 }
                 Some("query") => {
-                    // fleetd resources query <host> <name> — exact fact lookup
+                    // RES-CAPS-001: `query --caps android-real[,ios-sign]`
+                    // lists every row covering ALL tokens; without --caps
+                    // the original <host> <name> exact lookup still works.
+                    if let Some(caps_flag) = args.iter().position(|a| a == "--caps") {
+                        let spec = args
+                            .get(caps_flag + 1)
+                            .context("usage: fleetd resources query --caps <cap[,cap...]>")?;
+                        let caps: Vec<String> = spec
+                            .split([',', '，'])
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(String::from)
+                            .collect();
+                        anyhow::ensure!(!caps.is_empty(), "--caps needs at least one token");
+                        let rows = resources::query_by_caps(&c, &caps)?;
+                        if rows.is_empty() {
+                            println!("(no resource covers all caps: {})", caps.join(", "));
+                        }
+                        for r in rows {
+                            println!(
+                                "{}/{} {}: state={} holder={} caps={} detail={}",
+                                r.host, r.name, r.kind, r.state, r.holder, r.caps, r.detail
+                            );
+                        }
+                    } else {
                     let host = args.get(3).context("usage: fleetd resources query <host> <name>")?;
                     let name = args.get(4).context("usage: fleetd resources query <host> <name>")?;
                     let rows = resources::query(&c, None, Some(host))?;
                     match rows.iter().find(|r| r.name.as_str() == name.as_str()) {
                         Some(r) => println!(
-                            "{} {host}/{name} state={} holder={} detail={}",
-                            r.kind, r.state, r.holder, r.detail
+                            "{} {host}/{name} state={} holder={} caps={} detail={}",
+                            r.kind, r.state, r.holder, r.caps, r.detail
                         ),
                         None => anyhow::bail!("{host}/{name}: not found (run `fleetd resources probe {host}` first?)"),
                     }
+                    }
+                }
+                Some("register") => {
+                    // RES-CAPS-001: human registration for caps the probes
+                    // cannot discover (iOS signing rigs, purpose-assigned
+                    // test phones, VM roles). Upsert touches detail/caps
+                    // only — existing occupancy is never disturbed.
+                    let flag = |name: &str| -> Option<String> {
+                        args.iter()
+                            .position(|a| a == name)
+                            .and_then(|i| args.get(i + 1))
+                            .map(String::clone)
+                            .filter(|v| !v.is_empty())
+                    };
+                    let kind = flag("--kind").context("usage: fleetd resources register --kind device --host H --name N [--caps a,b] [--detail ...]")?;
+                    let kind = resources::ResourceKind::from_str(&kind)
+                        .with_context(|| format!("unknown --kind `{kind}` (host|tool|device|vm)"))?;
+                    let host = flag("--host").context("--host is required")?;
+                    let name = flag("--name").context("--name is required")?;
+                    let caps: Vec<String> = flag("--caps")
+                        .map(|spec| {
+                            spec.split([',', '，'])
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(String::from)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let detail = flag("--detail").unwrap_or_else(|| "manual registration".into());
+                    resources::register_caps(&c, kind, &host, &name, &detail, &caps)?;
+                    println!(
+                        "REGISTERED {}/{}/{} caps=[{}]",
+                        kind.as_str(),
+                        host,
+                        name,
+                        caps.join(",")
+                    );
                 }
                 Some("summary") => {
                     // fleetd resources summary — one line per host
@@ -2026,7 +2224,7 @@ fn main() -> Result<()> {
                     let ok = resources::release_device(&c, host, dev)?;
                     println!("{host}/{dev}: {}", if ok { "released" } else { "not found" });
                 }
-                _ => println!("fleetd resources: probe [host...] | list [kind|host] [host] | query <host> <name> | summary | claim <host> <device> <holder> | release <host> <device>"),
+                _ => println!("fleetd resources: probe [host...] | list [kind|host] [host] | query <host> <name> | query --caps <cap[,cap...]> | register --kind K --host H --name N [--caps a,b] [--detail ...] | summary | claim <host> <device> <holder> | release <host> <device>"),
             }
         }
         // --- MCP server for coding agents (stdio) ---
@@ -2258,7 +2456,13 @@ fn main() -> Result<()> {
                     if delivered { "DELIVERED" } else { "NO-INIT (poll: fleetd watch)" }
                 );
             } else {
-                dispatch(cfg.as_ref().context("config required")?, task_file, repo, &[])?;
+                dispatch(
+                    cfg.as_ref().context("config required")?,
+                    task_file,
+                    repo,
+                    &[],
+                    &std::collections::HashMap::new(),
+                )?;
             }
         }
         // --- relay F2: queue pull-dispatch + agent liveness ---

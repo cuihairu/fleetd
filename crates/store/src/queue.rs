@@ -39,7 +39,8 @@ pub fn ddl() -> &'static str {
         kind TEXT,
         dedup_key TEXT,
         task_brief TEXT,
-        completed_at INTEGER
+        completed_at INTEGER,
+        requires TEXT NOT NULL DEFAULT '[]'
     );
     CREATE INDEX IF NOT EXISTS idx_task_queue_ready
         ON task_queue(status, priority, created_at);
@@ -76,12 +77,16 @@ pub struct QueueRow {
     pub task_brief: Option<String>,
     /// Terminal timestamp: stamped when the row lands done/failed.
     pub completed_at: Option<i64>,
+    /// Capability requirements parsed from the `[requires: …]` header at
+    /// submit time (RES-CAPS-001): JSON string array of cap tokens. Empty
+    /// = no capability gate, any host matches.
+    pub requires: String,
 }
 
 pub(crate) const COLS: &str = "id, repo, task_file, priority, preemptible, status, \
                     claimed_by, claimed_at, heartbeat_at, attempt, created_at, \
                     evidence_path, note, source, kind, dedup_key, task_brief, \
-                    completed_at";
+                    completed_at, requires";
 
 pub(crate) fn row_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<QueueRow> {
     Ok(QueueRow {
@@ -103,6 +108,7 @@ pub(crate) fn row_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<QueueRow> {
         dedup_key: r.get(15)?,
         task_brief: r.get(16)?,
         completed_at: r.get(17)?,
+        requires: r.get(18)?,
     })
 }
 
@@ -275,6 +281,11 @@ pub fn submit_with(c: &rusqlite::Connection, opts: SubmitOpts<'_>) -> Result<Str
         Some(b) => b.to_string(),
         None => std::fs::read_to_string(opts.task_file).unwrap_or_default(),
     };
+    // RES-CAPS-001: capability requirements declared in the task header
+    // (`[requires: android-real, ios-sign]`) are parsed once, at submit,
+    // and stored — dispatch re-reads the row, never the file. No header =
+    // empty list = no capability gate (legacy shape keeps flowing).
+    let requires = fleetd_core::queue::caps_list_json(&fleetd_core::queue::parse_requires(&body));
     let ts = now_secs();
     let mut id = q::job_id(ts, opts.repo);
     // Same second+repo twice: append a counter suffix instead of dying
@@ -295,8 +306,8 @@ pub fn submit_with(c: &rusqlite::Connection, opts: SubmitOpts<'_>) -> Result<Str
     c.execute(
         "INSERT INTO task_queue (id, repo, task_file, priority, preemptible,
              status, attempt, created_at, source, kind, dedup_key, task_brief,
-             note)
-         VALUES (?1, ?2, ?3, ?4, ?5, 'queued', 0, ?6, ?7, ?8, ?9, ?10, ?11)",
+             note, requires)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'queued', 0, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         rusqlite::params![
             id,
             opts.repo,
@@ -308,7 +319,8 @@ pub fn submit_with(c: &rusqlite::Connection, opts: SubmitOpts<'_>) -> Result<Str
             opts.kind,
             opts.dedup_key,
             body,
-            opts.note
+            opts.note,
+            requires
         ],
     )?;
     bump_writes();
@@ -586,6 +598,21 @@ pub fn mark_skipped(c: &rusqlite::Connection, id: &str, note: &str) -> Result<()
     Ok(())
 }
 
+/// Put a claimed job back to queued with a note, WITHOUT attempt++
+/// (RES-CAPS-001): a capability-waiting job is not a failure — it must
+/// never dead-letter. It simply waits until the fleet's registered caps
+/// can cover its `[requires: …]` declaration.
+pub fn release_waiting(c: &rusqlite::Connection, id: &str, note: &str) -> Result<()> {
+    c.execute(
+        "UPDATE task_queue SET status='queued', claimed_by=NULL, claimed_at=NULL,
+             heartbeat_at=NULL, note=?1
+         WHERE id=?2 AND status='claimed'",
+        rusqlite::params![note, id],
+    )?;
+    bump_writes();
+    Ok(())
+}
+
 /// Jobs currently occupying dispatcher slots (claimed + delivered).
 pub fn running_rows(c: &rusqlite::Connection) -> Result<Vec<QueueRow>> {
     let sql = format!(
@@ -826,6 +853,40 @@ mod tests {
         ));
         std::fs::write(&p, text).unwrap();
         p
+    }
+
+    #[test]
+    fn submit_parses_requires_header_into_the_row() {
+        let c = mem_db();
+        let path = mk_task(
+            "# caps task\n[requires: android-real, ios-sign]\nacceptance: caps routing\n",
+        );
+        let id = submit(&c, path.to_str().unwrap(), "fleetd", 1, true).unwrap();
+        let row = get_row(&c, &id).unwrap();
+        assert_eq!(
+            row.requires,
+            "[\"android-real\",\"ios-sign\"]",
+            "requires parsed at submit, not at dispatch"
+        );
+        // legacy rows keep an empty JSON array (no capability gate)
+        let legacy = mk_task("# plain task\n");
+        let id = submit(&c, legacy.to_str().unwrap(), "fleetd", 1, true).unwrap();
+        assert_eq!(get_row(&c, &id).unwrap().requires, "[]");
+    }
+
+    #[test]
+    fn release_waiting_keeps_the_job_queued_without_attempt_penalty() {
+        let c = mem_db();
+        let path = mk_task("# caps task\n[requires: android-real]\n");
+        let id = submit(&c, path.to_str().unwrap(), "fleetd", 1, true).unwrap();
+        let claimed = claim_next(&c, "serve").unwrap().unwrap();
+        assert_eq!(claimed.id, id);
+        release_waiting(&c, &id, "waiting-caps: android-real").unwrap();
+        let row = get_row(&c, &id).unwrap();
+        assert_eq!(row.status, "queued");
+        assert_eq!(row.attempt, 0, "waiting is not a failed attempt");
+        assert_eq!(row.note.as_deref(), Some("waiting-caps: android-real"));
+        assert!(claim_next(&c, "serve").unwrap().is_some(), "eligible again next tick");
     }
 
     #[test]

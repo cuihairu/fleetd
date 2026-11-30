@@ -72,6 +72,70 @@ pub fn effective_priority(priority: i64, created_at: i64, now: i64) -> i64 {
     aged.floor().max(0.0) as i64
 }
 
+/// Capability requirements (RES-CAPS-001): a task header line
+/// `[requires: android-real, ios-sign]` declares caps the chosen host or
+/// device must cover. Empty list = no capability gate (any host matches).
+///
+/// Parsing conventions follow the job-payload header grammar (gate.rs):
+/// the line is trimmed, list markers stripped, the value comma-split
+/// (half- and full-width) with whitespace tolerated. The `[requires: …]`
+/// bracket form and a bare `requires:` line both parse.
+pub fn parse_requires(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim().trim_start_matches('-').trim_start_matches('*').trim();
+        let Some(rest) = line.strip_prefix('[') else {
+            continue;
+        };
+        let Some(inner) = rest.strip_suffix(']') else {
+            continue;
+        };
+        // `[requires: …]` / `[requires：…]` — unknown bracketed headers are
+        // ignored (other headers like `[fleetd-job]` are not declarations).
+        let Some(value) = inner
+            .strip_prefix("requires:")
+            .or_else(|| inner.strip_prefix("requires："))
+        else {
+            continue;
+        };
+        for piece in value.split([',', '，']) {
+            let cap = piece.trim().trim_matches('`');
+            if !cap.is_empty() && !out.iter().any(|c: &String| c == cap) {
+                out.push(cap.to_string());
+            }
+        }
+        break; // one declaration wins (same last-wins rule as gate headers)
+    }
+    out
+}
+
+/// Which required caps are missing from an available set (RES-CAPS-001):
+/// the gap a dispatch checks before handing a job to a machine. Returns
+/// an empty vector when every requirement is covered.
+pub fn caps_missing(available: &[String], requires: &[String]) -> Vec<String> {
+    let mut missing: Vec<String> = requires
+        .iter()
+        .filter(|r| !available.iter().any(|a| a == *r))
+        .cloned()
+        .collect();
+    missing.sort();
+    missing.dedup();
+    missing
+}
+
+/// Caps stored as a JSON array in the queue/resources `caps`/`requires`
+/// columns. A corrupt cell must never crash a dispatch read — it reads as
+/// no caps rather than an error (honest absence).
+pub fn caps_list_json(list: &[String]) -> String {
+    serde_json::to_string(list).unwrap_or_else(|_| "[]".to_string())
+}
+
+/// Inverse of [`caps_list_json`]: a valid JSON string array becomes a Vec;
+/// anything else (NULL, garbage, `null`) is an empty list.
+pub fn list_from_caps_json(cell: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<String>>(cell).unwrap_or_default()
+}
+
 /// What the dispatcher should do about a waiting high-priority job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreemptAction {
@@ -264,6 +328,54 @@ mod tests {
                 victim: "pinned".into()
             }
         );
+    }
+
+    #[test]
+    fn parse_requires_reads_bracket_header_and_dedupes() {
+        let text = "[fleetd-job] id=j1\n\
+                    [requires: android-real, ios-sign, android-real]\n";
+        assert_eq!(
+            parse_requires(text),
+            vec!["android-real".to_string(), "ios-sign".to_string()]
+        );
+        // full-width colon and comma also parse
+        assert_eq!(
+            parse_requires("[requires：gcc，vcpkg]\n"),
+            vec!["gcc".to_string(), "vcpkg".to_string()]
+        );
+    }
+
+    #[test]
+    fn parse_requires_ignores_other_headers_and_empty_values() {
+        assert!(parse_requires("[fleetd-job] id=j1\n").is_empty());
+        assert!(parse_requires("[requires:]\n").is_empty());
+        assert!(parse_requires("requires: no brackets is not the header\n").is_empty());
+    }
+
+    #[test]
+    fn caps_missing_reports_only_the_gap() {
+        let available = vec!["android".into(), "android-emu".into(), "cargo".into()];
+        let requires = vec![
+            "android-real".into(),
+            "ios-sign".into(),
+            "cargo".into(),
+        ];
+        assert_eq!(
+            caps_missing(&available, &requires),
+            vec!["android-real".to_string(), "ios-sign".to_string()]
+        );
+        // full coverage = no gap
+        assert!(caps_missing(&available, &["android".into()]).is_empty());
+    }
+
+    #[test]
+    fn caps_json_round_trips_and_corrupt_cells_read_empty() {
+        let list = vec!["android".into(), "android-real".into()];
+        let j = caps_list_json(&list);
+        assert_eq!(list_from_caps_json(&j), list);
+        assert!(list_from_caps_json("null").is_empty());
+        assert!(list_from_caps_json("not json").is_empty());
+        assert!(list_from_caps_json("[\"x\"").is_empty()); // truncated
     }
 
     #[test]

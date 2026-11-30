@@ -87,7 +87,23 @@ pub fn init(c: &Connection) -> Result<(), rusqlite::Error> {
             UNIQUE(kind, host, name)
          );
          CREATE INDEX IF NOT EXISTS idx_resources_kind ON resources(kind, host);",
-    )
+    )?;
+    // RES-CAPS-001: capabilities are a JSON array on every row. The
+    // resources table predates the ledger migration framework and is
+    // initialized on every CLI/probe face, so the ALTER must be guarded by
+    // a column-presence check to stay idempotent across old databases.
+    add_caps_column(c)
+}
+
+fn add_caps_column(c: &Connection) -> Result<(), rusqlite::Error> {
+    let exists = c.prepare("PRAGMA table_info(resources)")?.query_map([], |r| {
+        let name: String = r.get(1)?;
+        Ok(name)
+    })?.filter_map(Result::ok).any(|n| n == "caps");
+    if !exists {
+        c.execute_batch("ALTER TABLE resources ADD COLUMN caps TEXT NOT NULL DEFAULT '[]'")?;
+    }
+    Ok(())
 }
 
 fn now() -> i64 {
@@ -137,6 +153,8 @@ pub struct ResourceRow {
     pub state: String,
     pub holder: String,
     pub updated_at: i64,
+    /// Capability tags (RES-CAPS-001): JSON string array, '[]' = none.
+    pub caps: String,
 }
 
 /// Query resources, optionally filtered.
@@ -146,7 +164,7 @@ pub fn query(
     host: Option<&str>,
 ) -> Result<Vec<ResourceRow>, rusqlite::Error> {
     let mut st = c.prepare(
-        "SELECT kind,host,name,detail,state,holder,updated_at FROM resources
+        "SELECT kind,host,name,detail,state,holder,updated_at,caps FROM resources
          WHERE (?1 IS NULL OR kind=?1) AND (?2 IS NULL OR host=?2)
          ORDER BY kind, host, name",
     )?;
@@ -161,10 +179,71 @@ pub fn query(
                 state: r.get(4)?,
                 holder: r.get(5)?,
                 updated_at: r.get(6)?,
+                caps: r.get(7)?,
             })
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(rows)
+}
+
+/// Overwrite one row's capability tags (RES-CAPS-001). Probe faces call it
+/// right after `upsert`; `Ok(false)` = the row does not exist (probe order
+/// bug — the caller upserted nothing). Existing state/holder stay untouched.
+pub fn set_caps(
+    c: &Connection,
+    kind: ResourceKind,
+    host: &str,
+    name: &str,
+    caps: &[String],
+) -> Result<bool, rusqlite::Error> {
+    let n = c.execute(
+        "UPDATE resources SET caps=?1, updated_at=?2
+         WHERE kind=?3 AND host=?4 AND name=?5",
+        rusqlite::params![
+            fleetd_core::queue::caps_list_json(caps),
+            now(),
+            kind.as_str(),
+            host,
+            name
+        ],
+    )?;
+    Ok(n > 0)
+}
+
+/// Human registration face (`fleetd resources register`, RES-CAPS-001):
+/// insert or update a row with caps the probes cannot discover (iOS
+/// signing rigs, purpose-assigned test phones, VM roles). Upsert touches
+/// detail/caps only — an existing row's state/holder stay as they are, so
+/// registering never fakes availability or steals occupancy.
+pub fn register_caps(
+    c: &Connection,
+    kind: ResourceKind,
+    host: &str,
+    name: &str,
+    detail: &str,
+    caps: &[String],
+) -> Result<(), rusqlite::Error> {
+    let caps_json = fleetd_core::queue::caps_list_json(caps);
+    c.execute(
+        "INSERT INTO resources(kind,host,name,detail,state,caps,updated_at)
+         VALUES(?1,?2,?3,?4,'online',?5,?6)
+         ON CONFLICT(kind,host,name) DO UPDATE SET
+           detail=excluded.detail, caps=excluded.caps, updated_at=excluded.updated_at",
+        rusqlite::params![kind.as_str(), host, name, detail, caps_json, now()],
+    )?;
+    Ok(())
+}
+
+/// Rows whose caps cover ALL the given tokens (RES-CAPS-001 query face).
+pub fn query_by_caps(c: &Connection, caps: &[String]) -> Result<Vec<ResourceRow>, rusqlite::Error> {
+    let all = query(c, None, None)?;
+    Ok(all
+        .into_iter()
+        .filter(|r| {
+            let have = fleetd_core::queue::list_from_caps_json(&r.caps);
+            fleetd_core::queue::caps_missing(&have, caps).is_empty()
+        })
+        .collect())
 }
 
 /// Claim a device (set busy + holder) only when it is online and free.
@@ -231,13 +310,15 @@ pub fn parse_vm_counts(detail: &str) -> Option<(usize, usize)> {
 /// Daemon cell for the summary line: "online(<server version>)" when the
 /// daemon answered, bare state otherwise.
 fn daemon_cell(name: &str, rows: &[&ResourceRow]) -> Option<String> {
-    rows.iter().find(|r| r.kind == "tool" && r.name == name).map(|r| {
-        if r.state == "online" && !r.detail.is_empty() && r.detail != "daemon unreachable" {
-            format!("online({})", r.detail)
-        } else {
-            r.state.clone()
-        }
-    })
+    rows.iter()
+        .find(|r| r.kind == "tool" && r.name == name)
+        .map(|r| {
+            if r.state == "online" && !r.detail.is_empty() && r.detail != "daemon unreachable" {
+                format!("online({})", r.detail)
+            } else {
+                r.state.clone()
+            }
+        })
 }
 
 /// Group resource rows into per-host fact lines, one per host present in
@@ -266,13 +347,7 @@ pub fn summarize(rows: &[ResourceRow]) -> Vec<HostSummary> {
             carrier: hr
                 .iter()
                 .find(|r| r.kind == "tool" && r.name == "carrier")
-                .map(|r| {
-                    r.detail
-                        .split(" (")
-                        .next()
-                        .unwrap_or("")
-                        .to_string()
-                }),
+                .map(|r| r.detail.split(" (").next().unwrap_or("").to_string()),
             vm,
         });
     }
@@ -406,6 +481,112 @@ mod tests {
     }
 
     #[test]
+    fn set_caps_updates_only_that_cell() {
+        let c = mem();
+        upsert(
+            &c,
+            ResourceKind::Device,
+            "local",
+            "emulator-5556",
+            "profile json",
+            DeviceState::Online,
+            "",
+        )
+        .unwrap();
+        assert!(set_caps(
+            &c,
+            ResourceKind::Device,
+            "local",
+            "emulator-5556",
+            &["android".into(), "android-emu".into()]
+        )
+        .unwrap());
+        let rows = query(&c, Some(ResourceKind::Device), Some("local")).unwrap();
+        assert_eq!(rows[0].caps, "[\"android\",\"android-emu\"]");
+        // state/holder untouched by a caps write
+        assert_eq!(rows[0].state, "online");
+        // missing row honestly reports false
+        assert!(!set_caps(&c, ResourceKind::Device, "local", "ghost", &[]).unwrap());
+    }
+
+    #[test]
+    fn register_upserts_caps_without_touching_occupancy() {
+        let c = mem();
+        upsert(
+            &c,
+            ResourceKind::Device,
+            "imac",
+            "test-phone",
+            "old detail",
+            DeviceState::Busy,
+            "kode",
+        )
+        .unwrap();
+        // re-registering an existing row updates facts, never occupancy
+        register_caps(
+            &c,
+            ResourceKind::Device,
+            "imac",
+            "test-phone",
+            "iOS signing rig",
+            &["ios-sign".into()],
+        )
+        .unwrap();
+        let rows = query(&c, Some(ResourceKind::Device), Some("imac")).unwrap();
+        assert_eq!(rows[0].detail, "iOS signing rig");
+        assert_eq!(rows[0].state, "busy");
+        assert_eq!(rows[0].holder, "kode");
+        assert_eq!(rows[0].caps, "[\"ios-sign\"]");
+        // a brand-new registered row starts online (availability declaration)
+        register_caps(
+            &c,
+            ResourceKind::Device,
+            "imac",
+            "openwrt-rig",
+            "router test bench",
+            &["test:openwrt".into()],
+        )
+        .unwrap();
+        let rows = query(&c, Some(ResourceKind::Device), Some("imac")).unwrap();
+        assert_eq!(rows.len(), 2);
+        // rows sort by name: openwrt-rig (the fresh registration) is first
+        assert_eq!(rows[0].name, "openwrt-rig");
+        assert_eq!(rows[0].state, "online");
+    }
+
+    #[test]
+    fn query_by_caps_needs_full_coverage() {
+        let c = mem();
+        register_caps(
+            &c,
+            ResourceKind::Device,
+            "local",
+            "emu",
+            "",
+            &["android".into(), "android-emu".into()],
+        )
+        .unwrap();
+        register_caps(
+            &c,
+            ResourceKind::Device,
+            "local",
+            "rig",
+            "",
+            &["ios-sign".into()],
+        )
+        .unwrap();
+        let hits = query_by_caps(&c, &["android-emu".into()]).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].name, "emu");
+        // requires both → only rows carrying every token survive
+        let hits = query_by_caps(&c, &["android".into(), "android-emu".into()]).unwrap();
+        assert_eq!(hits.len(), 1);
+        // legacy rows carry '[]' and match no requirement
+        let hits = query_by_caps(&c, &["nope".into()]).unwrap();
+        assert!(hits.is_empty());
+    }
+
+    #[test]
     fn kind_roundtrip() {
         assert_eq!(ResourceKind::from_str("device"), Some(ResourceKind::Device));
         assert_eq!(ResourceKind::from_str("bogus"), None);
@@ -418,14 +599,77 @@ mod tests {
     #[test]
     fn summarize_renders_one_line_facts() {
         let c = mem();
-        upsert(&c, ResourceKind::Host, "work-runner", "work-runner", "cpus=4 mem=8G", DeviceState::Online, "").unwrap();
-        upsert(&c, ResourceKind::Tool, "work-runner", "cargo", "cargo 1.88", DeviceState::Online, "").unwrap();
-        upsert(&c, ResourceKind::Tool, "work-runner", "docker", "docker 29.7.2", DeviceState::Online, "").unwrap();
-        upsert(&c, ResourceKind::Tool, "work-runner", "docker-daemon", "29.7.2", DeviceState::Online, "").unwrap();
-        upsert(&c, ResourceKind::Tool, "work-runner", "carrier", "native-linux (Debian GNU/Linux 13)", DeviceState::Online, "").unwrap();
-        upsert(&c, ResourceKind::Tool, "work-runner", "docker-daemon", "daemon unreachable", DeviceState::Offline, "").unwrap();
+        upsert(
+            &c,
+            ResourceKind::Host,
+            "work-runner",
+            "work-runner",
+            "cpus=4 mem=8G",
+            DeviceState::Online,
+            "",
+        )
+        .unwrap();
+        upsert(
+            &c,
+            ResourceKind::Tool,
+            "work-runner",
+            "cargo",
+            "cargo 1.88",
+            DeviceState::Online,
+            "",
+        )
+        .unwrap();
+        upsert(
+            &c,
+            ResourceKind::Tool,
+            "work-runner",
+            "docker",
+            "docker 29.7.2",
+            DeviceState::Online,
+            "",
+        )
+        .unwrap();
+        upsert(
+            &c,
+            ResourceKind::Tool,
+            "work-runner",
+            "docker-daemon",
+            "29.7.2",
+            DeviceState::Online,
+            "",
+        )
+        .unwrap();
+        upsert(
+            &c,
+            ResourceKind::Tool,
+            "work-runner",
+            "carrier",
+            "native-linux (Debian GNU/Linux 13)",
+            DeviceState::Online,
+            "",
+        )
+        .unwrap();
+        upsert(
+            &c,
+            ResourceKind::Tool,
+            "work-runner",
+            "docker-daemon",
+            "daemon unreachable",
+            DeviceState::Offline,
+            "",
+        )
+        .unwrap();
         // ^ overwrite with offline: last write wins, cell must drop the version
-        upsert(&c, ResourceKind::Vm, "shanghai-pve", "pve", "vm2/lxc2 (pve-manager/8.4.14)", DeviceState::Online, "").unwrap();
+        upsert(
+            &c,
+            ResourceKind::Vm,
+            "shanghai-pve",
+            "pve",
+            "vm2/lxc2 (pve-manager/8.4.14)",
+            DeviceState::Online,
+            "",
+        )
+        .unwrap();
         let rows = query(&c, None, None).unwrap();
         let s = summarize(&rows);
         assert_eq!(s.len(), 2);
@@ -438,7 +682,10 @@ mod tests {
         assert_eq!(pve.vm, Some("2vm+2lxc".into()));
         assert_eq!(pve.tools, 0);
         // and the parse face behind that cell round-trips the detail form
-        assert_eq!(parse_vm_counts("vm2/lxc2 (pve-manager/8.4.14)"), Some((2, 2)));
+        assert_eq!(
+            parse_vm_counts("vm2/lxc2 (pve-manager/8.4.14)"),
+            Some((2, 2))
+        );
         assert_eq!(parse_vm_counts("vm?/lxc2"), None);
         assert_eq!(parse_vm_counts("unreachable"), None);
     }

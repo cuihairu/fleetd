@@ -50,7 +50,8 @@ pub const SNAP_DDL: &str = "
         kind TEXT,
         dedup_key TEXT,
         task_brief TEXT,
-        completed_at INTEGER
+        completed_at INTEGER,
+        requires TEXT NOT NULL DEFAULT '[]'
     );
     CREATE INDEX IF NOT EXISTS idx_snap_dedup ON task_queue(dedup_key, status);";
 
@@ -96,8 +97,8 @@ fn insert_rows(c: &Connection, rows: &[QueueRow]) -> Result<()> {
             "INSERT OR REPLACE INTO task_queue (id, repo, task_file, priority,
                  preemptible, status, claimed_by, claimed_at, heartbeat_at,
                  attempt, created_at, evidence_path, note, source, kind,
-                 dedup_key, task_brief, completed_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+                 dedup_key, task_brief, completed_at, requires)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
             rusqlite::params![
                 r.id,
                 r.repo,
@@ -116,7 +117,8 @@ fn insert_rows(c: &Connection, rows: &[QueueRow]) -> Result<()> {
                 r.kind,
                 r.dedup_key,
                 r.task_brief,
-                r.completed_at
+                r.completed_at,
+                r.requires
             ],
         )?;
     }
