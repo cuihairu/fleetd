@@ -350,13 +350,21 @@ fn remote_restart_script(dir: &str, ld: &str) -> String {
 /// `--restart` restarts the `fleetd.service` user unit when the ship has one
 /// (work-runner does), else bounces the bare `fleetd serve` process
 /// (observed: `/home/<user>/.fleetd/fleetd serve --port 3790`).
+/// The `.bak` version probe of a remote swap script: `?` when the backup
+/// cannot run (too old, missing its runtime) so `set -e` never aborts the
+/// chain after a swap that already succeeded. The env assignment sits BEFORE
+/// `timeout` — `timeout 10 LD_LIBRARY_PATH=... x` execs the assignment as
+/// the program name and exits 127 (observed live on work-runner 2026-12-01:
+/// `remote ? -> bb41d79` with a perfectly runnable `.bak`).
+fn bak_probe(dir: &str, ld: &str) -> String {
+    format!("{ld} timeout 10 {dir}/fleetd.bak --version || echo ?")
+}
+
 /// The swap part of a remote linux update script (runs under `set -e`).
 /// After the rename it prints the two versions the swap produced, `bak` and
 /// `new`, for `swap_versions` to parse. The new binary's probe stays a real
 /// step (a binary that cannot even print its version fails the round, as
-/// before); the `.bak` probe has its own `|| echo ?`: a `.bak` that cannot
-/// run (too old, missing its runtime) must not abort the chain before the
-/// restart tail — the swap itself already succeeded.
+/// before).
 fn remote_swap_script(dir: &str, ld: &str) -> String {
     format!(
         "set -e; \
@@ -364,8 +372,9 @@ fn remote_swap_script(dir: &str, ld: &str) -> String {
          mv {dir}/fleetd.new {dir}/fleetd; \
          chmod +x {dir}/fleetd; \
          new=$({ld} {dir}/fleetd --version); \
-         echo \"bak $(timeout 10 {ld} {dir}/fleetd.bak --version 2>/dev/null || echo ?)\"; \
-         echo \"new $new\""
+         echo \"bak $({})\"; \
+         echo \"new $new\"",
+        bak_probe(dir, ld)
     )
 }
 
@@ -658,7 +667,7 @@ mod tests {
         let s = remote_swap_script(".fleetd", ld);
         let mv = s.find("mv .fleetd/fleetd.new .fleetd/fleetd;").unwrap();
         let bak = s
-            .find(&format!("echo \"bak $(timeout 10 {ld} .fleetd/fleetd.bak --version 2>/dev/null || echo ?)\";"))
+            .find(&format!("echo \"bak $({})\";", bak_probe(".fleetd", ld)))
             .unwrap();
         let new = s.find("echo \"new $new\"").unwrap();
         assert!(mv < bak && bak < new, "versions are read after the swap: {s}");
@@ -670,6 +679,40 @@ mod tests {
             !s.contains('\''),
             "the script sits inside single quotes on the ssh command line: {s}"
         );
+    }
+
+    /// Run the `.bak` probe shape for real under `set -e`: the env assignment
+    /// must reach the backup, and a backup that cannot run must read as `?`
+    /// without aborting the chain.
+    #[cfg(unix)]
+    #[test]
+    fn bak_probe_runs_the_backup_with_its_env_and_never_aborts() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("fleetd-bak-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bak = dir.join("fleetd.bak");
+        std::fs::write(&bak, "#!/bin/sh\necho \"fleetd 0.1.0+g$BAKPROBE\"\n").unwrap();
+        std::fs::set_permissions(&bak, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let run = |body: String| {
+            let out = Command::new("bash")
+                .arg("-c")
+                .arg(body)
+                .env_remove("BAKPROBE")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).replace(dir.to_str().unwrap(), "<dir>")
+        };
+        let probe = bak_probe(dir.to_str().unwrap(), "BAKPROBE=1234567");
+        // The marker only shows up when the assignment reaches the backup.
+        let out = run(format!("set -e; echo \"bak $({probe})\"; echo after"));
+        assert_eq!(out, "bak fleetd 0.1.0+g1234567\nafter\n");
+        // A missing backup: `?`, and the chain still reaches `after`.
+        std::fs::remove_file(&bak).unwrap();
+        let out = run(format!("set -e; echo \"bak $({probe})\"; echo after"));
+        assert_eq!(out, "bak ?\nafter\n");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
