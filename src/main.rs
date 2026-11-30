@@ -272,44 +272,23 @@ fn start_iroh_face(cfg: Option<&FleetConfig>) {
     drop(face.join);
 }
 
-/// Resolve the transport a host would be reached through (IROH-001).
-/// Pure decision: `route::resolve` + observed facts from the ledger and
-/// infra-watch state. `local` applies to this machine by name.
-fn via_for(c: &Connection, host: &str, self_host: &str, cfg: &FleetConfig) -> String {
-    use fleetd_core::route::{Channel, RouteInput};
-    let agent_seen = c
-        .query_row(
-            "SELECT 1 FROM events WHERE seat = ?1 AND ts >= ?2 LIMIT 1",
-            rusqlite::params![host, store::loadsample::now_secs()
-                - scheduler::iroh_face::AGENT_SEEN_WINDOW_SECS],
-            |_| Ok(()),
-        )
-        .is_ok();
-    let infra_state: std::collections::HashMap<String, String> = serde_json::from_str(
-        &std::fs::read_to_string(scheduler::infra::state_path()).unwrap_or_default(),
-    )
-    .unwrap_or_default();
-    let infra_watch = infra_state.get(host).map(String::as_str) == Some("up");
-    let channel = cfg
-        .workers()
-        .into_iter()
-        .find(|w| w.name == host)
-        .map(|w| Channel::parse(&w.channel))
-        .unwrap_or(Channel::Auto);
-    let input = RouteInput {
-        dst_host: host,
-        self_host,
-        agent_seen,
-        infra_watch,
-        channel,
-        now: store::loadsample::now_secs(),
-        // Hysteresis state is not persisted in this ticket: each status
-        // call is a cold-start decision. The pure function keeps its
-        // hysteresis behavior for callers that track the prior route.
-        last_route: None,
-        last_flip: None,
-    };
-    fleetd_core::route::resolve(&input).as_str().into()
+
+/// Host config is only required by commands that dispatch across hosts or
+/// show the per-host route. Ship-local commands (event/mcp/init/job/fleet)
+/// must work without it — a remote ship has no ~/.hermes/fleet.toml and
+/// still must come up. Same for every `iroh` face except `status` (id /
+/// peers / hb-send / exec / trust are ledger-only): the second word decides.
+/// Kept pure so the table is unit-tested, not learned from a live run.
+fn cmd_needs_hosts(sub: Option<&str>, sub2: Option<&str>) -> bool {
+    matches!(
+        sub,
+        Some("status")
+            | Some("hosts")
+            | Some("machines")
+            | Some("cleanup")
+            | Some("dispatch-file")
+            | None
+    ) || (sub == Some("iroh") && sub2 == Some("status"))
 }
 
 /// `fleetd iroh trust` arguments (IROH-007): pin a name to a key, or
@@ -565,7 +544,7 @@ fn iroh_cli(args: &[String], cfg: Option<&FleetConfig>) -> Result<()> {
                     "{:16} {:8} {:8}",
                     h.name,
                     id.as_deref().unwrap_or("-"),
-                    via_for(&c, &h.name, &self_host, cfg),
+                    scheduler::route_state::via_for(&c, &h.name, &self_host, cfg),
                 );
             }
         }
@@ -595,7 +574,7 @@ fn status(cfg: &FleetConfig) -> Result<()> {
         let self_host = scheduler::iroh_face::self_host();
         let via = gate_conn
             .as_ref()
-            .map(|c| via_for(c, &h.name, &self_host, cfg))
+            .map(|c| scheduler::route_state::via_for(c, &h.name, &self_host, cfg))
             .unwrap_or_else(|| "down".into());
         match count_claude(h) {
             Ok(n) => {
@@ -1350,17 +1329,9 @@ fn main() -> Result<()> {
         .iter()
         .position(|a| a == "--config")
         .map(|i| PathBuf::from(&args[i + 1]));
-    // Host config is only required by commands that dispatch across hosts.
-    // Ship-local commands (event/mcp/init/job/fleet) must work without it —
-    // a remote ship has no ~/.hermes/fleet.toml and still must come up.
-    let needs_hosts = matches!(
+    let needs_hosts = cmd_needs_hosts(
         args.get(1).map(String::as_str),
-        Some("status")
-            | Some("hosts")
-            | Some("machines")
-            | Some("cleanup")
-            | Some("dispatch-file")
-            | None
+        args.get(2).map(String::as_str),
     );
     // --- standalone tray process: fleetd tray (pulls /v1/status) ---
     if args.get(1).map(String::as_str) == Some("tray") {
@@ -4066,6 +4037,20 @@ mod tests {
 
     fn argv(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test]
+    fn host_config_is_required_only_by_host_faces() {
+        // `fleetd iroh status` showed "config required" without --config:
+        // the table keyed on the first word alone and `iroh` is ledger-only.
+        assert!(cmd_needs_hosts(Some("iroh"), Some("status")));
+        for sub2 in [Some("id"), Some("peers"), Some("hb-send"), Some("exec"), Some("trust"), None] {
+            assert!(!cmd_needs_hosts(Some("iroh"), sub2), "iroh {sub2:?} is ledger-only");
+        }
+        assert!(cmd_needs_hosts(Some("status"), None));
+        assert!(cmd_needs_hosts(None, None), "bare `fleetd` prints status");
+        assert!(!cmd_needs_hosts(Some("event"), None));
+        assert!(!cmd_needs_hosts(Some("mcp"), None));
     }
 
     #[test]

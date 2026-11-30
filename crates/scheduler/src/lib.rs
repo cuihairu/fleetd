@@ -11,6 +11,7 @@ pub mod iroh_face;
 pub mod jobs;
 pub mod loadwatch;
 pub mod presence;
+pub mod route_state;
 pub mod pyhost;
 pub mod scheduler;
 pub mod selfupdate;
