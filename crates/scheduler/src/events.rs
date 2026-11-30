@@ -87,6 +87,22 @@ fn auto_continue(c: &rusqlite::Connection, seat: &str, open: i64, blocked: i64) 
     crate::sources::submit_todo(c, seat, &item).ok()
 }
 
+/// Queue wakeup (WEBHOOK-001 item 4): a seat's Stop-hook POST proves the
+/// seat just went idle, so the queue drain should run NOW instead of at the
+/// next 5 s tick. The flag is the whole channel — serve's queue loop polls
+/// it between tick sleeps. All sources ride the same drain (claim_next has
+/// never filtered by source); the hook no longer only continues todo items.
+static QUEUE_WAKEUP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn request_queue_wakeup() {
+    QUEUE_WAKEUP.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// True when a Stop hook asked for an immediate drain; resets the flag.
+pub fn take_queue_wakeup() -> bool {
+    QUEUE_WAKEUP.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
 /// Ingest one event into the ledger and return the verdict.
 pub fn ingest(raw: &str) -> Result<String> {
     let ev = parse_body(raw)?;
@@ -268,8 +284,10 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
         }
         buf.extend_from_slice(&tmp[..n]);
     }
-    let body = String::from_utf8_lossy(&buf[body_start..(body_start + content_len).min(buf.len())])
-        .to_string();
+    // Raw bytes are kept for HMAC verification (WEBHOOK-001): the signature
+    // covers the exact octets GitHub sent, not a lossy UTF-8 re-encoding.
+    let body_bytes = buf[body_start..(body_start + content_len).min(buf.len())].to_vec();
+    let body = String::from_utf8_lossy(&body_bytes).to_string();
 
     // Relay-face auth (relay-design F5). Two different admission semantics
     // share one header check:
@@ -293,12 +311,33 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
     // everything else stays JSON (board HTML below keeps its sentinel).
     let text_face = std::cell::Cell::new(false);
     let (status, payload) = match request_line.split_whitespace().next() {
+        // GitHub webhook intake (WEBHOOK-001). The shared secret is read
+        // at call time from FLEETD_WEBHOOK_SECRET; verification covers the
+        // raw body bytes. No peer gate: GitHub posts from outside the LAN,
+        // and an unset secret fails closed with 503.
+        Some("POST") if request_line.contains("/v1/hooks/github") => {
+            let secret = std::env::var("FLEETD_WEBHOOK_SECRET").ok();
+            let signature = head.lines().find_map(|l| {
+                l.split_once(':').filter(|(k, _)| {
+                    k.trim().eq_ignore_ascii_case("x-hub-signature-256")
+                }).map(|(_, v)| v.trim())
+            });
+            crate::webhook::handle(secret.as_deref(), signature, &body_bytes)
+        }
         Some("POST") if request_line.contains("/v1/events") => {
             if !loopback_peer(stream) {
                 (403, r#"{"error":"loopback only"}"#.to_string())
             } else {
                 match ingest(&body) {
-                    Ok(v) => (200, format!(r#"{{"verdict":"{}"}}"#, v)),
+                    Ok(v) => {
+                        // Seat went idle: pull queued work from every source
+                        // immediately (WEBHOOK-001 item 4), not only the
+                        // todo continuation.
+                        if v != "pane_died" {
+                            request_queue_wakeup();
+                        }
+                        (200, format!(r#"{{"verdict":"{v}"}}"#))
+                    }
                     Err(e) => (400, format!(r#"{{"error":"{}"}}"#, e)),
                 }
             }

@@ -3397,12 +3397,34 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
         // scheduler kill switch; ships without fleet.toml simply skip it.
         if let Ok(qcfg) = FleetConfig::load(None) {
             std::thread::spawn(move || loop {
-                std::thread::sleep(std::time::Duration::from_secs(5));
+                // Sleep in slices so a Stop-hook wakeup (WEBHOOK-001 item 4:
+                // seat idle -> drain now, all sources) cuts the wait short.
+                for _ in 0..50 {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    if scheduler::events::take_queue_wakeup() {
+                        break;
+                    }
+                }
                 let Ok(c) = store::ledger::open() else {
                     continue;
                 };
                 if let Err(e) = queue_tick(&qcfg, &c) {
                     eprintln!("fleetd queue tick: {e:#}");
+                }
+            });
+            // CI poll fallback (WEBHOOK-001 item 3): sweep every active
+            // repo (commit activity within 24 h) every 10 min, so a lost
+            // webhook still lands its ci-fail job. Webhook enqueues make
+            // the sweep a no-op via the same 600 s rate limit.
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(600));
+                let Ok(c) = store::ledger::open() else {
+                    continue;
+                };
+                for repo in scheduler::sources::active_repos() {
+                    if let Err(e) = scheduler::sources::sync_ci(&c, &repo) {
+                        eprintln!("fleetd ci poll: {repo}: {e:#}");
+                    }
                 }
             });
         }

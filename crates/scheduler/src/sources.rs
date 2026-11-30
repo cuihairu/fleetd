@@ -15,6 +15,7 @@
 //! blocked lines land `skipped`, not dispatched).
 
 use anyhow::{bail, Context, Result};
+use std::process::Command;
 use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 use std::path::PathBuf;
@@ -32,7 +33,7 @@ pub fn hash40(text: &str) -> String {
     format!("{:016x}", h.finish())
 }
 
-fn workspaces_dir() -> PathBuf {
+pub fn workspaces_dir() -> PathBuf {
     let home = std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
         .unwrap_or_else(|_| ".".to_string());
@@ -199,12 +200,12 @@ pub fn sync_ci(c: &Connection, repo: &str) -> Result<String> {
     let Some(run) = list.iter().find(|r| r.sha == sha) else {
         bail!("no workflow run for HEAD {sha} in {repo}");
     };
-    let Some(pri) = ci_priority(&run.branch, run.conclusion.as_deref()) else {
+    if ci_priority(&run.branch, run.conclusion.as_deref()).is_none() {
         bail!(
             "latest run for HEAD {sha} is {} — nothing to enqueue",
             run.conclusion.as_deref().unwrap_or("pending")
         );
-    };
+    }
     let job = Command::new("gh")
         .args(["run", "view", &run.id.to_string(), "--json", "jobs"])
         .current_dir(&dir)
@@ -216,14 +217,54 @@ pub fn sync_ci(c: &Connection, repo: &str) -> Result<String> {
     } else {
         "unknown-job".to_string()
     };
+    enqueue_ci_failure(c, repo, &sha, &run.branch, Some(run.id as i64), run.name.as_deref().unwrap_or("-"), &job_name)
+        .map(|_| format!("enqueued ci-fail for {repo}@{}", &sha[..sha.len().min(12)]))
+}
+
+/// Shared enqueue path for CI failures (WEBHOOK-001 extraction): the poll
+/// face (`queue sync-ci`, job name resolved via gh) and the webhook face
+/// (job name unknown) both land here — one rate limit, one brief format,
+/// no copied logic. The webhook payload carries no job list, so it passes
+/// "unknown-job"; poll sync dedups on the resolved first-failed-job.
+pub fn enqueue_ci_failure(
+    c: &Connection,
+    repo: &str,
+    sha: &str,
+    branch: &str,
+    run_id: Option<i64>,
+    run_name: &str,
+    job_name: &str,
+) -> Result<String> {
+    let dir = workspaces_dir().join(repo);
+    anyhow::ensure!(dir.is_dir(), "repo dir not found: {}", dir.display());
+    // Rate limit: one ci enqueue per repo per 10m (query, not timer).
+    let last: Option<i64> = c
+        .query_row(
+            "SELECT created_at FROM task_queue WHERE source='ci' AND repo=?1
+             ORDER BY created_at DESC LIMIT 1",
+            [repo],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let now = now_secs();
+    if let Some(t) = last {
+        if now - t < CI_RATE_LIMIT_SECS {
+            bail!(
+                "ci sync rate limited for {repo} (last enqueue {}s ago, limit {CI_RATE_LIMIT_SECS}s)",
+                now - t
+            );
+        }
+    }
+    let pri = ci_priority(branch, Some("failure"))
+        .context("enqueue_ci_failure called on a non-failure run")?;
     let dedup = format!("{repo}|ci|{sha}|{job_name}");
     let brief = format!(
         "CI failed on {repo}@{} (branch {}, run {} `{}`):\nhead failing job: {job_name}\n\
          Check the run, fix, push; report the run URL as evidence.\n",
         &sha[..sha.len().min(12)],
-        run.branch,
-        run.id,
-        run.name.as_deref().unwrap_or("-"),
+        branch,
+        run_id.map(|i| i.to_string()).unwrap_or_else(|| "-".to_string()),
+        run_name,
     );
     submit_with(
         c,
@@ -239,6 +280,118 @@ pub fn sync_ci(c: &Connection, repo: &str) -> Result<String> {
             note: None,
         },
     )
+}
+
+/// A green run clears the alarm on the repo's in-flight ci-fail jobs
+/// (WEBHOOK-001 optional resolve): note=resolved, the job keeps its normal
+/// dispatch lifecycle. Returns how many rows were marked.
+pub fn resolve_ci_failures(c: &Connection, repo: &str) -> Result<usize> {
+    let now = now_secs();
+    let n = c.execute(
+        "UPDATE task_queue SET note='resolved: newer run green', heartbeat_at=NULL
+         WHERE source='ci' AND repo=?1 AND status IN ('queued','claimed')
+           AND (note IS NULL OR note NOT LIKE 'resolved%')",
+        [repo],
+    )?;
+    let _ = now;
+    Ok(n)
+}
+
+/// Repos with local activity in the last 24 h (WEBHOOK-001 polling
+/// fallback): newest commit younger than a day. Quiet repos are not swept
+/// — gh calls cost quota, and an untouched repo has nothing new failing.
+/// Normalize a git remote URL to the `owner/repo` slug GitHub uses in
+/// webhook payloads (`repository.full_name`). Handles the three shapes a
+/// checkout realistically carries (https, scp-like ssh, ssh:// URL); a
+/// non-GitHub remote parses to None — the webhook face only routes GitHub.
+pub fn repo_slug_from_remote(url: &str) -> Option<String> {
+    let u = url.trim();
+    let tail = if let Some(rest) = u
+        .strip_prefix("https://github.com/")
+        .or_else(|| u.strip_prefix("http://github.com/"))
+        .or_else(|| u.strip_prefix("ssh://git@github.com/"))
+    {
+        rest
+    } else if let Some(rest) = u.strip_prefix("git@github.com:") {
+        rest
+    } else {
+        return None;
+    };
+    let slug = tail.trim_end_matches('/').strip_suffix(".git").unwrap_or(tail);
+    let slug = slug.trim_end_matches('/');
+    // Exactly two non-empty segments ("owner/repo").
+    let ok = slug.split('/').filter(|s| !s.is_empty()).count() == 2
+        && slug
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'));
+    ok.then(|| slug.to_string())
+}
+
+/// Map `owner/repo` webhook payloads to the flat workspace dir the queue
+/// routes by (task_queue.repo is a seat dir name, not the GitHub slug).
+/// The checkout's origin remote is the only link between the two.
+pub fn repo_roster() -> std::collections::BTreeMap<String, String> {
+    let mut out = std::collections::BTreeMap::new();
+    for e in std::fs::read_dir(workspaces_dir()).into_iter().flatten().flatten() {
+        let dir = e.path();
+        if !dir.join(".git").exists() {
+            continue;
+        }
+        let Ok(o) = Command::new("git")
+            .args(["-C", &dir.to_string_lossy(), "remote", "get-url", "origin"])
+            .output()
+        else {
+            continue;
+        };
+        if !o.status.success() {
+            continue;
+        }
+        let url = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        if let Some(slug) = repo_slug_from_remote(&url) {
+            out.insert(slug, e.file_name().to_string_lossy().to_string());
+        }
+    }
+    out
+}
+
+/// The workspace dir that should receive a webhook for `name`: the slug's
+/// flat dir, or the name itself when it already is a flat dir (a manual
+/// `queue submit fleetd` style repo reference).
+pub fn resolve_repo(name: &str) -> Option<String> {
+    let roster = repo_roster();
+    if let Some(flat) = roster.get(name) {
+        return Some(flat.clone());
+    }
+    let dir = workspaces_dir().join(name);
+    dir.is_dir().then(|| name.to_string())
+}
+
+pub fn active_repos() -> Vec<String> {
+    let root = workspaces_dir();
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return Vec::new();
+    };
+    let cutoff = now_secs() - 86_400;
+    let mut out = Vec::new();
+    for e in entries.filter_map(|e| e.ok()) {
+        let dir = e.path();
+        if !dir.join(".git").exists() {
+            continue;
+        }
+        let out_p = Command::new("git")
+            .args(["-C", &dir.to_string_lossy(), "log", "-1", "--format=%ct"])
+            .output();
+        let Ok(o) = out_p else { continue };
+        if !o.status.success() {
+            continue;
+        }
+        let ts = String::from_utf8_lossy(&o.stdout).trim().parse::<i64>().unwrap_or(0);
+        if ts >= cutoff {
+            out.push(e.file_name().to_string_lossy().to_string());
+        }
+    }
+    out.sort();
+    out
 }
 
 // --- SecuritySource ---------------------------------------------------
@@ -420,5 +573,86 @@ mod tests {
         assert_eq!(row.status, "skipped");
         assert!(request_done(&c, &id, "serve", "/ev").is_err(),
             "skipped rows are terminal — done must refuse");
+    }
+
+    #[test]
+    fn remote_urls_normalize_to_github_slugs() {
+        assert_eq!(
+            repo_slug_from_remote("git@github.com:cuihairu/fleetd.git"),
+            Some("cuihairu/fleetd".to_string())
+        );
+        assert_eq!(
+            repo_slug_from_remote("https://github.com/cuihairu/kode.git"),
+            Some("cuihairu/kode".to_string())
+        );
+        assert_eq!(
+            repo_slug_from_remote("https://github.com/cuihairu/kode"),
+            Some("cuihairu/kode".to_string())
+        );
+        assert_eq!(
+            repo_slug_from_remote("ssh://git@github.com/cuihairu/meshlet.git"),
+            Some("cuihairu/meshlet".to_string())
+        );
+        // non-GitHub remotes and junk parse to None
+        assert_eq!(repo_slug_from_remote("https://gitlab.com/a/b.git"), None);
+        assert_eq!(repo_slug_from_remote("git@gitlab.com:a/b.git"), None);
+        assert_eq!(repo_slug_from_remote("https://github.com/onlyowner"), None);
+        assert_eq!(repo_slug_from_remote("not a url"), None);
+    }
+
+    #[test]
+    fn ci_failure_enqueues_via_shared_path_with_job_dedup() {
+        let c = mem_db();
+        // The enqueue path requires the repo dir to exist (roster rule).
+        let dir = workspaces_dir().join("queue-ci-it");
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        let id = enqueue_ci_failure(
+            &c, "queue-ci-it", "abc123def456", "main", Some(1), "nightly", "build-test",
+        )
+        .unwrap();
+        let row = get_row(&c, &id).unwrap();
+        assert_eq!(row.source, "ci");
+        assert_eq!(row.kind, Some("ci-fail".to_string()));
+        assert_eq!(row.priority, 2, "main branch failure = priority 2");
+        assert_eq!(
+            row.dedup_key.as_deref(),
+            Some("queue-ci-it|ci|abc123def456|build-test")
+        );
+        let again = enqueue_ci_failure(
+            &c, "queue-ci-it", "abc123def456", "main", Some(1), "nightly", "build-test",
+        );
+        assert!(again.is_err(), "rate limit rejects the second enqueue");
+        std::fs::remove_dir_all(workspaces_dir().join("queue-ci-it")).ok();
+    }
+
+    #[test]
+    fn branch_failure_gets_priority_three() {
+        let c = mem_db();
+        let dir = workspaces_dir().join("queue-ci-it2");
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        let id = enqueue_ci_failure(
+            &c, "queue-ci-it2", "abc123def457", "feat/x", Some(2), "ci", "lint",
+        )
+        .unwrap();
+        assert_eq!(get_row(&c, &id).unwrap().priority, 3);
+        std::fs::remove_dir_all(workspaces_dir().join("queue-ci-it2")).ok();
+    }
+
+    #[test]
+    fn success_resolves_inflight_ci_failures() {
+        let c = mem_db();
+        let dir = workspaces_dir().join("queue-ci-it3");
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        let id = enqueue_ci_failure(
+            &c, "queue-ci-it3", "abc123def458", "main", Some(3), "nightly", "build",
+        )
+        .unwrap();
+        let n = resolve_ci_failures(&c, "queue-ci-it3").unwrap();
+        assert_eq!(n, 1);
+        let note = get_row(&c, &id).unwrap().note.unwrap_or_default();
+        assert!(note.starts_with("resolved"));
+        assert_eq!(resolve_ci_failures(&c, "queue-ci-it3").unwrap(), 0,
+            "already-resolved rows are not re-marked");
+        std::fs::remove_dir_all(workspaces_dir().join("queue-ci-it3")).ok();
     }
 }

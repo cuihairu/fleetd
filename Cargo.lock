@@ -463,6 +463,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
+name = "hmac-sha256"
+version = "1.1.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ad320b3b96fb2a455a0726d16efe0a5afdbd34b71dea5bc53b05ea057714d4e"
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -589,6 +595,7 @@ dependencies = [
  "chrono",
  "dirs",
  "fleetd-core",
+ "probe",
  "register",
  "rmcp",
  "rusqlite",
@@ -938,6 +945,7 @@ dependencies = [
  "chrono",
  "dirs",
  "fleetd-core",
+ "hmac-sha256",
  "pyo3",
  "relay",
  "report",
@@ -1104,6 +1112,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "dirs",
  "fleetd-core",
  "rusqlite",
  "serde",

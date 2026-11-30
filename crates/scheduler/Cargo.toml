@@ -11,6 +11,7 @@ store = { path = "../store" }
 report = { path = "../report" }
 relay = { path = "../relay" }
 anyhow.workspace = true
+hmac-sha256.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true

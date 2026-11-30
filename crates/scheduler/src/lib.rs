@@ -14,6 +14,7 @@ pub mod pyhost;
 pub mod scheduler;
 pub mod selfupdate;
 pub mod sources;
+pub mod webhook;
 pub mod watch;
 // The Windows SCM face moved to the `service` crate with the 2026-11-27
 // split; it is declared there (cfg-gated), not here.
