@@ -14,19 +14,23 @@ Commits on main (all pushed together):
 | 2bd3c9e | fix: newline after exec stdout without trailing newline |
 | 03ffcdb | fix: back off the hostexec exit poll so elapsed time is not a flat 40 ms |
 | 1286c00 | fix: never map a peer endpoint to the ship's own host name |
+| 1585b18 | feat: carry exec streams base64-encoded per the protocol spec |
 
-Binary on both ships at the end of the run: `fleetd 0.1.0+g1286c00`
-(work-runner serve pid 170571 under `fleetd.service`, single process;
-flagship serve pid 59182 under `fleetd.service`, see §Flagship).
+Binary on both ships at the end of the run: `fleetd 0.1.0+g1585b18`
+(work-runner serve pid 172784 under `fleetd.service`, single process;
+flagship serve pid 93579 under `fleetd.service`, see §Flagship).
 
 ## Scope landed
 
 1. `fleetd_core::iroh_proto`: `ExecRequest {cmd, timeout_ms?, workdir?}`,
-   `ExecResult {exit, stdout, stderr, elapsed_ms, truncated, error?}`,
-   `ExecResult::to_frame()` — 4-byte BE length cap + JSON, `MAX_FRAME_LEN`
-   256 KiB; an oversize result halves stdout/stderr on char boundaries until
-   the JSON fits and sets `truncated=true`. Exit conventions: 124 timeout,
-   126 refused, 1 spawn failure.
+   `ExecResult {exit, stdout_b64, stderr_b64, elapsed_ms, truncated, error?}`
+   (streams base64-encoded as the task book specifies; `stdout()`/`stderr()`
+   decode for readers), `ExecResult::to_frame()` — 4-byte BE length cap +
+   JSON, `MAX_FRAME_LEN` 256 KiB; an oversize result halves the decoded
+   streams on char boundaries (re-encoding) until the JSON fits and sets
+   `truncated=true`. Exit conventions: 124 timeout, 126 refused, 1 spawn
+   failure. CLI `--json` and the MCP tool return the decoded streams plus
+   `via` and `endpoint`.
 2. Accept side (`scheduler::iroh_face`): `accept_loop_with` branches on
    `conn.alpn()`; `handle_exec_conn` reads the frame, parses, runs the
    handler under `spawn_blocking`, writes the result frame. The default
@@ -47,7 +51,7 @@ flagship serve pid 59182 under `fleetd.service`, see §Flagship).
    (called, not modified) → events row `kind=op.host.iroh_exec` + full text in
    `<oplog dir>/<id>.log`.
 7. MCP tool `iroh_exec` (`host`, `command`, `addr?`, `timeout_ms?`,
-   `workdir?`) → ExecResult JSON + `via`.
+   `workdir?`) → decoded streams + `via` + `endpoint` as JSON.
 8. `hostexec`: `run_dur_in(host, cmd, timeout, cwd)`; the timeout branch now
    kills the whole process group (`kill -KILL -- -<pid>`), not just the
    `sh -c` child; the exit poll backs off 1→40 ms so elapsed is real.
@@ -65,7 +69,7 @@ flagship serve pid 59182 under `fleetd.service`, see §Flagship).
 | 4 | unreachable → explicit non-zero | wrong port: `Error: unreachable: f343033…: dial timed out after 10000ms (no --addr hint, relay disabled)` exit=1; no hint: `No addressing information available: No address lookup configured` exit=1 |
 | 5 | `sleep 5 --timeout-ms 500` killed, exit≠0, elapsed≈500 | `exit=124 elapsed_ms=505`, stderr `TIMEOUT after 500ms: sleep 5`, `error: timeout`; marker test `sleep 5; touch /tmp/iroh002-leak` → `no-leak`, no children left under the serve |
 | 6 | events row per exec | work-runner rows 201–214, one per exec, `kind=op.host.iroh_exec`, note carries exit/ms/`[peer <id>] cmd`; `~/.fleetd/oplog/<id>.log` holds the full text |
-| 7 | unit tests + workspace green | iroh_proto 14, iroh_face 10, hostexec 15 (2 new), selfupdate 4, store 100 (endpoint lookups incl.) — `cargo test --workspace --no-fail-fast` at 1286c00: 25 binaries, **415 passed, 0 failed, 1 ignored** (`workspace-tests.log`) |
+| 7 | unit tests + workspace green | iroh_proto 15, iroh_face 10, hostexec 15 (2 new), selfupdate 4, store 100 (endpoint lookups incl.) — `cargo test --workspace --no-fail-fast` at 1585b18: 25 binaries, **416 passed, 0 failed, 1 ignored** (`workspace-tests.log`) |
 | 8 | English commit + push | table above; pushed to origin main |
 
 Extra: oversize payload — `head -c 300000 /dev/zero | tr '\0' x` → `exit 0
@@ -106,10 +110,14 @@ truncated True stdout_len 150000` (one halving fits under 256 KiB).
   still `RelayMode::Disabled`; deploying one (IROH-003) is what removes the
   `--addr` hint. SSH was used only to deploy the binary (selfupdate recipe)
   and to read the ship's ledger — never as the exec channel.
-- **Encoding deviation from the design sketch**: stdout/stderr are JSON
-  strings (same `clean_text` cleaning as `host run`), not `stdout_b64`;
-  oversize output is **truncated**, not fragmented or gzipped. Binary-safe
-  output / frag / gzip is todo IROH-006. Reconciled in the design doc header.
+- **Streams are base64 on the wire (`stdout_b64`/`stderr_b64`, per the task
+  book; landed in 1585b18 after a first cut shipped plain strings)** — the
+  frame can carry non-UTF-8 bytes (unit test
+  `exec_result_wire_carries_bytes_that_are_not_utf8`), but the runner side
+  still decodes with `host run`'s lossy `clean_text` before encoding, so
+  raw-byte output end to end, fragmentation and gzip remain todo IROH-006.
+  Oversize output is **truncated**, not fragmented. Reconciled in the design
+  doc header.
 - **Known-peer gate is existence-only**: an EndpointId stays admitted once
   hb-registered; `last_seen_at` is not enforced as freshness. Acceptable for
   the current fleet (identities are public keys, hb is the only writer);

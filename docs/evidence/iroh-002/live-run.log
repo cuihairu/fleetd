@@ -246,3 +246,48 @@ $ fleetd iroh exec work-runner 'hostname' --addr 10.147.19.166:46115   (host nam
 exit=0 elapsed_ms=1 via=direct truncated=false
 work-runner
 exit=0
+
+## protocol per task book: streams base64-encoded (stdout_b64/stderr_b64), fleetd 0.1.0+g1585b18
+before: fleetd 0.1.0+g1585b18
+work-runner: pid 172784 active=active n=1 fleetd 0.1.0+g1585b18
+Nov 30 13:23:25 work-runner fleetd[172784]: fleetd iroh face: listening as f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc bound=[0.0.0.0:42256, [::]:49197]
+flagship: pid 93579 active=active
+Dec 01 02:23:27 coding fleetd[93579]: fleetd iroh face: listening as a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd bound=[0.0.0.0:50000, [::]:60328]
+$ fleetd iroh exec work-runner 'hostname' --addr 10.147.19.166:42256
+exit=0 elapsed_ms=1 via=direct truncated=false
+work-runner
+exit=0
+$ fleetd iroh exec work-runner 'uname -srm; whoami; pwd' --json --addr 10.147.19.166:42256
+{
+  "elapsed_ms": 15,
+  "endpoint": "f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc",
+  "error": null,
+  "exit": 0,
+  "stderr": "",
+  "stdout": "Linux 6.12.107+deb13-amd64 x86_64\ncui\n/home/cui",
+  "truncated": false,
+  "via": "direct"
+}
+exit=0
+$ fleetd iroh exec work-runner 'sleep 5' --timeout-ms 500 --addr 10.147.19.166:42256
+exit=124 elapsed_ms=542 via=direct truncated=false
+TIMEOUT after 500ms: sleep 5
+error: timeout
+exit=124
+$ fleetd iroh exec work-runner "head -c 300000 /dev/zero | tr '\0' x" --json --addr 10.147.19.166:42256 | python3 -c '…'
+exit 0 truncated True stdout_len 150000 via direct endpoint f343033dd111
+$ fleetd iroh exec local 'hostname'
+exit=0 elapsed_ms=3 via=local truncated=false
+coding
+exit=0
+$ ssh work-runner '… fleetd iroh exec flagship hostname --addr 10.147.19.130:50000'   (by host name on the ship; registry row flagship|a9f6…)
+exit=0 elapsed_ms=3 via=direct truncated=false
+coding
+exit=0
+$ ssh work-runner 'sqlite3 … events op.host.iroh_exec id>214'
+215|124|505|[peer a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd] sleep 5; touch /tmp/iroh002-leak
+218|0|1|[peer a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd] hostname
+220|0|1|[peer a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd] hostname
+221|0|15|[peer a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd] uname -srm; whoami; pwd
+222|124|542|[peer a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd] sleep 5
+223|0|4|[peer a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd] head -c 300000 /dev/zero | tr '\0' x
