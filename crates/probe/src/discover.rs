@@ -733,12 +733,16 @@ struct CachedProfile {
 /// Collect a fresh profile for one host through the existing probe channel
 /// (bash one-liner for Unix, PowerShell file channel for Windows) and
 /// merge in gateway probes. No key material is read at any point.
+/// `None` when the script did not answer — unreachable, failed, or killed
+/// by the script deadline — which is not "a host with nothing installed":
+/// the caller must keep the previous cache instead of storing an empty
+/// profile (PROFILE-TIMEOUT-NOSTORE).
 pub fn collect_profile<G>(
     host: &str,
     os: crate::probe::HostOs,
     run_shell: impl Fn(&str, &str) -> Option<String>,
     gateway_probe: G,
-) -> HostProfile
+) -> Option<HostProfile>
 where
     G: Fn() -> Vec<GatewayFact>,
 {
@@ -746,11 +750,8 @@ where
         crate::probe::HostOs::Windows => DISCOVER_PS1,
         _ => DISCOVER_SH,
     };
-    let facts = run_shell(host, script)
-        .as_deref()
-        .map(parse_facts)
-        .unwrap_or_default();
-    profile_from_facts(host, &facts, gateway_probe())
+    let facts = parse_facts(run_shell(host, script)?.as_str());
+    Some(profile_from_facts(host, &facts, gateway_probe()))
 }
 
 /// Fetch a cached profile when its signature still matches the current
@@ -914,7 +915,12 @@ pub fn profile_face(
     let profile = collect_profile(host, os, |h, script| match os {
         crate::probe::HostOs::Windows => crate::probe::run_ps1_script(h, script),
         _ => crate::probe::run_bash_script(h, script),
-    }, probe_gateways);
+    }, probe_gateways)
+    .ok_or_else(|| {
+        anyhow::anyhow!(
+            "profile on {host}: the discover script did not answer (unreachable, failed or timed out); cache left untouched"
+        )
+    })?;
     store_profile_facts(c, &profile)?;
     // host caps = discovery tags ∪ bare tool names from the resource rows
     let mut caps = profile_caps(&profile);
@@ -1083,10 +1089,25 @@ mod tests {
             assert_eq!(h, "local");
             assert!(script.contains("clang") && script.contains("cc:"));
             Some(out.to_string())
-        }, || vec![]);
+        }, || vec![])
+        .expect("the script answered");
         assert_eq!(p.compilers[0].name, "clang");
         assert_eq!(p.hardware.os, "Test Linux");
         assert!(p.gateways.is_empty());
+    }
+
+    #[test]
+    fn collector_separates_no_answer_from_an_empty_host() {
+        // No answer (unreachable, failed, timed out): None, so the profile
+        // face keeps the old cache instead of storing an empty profile.
+        let none = collect_profile("wr", crate::probe::HostOs::Linux, |_, _| None, || vec![]);
+        assert!(none.is_none());
+        // An answer with no recognized lines IS a profile: a bare host.
+        let bare = collect_profile("wr", crate::probe::HostOs::Linux, |_, _| Some("\n".to_string()), || vec![])
+            .expect("the script answered");
+        assert!(bare.compilers.is_empty());
+        assert!(bare.hardware.os.is_empty());
+        assert_eq!(bare.host, "wr");
     }
 
     #[test]
