@@ -12,5 +12,12 @@ fn main() {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "unknown".to_string());
     println!("cargo:rustc-env=FLEETD_BUILD_HASH={hash}");
-    println!("cargo:rerun-if-changed=.git/HEAD");
+    // Same ref watch as the root build script, but relative to this crate:
+    // `.git/HEAD` resolved to crates/scheduler/.git/HEAD, which does not
+    // exist — cargo treats a missing watched file as always-dirty, so this
+    // crate (and the bin) recompiled on every single build (observed
+    // 2026-12-01: two back-to-back release builds = two full recompiles,
+    // and every `update local` replaced a binary that had not changed).
+    println!("cargo:rerun-if-changed=../../.git/HEAD");
+    println!("cargo:rerun-if-changed=../../.git/refs/heads");
 }
