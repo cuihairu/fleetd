@@ -430,6 +430,9 @@ fn iroh_cli(args: &[String], cfg: Option<&FleetConfig>) -> Result<()> {
                     res.exit, res.elapsed_ms, res.truncated
                 );
                 print!("{}", res.stdout);
+                if !res.stdout.is_empty() && !res.stdout.ends_with('\n') {
+                    println!();
+                }
                 if !res.stderr.is_empty() {
                     eprint!("{}", res.stderr);
                     if !res.stderr.ends_with('\n') {
