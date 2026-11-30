@@ -434,8 +434,13 @@ fn iroh_cli(args: &[String], cfg: Option<&FleetConfig>) -> Result<()> {
                 scheduler::iroh_face::hb_roundtrip(&conn, &env).await
             })?;
             match outcome {
+                // The echo proves the channel (byte-exact roundtrip), not
+                // trust: the receiver ingests only when the sender's key is
+                // pinned under the claimed name (IROH-007). Its verdict is
+                // in its journal and `fleetd iroh peers`, never in the echo.
                 scheduler::iroh_face::EchoOutcome::Matched => {
-                    println!("echo: matched ({} -> {target})", env.host)
+                    println!("echo: byte-exact roundtrip ({} -> {target})", env.host);
+                    println!("echo: trust verdict is the receiver's — check its journal or `fleetd iroh peers`");
                 }
                 scheduler::iroh_face::EchoOutcome::Mismatch => {
                     anyhow::bail!("echo mismatch: hb channel is up but bytes differ")
