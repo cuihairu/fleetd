@@ -301,9 +301,12 @@ pub fn run_dur_in(
     let so_t = drain(child.stdout.take());
     let se_t = drain(child.stderr.take());
 
-    // Poll for exit; the pumps keep the pipes clear meanwhile.
+    // Poll for exit; the pumps keep the pipes clear meanwhile. The poll
+    // backs off from 1 ms to 40 ms so a fast command reports its real
+    // elapsed time (a flat 40 ms step made every `hostname` look like 40).
     let deadline = Instant::now() + timeout;
     let mut timed_out = false;
+    let mut step_ms = 1u64;
     loop {
         match child.try_wait()? {
             Some(status) => {
@@ -323,7 +326,8 @@ pub fn run_dur_in(
                     timed_out = true;
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(40));
+                std::thread::sleep(Duration::from_millis(step_ms));
+                step_ms = (step_ms * 2).min(40);
             }
         }
     }
@@ -764,7 +768,11 @@ mod tests {
         // no EOF and a 300 ms deadline took the full 5 s to return.
         let out = run_dur(&local_host(), "sleep 5", Duration::from_millis(300)).expect("run");
         assert!(out.timed_out);
-        assert!(out.duration_ms < 2_000, "elapsed {} ms", out.duration_ms);
+        assert!(
+            (300..1_000).contains(&out.duration_ms),
+            "elapsed {} ms, want the 300 ms deadline plus the kill, not the 5 s",
+            out.duration_ms
+        );
         assert!(out.stderr.contains("TIMEOUT after 300ms"));
     }
 
