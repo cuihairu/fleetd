@@ -16,7 +16,7 @@
     font: 14px/1.5 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
     padding: 12px;
   }
-  header { display: flex; align-items: baseline; gap: 12px; padding: 4px 2px 10px; }
+  header { display: flex; align-items: baseline; gap: 12px; padding: 4px 2px 10px; flex-wrap: wrap; }
   header h1 { font-size: 18px; margin: 0; letter-spacing: 1px; }
   header .sub { color: var(--dim); font-size: 12px; }
   header .err { color: var(--red); font-size: 12px; }
@@ -26,9 +26,10 @@
     letter-spacing: 2px; margin: 0 0 8px; border-bottom: 1px solid var(--line);
     padding-bottom: 4px;
   }
-  /* machine rows */
+  .tblwrap { overflow-x: auto; }
+  /* machine rows: dot | name | gate | facts */
   .mrow {
-    display: grid; grid-template-columns: 14px 130px repeat(4, minmax(90px, 1fr));
+    display: grid; grid-template-columns: 14px 130px 90px repeat(4, minmax(90px, 1fr));
     gap: 8px; padding: 6px 10px; background: var(--card);
     border: 1px solid var(--line); border-radius: 6px; margin-bottom: 4px;
     align-items: center; font-size: 13px;
@@ -37,6 +38,22 @@
   .mrow .cell { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dim); }
   .dot.on { background: var(--green); } .dot.off { background: var(--red); }
+  /* gate chip (LOADGUARD-001) */
+  .gate { font-size: 11px; padding: 1px 8px; border-radius: 10px; white-space: nowrap; }
+  .gate.open   { background: rgba(63,185,80,.15);  color: var(--green); }
+  .gate.slow   { background: rgba(210,153,34,.15); color: var(--yellow); }
+  .gate.paused { background: rgba(219,109,40,.2);  color: var(--orange); }
+  .gate.frozen { background: rgba(248,81,73,.15);  color: var(--red); }
+  .gate.unknown { background: var(--line); color: var(--dim); }
+  /* queue pipeline counts */
+  .pipe { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+  .pipe .cnt {
+    background: var(--card); border: 1px solid var(--line); border-radius: 6px;
+    padding: 4px 10px; font-size: 13px; color: var(--dim);
+  }
+  .pipe .cnt b { color: var(--fg); font-size: 15px; margin-left: 6px; }
+  .pipe .cnt.hot b { color: var(--yellow); } .pipe .cnt.bad b { color: var(--red); }
+  .pipe .cnt.ok b { color: var(--green); }
   /* seat grid */
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)); gap: 8px; }
   .seat {
@@ -57,15 +74,15 @@
   .seat .flags { margin-top: 4px; font-size: 12px; display: flex; gap: 8px; }
   .seat .flags span { color: var(--dim); }
   .seat .flags .hot { color: var(--yellow); } .seat .flags .bad { color: var(--red); }
-  /* dispatch table */
+  /* tables */
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th { text-align: left; color: var(--dim); font-weight: 500; font-size: 12px;
        padding: 4px 8px; border-bottom: 1px solid var(--line); }
   td { padding: 5px 8px; border-bottom: 1px solid var(--line); }
   tr.hl td { background: rgba(219,109,40,.08); }   /* in-flight / review rows */
-  tr.bad td { background: rgba(248,81,73,.08); }   /* review_failed rows */
+  tr.bad td { background: rgba(248,81,73,.08); }   /* dead / review_failed rows */
   td .tag { color: var(--dim); }
-  /* event tail */
+  /* event tail + alerts */
   ul { list-style: none; margin: 0; padding: 0; font-size: 13px; }
   li { padding: 3px 0; border-bottom: 1px dashed var(--line); display: flex; gap: 10px; }
   li .t { color: var(--dim); flex: 0 0 84px; }
@@ -73,9 +90,14 @@
   li .k.warn { color: var(--red); } li .k.ok { color: var(--green); }
   li .v { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .block-err { color: var(--red); font-size: 12px; padding: 6px 2px; }
+  /* two responsive steps: phone stacks the machine rows and hides the
+     fact cells; everything else scrolls horizontally */
   @media (max-width: 640px) {
-    .mrow { grid-template-columns: 14px 100px 1fr; }
-    .mrow .cell:nth-child(5), .mrow .cell:nth-child(6) { display: none; }
+    body { padding: 8px; }
+    .mrow { grid-template-columns: 14px 1fr 84px; }
+    .mrow .cell:nth-child(4), .mrow .cell:nth-child(5),
+    .mrow .cell:nth-child(6), .mrow .cell:nth-child(7) { display: none; }
+    .grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
   }
 </style>
 </head>
@@ -87,8 +109,13 @@
 </header>
 
 <section>
-  <h2>机器</h2>
+  <h2>机器 · 在线矩阵 / 水位门</h2>
   <div id="machines"><div class="block-err">loading…</div></div>
+</section>
+
+<section>
+  <h2>任务队列 · 管道</h2>
+  <div id="queue"><div class="block-err">loading…</div></div>
 </section>
 
 <section>
@@ -102,17 +129,27 @@
 </section>
 
 <section>
+  <h2>仓库 · 批次进度（完成/失败，主表+归档合计）</h2>
+  <div id="summary"><div class="block-err">loading…</div></div>
+</section>
+
+<section>
+  <h2>异常区（死信 / 断链 / 卡死）</h2>
+  <div id="alerts"><div class="block-err">loading…</div></div>
+</section>
+
+<section>
   <h2>事件尾流（最近 20）</h2>
   <div id="events"><div class="block-err">loading…</div></div>
 </section>
 
 <script>
 "use strict";
-// fleet board (FLEETD-DASHBOARD-001): zero-framework single page.
+// fleet board (FLEETD-DASHBOARD-001/-002): zero-framework single page.
 // READ-ONLY by design — every request below is a GET; the write faces
 // (dispatch / review / memory / ingest) are loopback-gated server-side.
 
-const REFRESH_MS = 3000;
+const REFRESH_MS = 30000;
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
@@ -151,23 +188,70 @@ const DISPATCH_STATE = {
   review_failed: ["stalled", "bad"], stalled: ["stalled", "bad"],
   done: ["working", ""],
 };
+// queue status → count chip class
+const QUEUE_CNT = {
+  queued: "", claimed: "hot", delivered: "hot", review: "hot",
+  done: "ok", failed: "bad", skipped: "",
+};
 
-function renderMachines(data) {
+function renderMachines(resources, loads) {
   const box = $("machines");
-  const hosts = (data && data.hosts) || [];
-  if (!hosts.length) { box.innerHTML = '<div class="block-err">无机器数据（先跑 fleetd resources probe）</div>'; return; }
-  box.innerHTML = hosts.map((h) => {
+  const hosts = (resources && resources.hosts) || [];
+  const gates = {};
+  (loads && loads.hosts || []).forEach((h) => { gates[h.host] = h; });
+  if (!hosts.length && !Object.keys(gates).length) {
+    box.innerHTML = '<div class="block-err">无机器数据（先跑 fleetd resources probe / load sample）</div>';
+    return;
+  }
+  const names = new Set([...hosts.map((h) => h.host), ...Object.keys(gates)]);
+  box.innerHTML = [...names].sort().map((name) => {
+    const h = hosts.find((x) => x.host === name) || {};
+    const g = gates[name];
     const on = (h.tools ?? 0) > 0 || h.carrier || h.vm || (h.docker || "").startsWith("online");
     const dot = on ? "on" : "off";
+    let gateHtml = '<span class="gate unknown">NO DATA</span>';
+    if (g) {
+      const gate = esc(g.gate || "unknown");
+      const loadTxt = "cpu " + Number(g.cpu_pct ?? 0).toFixed(0) + "% mem " +
+        Number(g.mem_pct ?? 0).toFixed(0) + "% disk " + Number(g.disk_pct ?? 0).toFixed(0) + "%";
+      gateHtml = '<span class="gate ' + gate + '" title="' + loadTxt + '">' + gate.toUpperCase() + "</span>";
+    }
     return '<div class="mrow">' +
       '<span class="dot ' + dot + '"></span>' +
-      '<span class="name">' + esc(h.host) + "</span>" +
+      '<span class="name">' + esc(name) + "</span>" +
+      gateHtml +
       '<span class="cell">tools=' + esc(h.tools ?? "-") + "</span>" +
       '<span class="cell">docker=' + esc(h.docker || "-") + "</span>" +
       '<span class="cell">carrier=' + esc(h.carrier || "-") + "</span>" +
       '<span class="cell">vm:pve=' + esc(h.vm || "-") + "</span>" +
       "</div>";
   }).join("");
+}
+
+function renderQueue(q) {
+  const box = $("queue");
+  if (!q) { box.innerHTML = '<div class="block-err">队列数据不可用</div>'; return; }
+  const counts = q.counts || {};
+  const order = ["queued", "claimed", "delivered", "review", "done", "failed", "skipped"];
+  const chips = order
+    .filter((k) => counts[k] !== undefined)
+    .map((k) => '<span class="cnt ' + (QUEUE_CNT[k] || "") + '">' + k + "<b>" + counts[k] + "</b></span>")
+    .join("");
+  const rows = (q.active || []).map((r) => {
+    return "<tr>" +
+      "<td>" + esc(r.id) + "</td>" +
+      "<td>" + esc(r.repo) + "</td>" +
+      '<td class="tag">' + esc(r.source || "user") + (r.kind ? "/" + esc(r.kind) : "") + "</td>" +
+      "<td>" + esc(r.priority) + "</td>" +
+      '<td><span class="chip ' + (["claimed", "delivered", "review"].includes(r.status) ? "working" : "") + '">' + esc(r.status) + "</span></td>" +
+      "<td>" + esc(r.claimed_by || "-") + "</td>" +
+      "<td>" + ago(r.created_at) + "</td>" +
+      "</tr>";
+  }).join("");
+  const table = rows
+    ? '<div class="tblwrap"><table><tr><th>id</th><th>repo</th><th>来源</th><th>pri</th><th>状态</th><th>认领</th><th>等待</th></tr>' + rows + "</table></div>"
+    : '<div class="block-err" style="color:var(--dim)">管道空闲（无在途任务）</div>';
+  box.innerHTML = '<div class="pipe">' + chips + "</div>" + table;
 }
 
 function renderSeats(rows) {
@@ -208,7 +292,38 @@ function renderDispatches(rows) {
       '<td class="tag">' + esc(d.evidence_path ? "✓" : "") + "</td>" +
       "</tr>";
   }).join("");
-  box.innerHTML = "<table>" + head + body + "</table>";
+  box.innerHTML = '<div class="tblwrap"><table>' + head + body + "</table></div>";
+}
+
+function renderSummary(rows) {
+  const box = $("summary");
+  if (!rows || !rows.length) { box.innerHTML = '<div class="block-err" style="color:var(--dim)">尚无完成记录</div>'; return; }
+  const body = rows.slice(0, 14).map((r) =>
+    "<tr><td>" + esc(r.repo) + "</td><td>" + esc(r.source) + "</td><td>" + esc(r.day) + "</td>" +
+    "<td>" + r.done + "</td><td>" + (r.failed > 0 ? '<span class="tag" style="color:var(--red)">' + r.failed + "</span>" : "0") + "</td></tr>"
+  ).join("");
+  box.innerHTML = '<div class="tblwrap"><table><tr><th>repo</th><th>来源</th><th>日</th><th>done</th><th>failed</th></tr>' + body + "</table></div>";
+}
+
+function renderAlerts(q, events) {
+  const box = $("alerts");
+  const items = [];
+  // dead letters: failed / skipped queue rows
+  (q && q.dead || []).forEach((r) => {
+    items.push('<li><span class="t">' + hm(r.created_at) + '</span><span class="k warn">死信·' + esc(r.status) + "</span>" +
+      '<span class="v">' + esc(r.id) + " " + esc(r.repo) + " " + esc(String(r.note || "").slice(0, 60)) + "</span></li>");
+  });
+  // broken / stalled / frozen signals from the event tail
+  const ALERT_KIND = /infra_down|load_frozen|load_slow|pane_died|review_failed|stall|dispatch_fail|dead_letter/;
+  (events || []).forEach((e) => {
+    if (ALERT_KIND.test(e.kind || "")) {
+      items.push('<li><span class="t">' + hm(e.ts) + '</span><span class="k warn">' + esc(e.kind) + "</span>" +
+        '<span class="v">' + esc(e.seat) + " " + esc(String(e.note || e.head || "").slice(0, 60)) + "</span></li>");
+    }
+  });
+  box.innerHTML = items.length
+    ? "<ul>" + items.slice(0, 20).join("") + "</ul>"
+    : '<div class="block-err" style="color:var(--green)">无异常 ✓</div>';
 }
 
 function renderEvents(rows) {
@@ -229,26 +344,35 @@ function renderEvents(rows) {
 }
 
 function render(dataList) {
-  const [machines, seats, dispatches, events] = dataList;
+  const [machines, queue, load, seats, dispatches, events] = dataList;
   $("err").textContent = "";
-  renderMachines(machines.ok ? machines.v : null);
+  renderMachines(machines.ok ? machines.v : null, load.ok ? load.v : null);
+  renderQueue(queue.ok ? queue.v : null);
   renderSeats(seats.ok ? seats.v : null);
   renderDispatches(dispatches.ok ? dispatches.v : null);
+  renderSummary(queue.ok ? (queue.v.summary || []) : []);
+  renderAlerts(queue.ok ? queue.v : null, events.ok ? events.v : null);
   renderEvents(events.ok ? events.v : null);
-  const names = ["resources", "fleet", "dispatches", "events"];
-  const failed = dataList.map((r, i) => (r.ok ? null : names[i])).filter(Boolean);
+  const failed = [
+    [machines, "resources"], [queue, "queue"], [load, "load"],
+    [seats, "fleet"], [dispatches, "dispatches"], [events, "events"],
+  ].map(([r, name]) => (r.ok ? null : name)).filter(Boolean);
   if (failed.length) {
     $("err").textContent = "接口异常: " + failed.join(", ");
   }
-  $("upd").textContent = "每 " + (REFRESH_MS / 1000) + "s 轮询 · 更新 " + hm(Date.now() / 1000);
+  const now = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  $("upd").textContent = "每 " + (REFRESH_MS / 1000) + "s 轮询 · 数据时间 " +
+    now.getFullYear() + "-" + p(now.getMonth() + 1) + "-" + p(now.getDate()) + " " +
+    p(now.getHours()) + ":" + p(now.getMinutes()) + ":" + p(now.getSeconds());
 }
 
 function tick() {
-  // GET-only: the four read faces. AllSettled keeps stale blocks alive when
+  // GET-only: the read faces. AllSettled keeps stale blocks alive when
   // one endpoint hiccups instead of blanking the whole board.
   Promise.allSettled([
-    get("/v1/resources"), get("/v1/fleet"),
-    get("/v1/dispatches?limit=15"), get("/v1/events?limit=20"),
+    get("/v1/resources"), get("/v1/queue"), get("/v1/load"),
+    get("/v1/fleet"), get("/v1/dispatches?limit=15"), get("/v1/events?limit=20"),
   ]).then((rs) => render(rs.map((r) =>
     r.status === "fulfilled" ? { ok: true, v: r.value } : { ok: false })));
   setTimeout(tick, REFRESH_MS);

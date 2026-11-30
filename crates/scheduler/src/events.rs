@@ -500,6 +500,23 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
         // Event tail face (FLEETD-DASHBOARD-001): recent ledger events
         // newest first (?limit=N, default 20). Read-only JSON, open per
         // read_face_peer; the POST ingest above stays loopback-only.
+        // Queue pipeline face (FLEETD-DASHBOARD-002): status counts, the
+        // active rows, per-repo/source/day completion stats and the dead
+        // letters. Read-only JSON, same open read policy as /v1/dispatches.
+        Some("GET") if request_line.contains("/v1/queue") => {
+            match queue_json() {
+                Ok(j) => (200, j),
+                Err(e) => (500, format!(r#"{{"error":"{}"}}"#, e)),
+            }
+        }
+        // Water-level face (FLEETD-DASHBOARD-002 / LOADGUARD-001): latest
+        // sample + gate word per host. Read-only JSON.
+        Some("GET") if request_line.contains("/v1/load") => {
+            match load_json() {
+                Ok(j) => (200, j),
+                Err(e) => (500, format!(r#"{{"error":"{}"}}"#, e)),
+            }
+        }
         Some("GET") if request_line.contains("/v1/events") => {
             let limit = query_param(request_line, "limit")
                 .and_then(|v| v.parse::<u32>().ok())
@@ -727,6 +744,57 @@ fn dispatches_json(limit: u32) -> Result<String> {
 fn events_json(limit: u32) -> Result<String> {
     let rows = store::ledger::open().and_then(|c| store::ledger::events_list(&c, limit))?;
     Ok(serde_json::to_string(&rows)?)
+}
+
+/// /v1/queue body (FLEETD-DASHBOARD-002): pipeline counts over every
+/// status, the in-flight rows, dead letters and the repo/source/day
+/// completion summary (main + archive).
+fn queue_json() -> Result<String> {
+    use store::queue::{all_rows, stats};
+    let c = store::ledger::open()?;
+    let rows = all_rows(&c)?;
+    let mut counts = std::collections::BTreeMap::new();
+    for r in &rows {
+        *counts.entry(r.status.clone()).or_insert(0i64) += 1;
+    }
+    let active: Vec<&store::queue::QueueRow> = rows
+        .iter()
+        .filter(|r| matches!(r.status.as_str(), "queued" | "claimed" | "delivered" | "review"))
+        .collect();
+    let dead: Vec<&store::queue::QueueRow> = rows
+        .iter()
+        .filter(|r| matches!(r.status.as_str(), "failed" | "skipped"))
+        .collect();
+    let summary = stats(&c)?;
+    Ok(serde_json::json!({
+        "counts": counts,
+        "active": active,
+        "dead": dead,
+        "summary": summary,
+        "generated_at": store::loadsample::now_secs(),
+    })
+    .to_string())
+}
+
+/// /v1/load body (FLEETD-DASHBOARD-002): latest water-level sample and
+/// gate word per host.
+fn load_json() -> Result<String> {
+    let c = store::ledger::open()?;
+    let now = store::loadsample::now_secs();
+    let hosts: Vec<serde_json::Value> = store::loadsample::table(&c)?
+        .into_iter()
+        .map(|(host, s, g)| {
+            serde_json::json!({
+                "host": host,
+                "cpu_pct": s.cpu_pct,
+                "mem_pct": s.mem_pct,
+                "disk_pct": s.disk_pct,
+                "gate": g.as_str(),
+                "age_secs": now - s.sampled_at,
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({ "hosts": hosts, "generated_at": now }).to_string())
 }
 
 /// True when a fresh connection's first bytes look like an HTTP method —

@@ -68,3 +68,10 @@
 - 采样：Linux 读 /proc/stat×2 + meminfo + df（纯 std）；Windows PowerShell 走文件通道；远程复用同采样器走 ssh；serve 60s 本机 / 300s 远程，load-sample cron 兜底
 - mem≥92 额外对 interactive 席发 Esc 暂停信号（tmux 会话名=席位名），headless 不动只记录；恢复不自动注入消息（防盲打会话），由编排方重派
 - 事件链复用 infra watch 哲学：load_slow/load_frozen/load_recovered 仅在翻转时落 events；状态与样本存 load_samples（原始 24h + 小时聚合 7d）
+
+## D-13 Web 看板五区块 DASHBOARD-002（有效 2026-11-30）
+- dashboard.html 单文件无构建链（零新依赖），serve `GET /` 直接出页（include_str! 嵌入）
+- 五区块：机器在线矩阵（resources+水位门 chip 合并，数据源并集）/ 任务队列管道（计数 chips+在途表）/ 席位实时态 / 仓库×来源×日批次进度 / 异常区（死信 failed|skipped + infra_down|load_frozen|pane_died|review_failed 事件流）；DASHBOARD-001 的派单与事件尾流两区块保留
+- 新只读端点：GET /v1/queue（counts+active+dead+summary）、GET /v1/load（每主机最新样本+gate 词）；与既有读面同一 open 读策略，写面仍 loopback 门控
+- 30s 轮询（REFRESH_MS=30000），页头显示数据时间；Promise.allSettled 单端点挂不糊全板；HTML 全 esc() 转义
+- 视口两档：>640px 全列；≤640px 机器行塌缩（隐藏 fact 列）、席位格变窄、表格横向滚动
