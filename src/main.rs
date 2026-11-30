@@ -312,6 +312,37 @@ fn via_for(c: &Connection, host: &str, self_host: &str, cfg: &FleetConfig) -> St
     fleetd_core::route::resolve(&input).as_str().into()
 }
 
+/// `fleetd iroh trust` arguments (IROH-007): pin a name to a key, or
+/// withdraw the pin. Parsing is kept apart from the ledger write so the
+/// argv shapes are unit-tested — the first live run shipped an off-by-one
+/// that read the id from the wrong index and every pin fell to usage.
+#[derive(Debug, PartialEq)]
+enum TrustCmd {
+    Pin(String, iroh::EndpointId),
+    Unpin(String),
+}
+
+/// `rest` is everything after the `trust` word.
+fn parse_trust_args(rest: &[String]) -> Result<TrustCmd> {
+    match rest.first().map(String::as_str) {
+        Some("--unpin") => {
+            let host = rest.get(1).context("usage: fleetd iroh trust --unpin <host>")?;
+            Ok(TrustCmd::Unpin(host.clone()))
+        }
+        Some(host) => {
+            let id: iroh::EndpointId = rest
+                .get(1)
+                .context("usage: fleetd iroh trust <host> <endpoint-id>")?
+                .parse()
+                .context("invalid endpoint id")?;
+            Ok(TrustCmd::Pin(host.to_string(), id))
+        }
+        None => anyhow::bail!(
+            "usage: fleetd iroh trust <host> <endpoint-id> | fleetd iroh trust --unpin <host>"
+        ),
+    }
+}
+
 /// `fleetd iroh …` — identity, peer map, heartbeat PoC dialer, exec dialer
 /// (IROH-002), route view (IROH-001). Every command works without
 /// fleet.toml; the peer/route faces use the ledger when present.
@@ -346,29 +377,18 @@ fn iroh_cli(args: &[String], cfg: Option<&FleetConfig>) -> Result<()> {
         // withdraws the trust; the row stays as history.
         "trust" => {
             let c = ledger::open()?;
-            match args.get(3).map(String::as_str) {
-                Some("--unpin") => {
-                    let host = args
-                        .get(4)
-                        .context("usage: fleetd iroh trust --unpin <host>")?;
-                    if store::iroh::endpoint_unpin(&c, host)? {
+            match parse_trust_args(&args[3..])? {
+                TrustCmd::Unpin(host) => {
+                    if store::iroh::endpoint_unpin(&c, &host)? {
                         println!("unpinned {host}");
                     } else {
                         println!("{host} was not pinned");
                     }
                 }
-                Some(host) => {
-                    let id: iroh::EndpointId = args
-                        .get(5)
-                        .context("usage: fleetd iroh trust <host> <endpoint-id>")?
-                        .parse()
-                        .context("invalid endpoint id")?;
-                    let n = scheduler::iroh_face::apply_pins(&c, &[(host.to_string(), id)])?;
+                TrustCmd::Pin(host, id) => {
+                    let n = scheduler::iroh_face::apply_pins(&c, &[(host.clone(), id)])?;
                     println!("pinned {host} -> {id} ({n} name)");
                 }
-                None => anyhow::bail!(
-                    "usage: fleetd iroh trust <host> <endpoint-id> | fleetd iroh trust --unpin <host>"
-                ),
             }
         }
         "hb-send" => {
@@ -4012,4 +4032,38 @@ pub fn run_serve_from_service() -> anyhow::Result<()> {
 #[cfg(not(target_os = "windows"))]
 pub fn run_serve_from_service() -> anyhow::Result<()> {
     anyhow::bail!("SCM service face is windows-only")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test]
+    fn trust_argv_pin_reads_host_and_id_after_the_subcommand() {
+        // fleetd iroh trust <host> <endpoint-id> — rest starts at the host.
+        let id: iroh::EndpointId = "a".repeat(64).parse().unwrap();
+        match parse_trust_args(&argv(&["work-runner", &id.to_string()])).unwrap() {
+            TrustCmd::Pin(host, got) => {
+                assert_eq!(host, "work-runner");
+                assert_eq!(got, id);
+            }
+            other => panic!("expected pin, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn trust_argv_unpin_and_malformed_shapes() {
+        match parse_trust_args(&argv(&["--unpin", "work-runner"])).unwrap() {
+            TrustCmd::Unpin(host) => assert_eq!(host, "work-runner"),
+            other => panic!("expected unpin, got {other:?}"),
+        }
+        assert!(parse_trust_args(&argv(&[])).is_err());
+        assert!(parse_trust_args(&argv(&["work-runner"])).is_err());
+        assert!(parse_trust_args(&argv(&["work-runner", "not-an-id"])).is_err());
+        assert!(parse_trust_args(&argv(&["--unpin"])).is_err());
+    }
 }
