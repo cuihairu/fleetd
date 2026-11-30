@@ -51,6 +51,92 @@ pub fn ddl() -> &'static str {
 /// dispatching them onward.
 pub const DISPATCHER: &str = "serve";
 
+// --- ci_check_pending (WEBHOOK-001 supplement, 2026-11-30): the delayed
+// CI check queue. A submission arms a 1 h timer per repo; repeated
+// submits debounce into one row (ON CONFLICT re-arms the timer). The
+// serve tick sweeps due rows into sync_ci; `tries` bounds the 30 min
+// in-progress re-arms (the design's four columns plus this counter). ---
+
+pub fn ci_pending_ddl() -> &'static str {
+    "CREATE TABLE IF NOT EXISTS ci_check_pending (
+        repo TEXT PRIMARY KEY,
+        due_at INTEGER NOT NULL,
+        last_sha TEXT,
+        updated_at INTEGER NOT NULL,
+        tries INTEGER NOT NULL DEFAULT 0
+    );"
+}
+
+/// Arm (or re-arm from scratch) a repo's delayed check: due_at is absolute
+/// now+delay at the call site, so a debounce merge is just another arm.
+pub fn ci_pending_arm(
+    c: &rusqlite::Connection,
+    repo: &str,
+    sha: Option<&str>,
+    due_at: i64,
+    now: i64,
+) -> Result<()> {
+    c.execute(
+        "INSERT INTO ci_check_pending (repo, due_at, last_sha, updated_at, tries)
+         VALUES (?1, ?2, ?3, ?4, 0)
+         ON CONFLICT(repo) DO UPDATE SET
+             due_at=excluded.due_at, last_sha=excluded.last_sha,
+             updated_at=excluded.updated_at, tries=0",
+        rusqlite::params![repo, due_at, sha, now],
+    )?;
+    bump_writes();
+    Ok(())
+}
+
+/// The tick's in-progress re-arm. Upsert, not UPDATE: the sweep deletes
+/// the row before probing (consume-each-due-date-once), so the re-arm
+/// must resurrect it with the bumped `tries` — the retry budget is NOT
+/// reset (unlike an arm, which is a fresh submission).
+pub fn ci_pending_rearm(
+    c: &rusqlite::Connection,
+    repo: &str,
+    sha: Option<&str>,
+    due_at: i64,
+    now: i64,
+    tries: i64,
+) -> Result<()> {
+    c.execute(
+        "INSERT INTO ci_check_pending (repo, due_at, last_sha, updated_at, tries)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(repo) DO UPDATE SET
+             due_at=excluded.due_at, last_sha=excluded.last_sha,
+             updated_at=excluded.updated_at, tries=excluded.tries",
+        rusqlite::params![repo, due_at, sha, now, tries],
+    )?;
+    bump_writes();
+    Ok(())
+}
+
+/// Rows whose timer has expired, oldest first: (repo, last_sha, tries).
+pub fn ci_pending_due(
+    c: &rusqlite::Connection,
+    now: i64,
+) -> Result<Vec<(String, Option<String>, i64)>> {
+    let mut st = c.prepare(
+        "SELECT repo, last_sha, tries FROM ci_check_pending
+         WHERE due_at <= ?1 ORDER BY due_at",
+    )?;
+    let out = st
+        .query_map([now], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, i64>(2)?))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(out)
+}
+
+/// Drop a repo's pending row (delete-before-probe: the sweep consumes each
+/// due date exactly once; a re-arm inserts a fresh row).
+pub fn ci_pending_delete(c: &rusqlite::Connection, repo: &str) -> Result<()> {
+    c.execute("DELETE FROM ci_check_pending WHERE repo=?1", [repo])?;
+    bump_writes();
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct QueueRow {
     pub id: String,

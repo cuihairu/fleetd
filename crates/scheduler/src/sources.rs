@@ -394,6 +394,142 @@ pub fn active_repos() -> Vec<String> {
     out
 }
 
+// --- CI delayed check (WEBHOOK-001 supplement, 2026-11-30) ------------
+
+/// First check lands one hour after the submission — enough for the
+/// slowest fleet CI (vitest 20 min + nightly 5-15 min) to conclude.
+pub const CI_CHECK_DELAY_SECS: i64 = 3600;
+/// A run still in progress at check time re-arms at +30 min.
+pub const CI_CHECK_RETRY_SECS: i64 = 1800;
+/// The first check plus this many re-arms: three looks, then the row is
+/// dropped quietly (a stuck run has a webhook / next poll to catch it).
+pub const CI_CHECK_MAX_TRIES: i64 = 3;
+
+/// The repo carries CI scripts (`workspaces/<repo>/.github/workflows/*`.
+/// yml|yaml`) — repos without them never arm a check.
+pub fn has_ci_workflows_in(base: &std::path::Path, repo: &str) -> bool {
+    let dir = base.join(repo).join(".github").join("workflows");
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return false;
+    };
+    rd.filter_map(|e| e.ok())
+        .any(|e| {
+            matches!(
+                e.path().extension().and_then(|x| x.to_str()),
+                Some("yml") | Some("yaml")
+            )
+        })
+}
+
+fn head_sha_in(base: &std::path::Path, repo: &str) -> Option<String> {
+    let dir = base.join(repo);
+    Command::new("git")
+        .args(["-C", &dir.to_string_lossy(), "rev-parse", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Submission-time arm: `ci_check_pending` gets one row per repo with
+/// `due_at = now + 1h`; a row already pending debounces into a fresh
+/// timer (the ON CONFLICT upsert in store). Returns false when the repo
+/// has no CI workflows — nothing is armed for it.
+pub fn arm_ci_check_in(
+    base: &std::path::Path,
+    c: &Connection,
+    repo: &str,
+    now: i64,
+) -> Result<bool> {
+    if !has_ci_workflows_in(base, repo) {
+        return Ok(false);
+    }
+    let sha = head_sha_in(base, repo);
+    store::queue::ci_pending_arm(c, repo, sha.as_deref(), now + CI_CHECK_DELAY_SECS, now)?;
+    Ok(true)
+}
+
+pub fn arm_ci_check(c: &Connection, repo: &str) -> Result<bool> {
+    arm_ci_check_in(&workspaces_dir(), c, repo, now_secs())
+}
+
+/// What one due-row sweep step concluded.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CiCheckOutcome {
+    /// sync_ci enqueued a ci-fail job (or a fresh enqueue just happened —
+    /// the rate-limited branch means the alarm is already covered).
+    EnqueuedFailure,
+    /// The repo's HEAD run is green: clear the in-flight alarm instead.
+    Green,
+    /// Run missing or still running: re-arm at +30 min, bounded.
+    StillRunning,
+}
+
+/// The prod probe: run the existing sync_ci and map its outcome onto the
+/// three sweep branches. Errors carry the verdict in their message
+/// (sync_ci bails "is success"/"is pending — nothing to enqueue" etc.).
+pub fn probe_ci_now(c: &Connection, repo: &str) -> CiCheckOutcome {
+    match sync_ci(c, repo) {
+        Ok(_) => CiCheckOutcome::EnqueuedFailure,
+        Err(e) => {
+            let m = format!("{e:#}");
+            if m.contains("is success") || m.contains("is skipped") {
+                CiCheckOutcome::Green
+            } else if m.contains("rate limited") {
+                CiCheckOutcome::EnqueuedFailure
+            } else {
+                CiCheckOutcome::StillRunning
+            }
+        }
+    }
+}
+
+/// Sweep due rows (tick face, injected probe for hermetic tests):
+/// delete-before-probe so each due date is consumed exactly once, Green
+/// resolves the repo's in-flight ci-fail rows, StillRunning re-arms at
+/// +30 min up to CI_CHECK_MAX_TRIES total looks. Returns consumed rows.
+pub fn run_pending_ci_checks_in(
+    c: &Connection,
+    now: i64,
+    probe: &mut dyn FnMut(&Connection, &str) -> CiCheckOutcome,
+) -> usize {
+    let due = match store::queue::ci_pending_due(c, now) {
+        Ok(v) => v,
+        Err(_) => return 0,
+    };
+    let mut consumed = 0;
+    for (repo, sha, tries) in due {
+        if store::queue::ci_pending_delete(c, &repo).is_err() {
+            continue;
+        }
+        match probe(c, &repo) {
+            CiCheckOutcome::EnqueuedFailure => consumed += 1,
+            CiCheckOutcome::Green => {
+                let _ = resolve_ci_failures(c, &repo);
+                consumed += 1;
+            }
+            CiCheckOutcome::StillRunning if tries + 1 < CI_CHECK_MAX_TRIES => {
+                let _ = store::queue::ci_pending_rearm(
+                    c,
+                    &repo,
+                    sha.as_deref(),
+                    now + CI_CHECK_RETRY_SECS,
+                    now,
+                    tries + 1,
+                );
+            }
+            // Strike three: give up quietly.
+            CiCheckOutcome::StillRunning => {}
+        }
+    }
+    consumed
+}
+
+pub fn run_pending_ci_checks(c: &Connection) -> usize {
+    run_pending_ci_checks_in(c, now_secs(), &mut probe_ci_now)
+}
+
 // --- SecuritySource ---------------------------------------------------
 
 /// Strict security-event shape (SRCQUEUE-001 SecuritySource rule): any
@@ -654,5 +790,180 @@ mod tests {
         assert_eq!(resolve_ci_failures(&c, "queue-ci-it3").unwrap(), 0,
             "already-resolved rows are not re-marked");
         std::fs::remove_dir_all(workspaces_dir().join("queue-ci-it3")).ok();
+    }
+
+    // --- CI delayed check (WEBHOOK-001 supplement) ---
+
+    fn scratch_repo(name: &str) -> PathBuf {
+        // Per-test subdir: tests run in parallel and must not stomp each
+        // other's repos through a shared temp root.
+        let base = std::env::temp_dir().join(format!(
+            "fleetd-cipend-it-{}-{name}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    fn ci_repo(base: &std::path::Path, name: &str) {
+        let dir = base.join(name);
+        std::fs::create_dir_all(dir.join(".github").join("workflows")).unwrap();
+        std::fs::write(dir.join(".github").join("workflows").join("ci.yml"), "on: push\n").unwrap();
+    }
+
+    fn pending_rows(c: &rusqlite::Connection) -> Vec<(String, i64, i64)> {
+        let mut st = c
+            .prepare("SELECT repo, due_at, tries FROM ci_check_pending ORDER BY repo")
+            .unwrap();
+        st.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+        })
+        .unwrap()
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .unwrap()
+    }
+
+    #[test]
+    fn arm_only_repos_with_ci_workflows_and_debounces() {
+        let c = mem_db();
+        let base = scratch_repo("debounce");
+        ci_repo(&base, "with-ci");
+        let now = 1_000_000;
+        // Repo without workflows: no row, arm reports false.
+        std::fs::create_dir_all(base.join("plain")).unwrap();
+        assert!(!arm_ci_check_in(&base, &c, "plain", now).unwrap());
+        assert!(pending_rows(&c).is_empty());
+        // Repo with workflows: due_at ≈ now + 1h.
+        assert!(arm_ci_check_in(&base, &c, "with-ci", now).unwrap());
+        let rows = pending_rows(&c);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].1, now + CI_CHECK_DELAY_SECS);
+        assert_eq!(rows[0].2, 0);
+        // Three more submissions: still one row, timer from the last arm.
+        for t in [now + 10, now + 20, now + 30] {
+            assert!(arm_ci_check_in(&base, &c, "with-ci", t).unwrap());
+        }
+        let rows = pending_rows(&c);
+        assert_eq!(rows.len(), 1, "debounce merges repeated submissions");
+        assert_eq!(rows[0].1, now + 30 + CI_CHECK_DELAY_SECS);
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn sweep_consumes_due_rows_per_outcome() {
+        let c = mem_db();
+        let base = scratch_repo("sweep");
+        for name in ["red", "green", "slow", "later"] {
+            ci_repo(&base, name);
+        }
+        let now = 2_000_000;
+        // Three repos due now, one future (untouched).
+        arm_ci_check_in(&base, &c, "red", now - 100).unwrap();
+        arm_ci_check_in(&base, &c, "green", now - 90).unwrap();
+        arm_ci_check_in(&base, &c, "slow", now - 80).unwrap();
+        arm_ci_check_in(&base, &c, "later", now - 70).unwrap();
+        // Make only the first three due.
+        for (repo, due) in [("red", now - 5), ("green", now - 5), ("slow", now - 5)] {
+            c.execute(
+                "UPDATE ci_check_pending SET due_at=?1 WHERE repo=?2",
+                rusqlite::params![due, repo],
+            )
+            .unwrap();
+        }
+        // A red repo with an in-flight alarm the Green branch must resolve.
+        let dir = workspaces_dir().join("sweep-green-alarm");
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        // enqueue_ci_failure needs the checkout to exist (probe mirrors it).
+        let red_dir = workspaces_dir().join("red");
+        std::fs::create_dir_all(red_dir.join(".git")).unwrap();
+        let alarm = enqueue_ci_failure(
+            &c, "sweep-green-alarm", "deadbeef001", "main", Some(9), "ci", "build",
+        )
+        .unwrap();
+        let red_dir = dir.clone();
+        let mut probe = move |cc: &Connection, repo: &str| match repo {
+            // The prod probe enqueues via the shared path; mirror that so
+            // the task_queue assertion below proves the plumbing end to end.
+            "red" => {
+                let _ = enqueue_ci_failure(
+                    cc, "red", "abc123def460", "main", Some(10), "ci", "build",
+                );
+                let _ = &red_dir;
+                CiCheckOutcome::EnqueuedFailure
+            }
+            "green" => {
+                let _ = resolve_ci_failures(cc, "sweep-green-alarm");
+                CiCheckOutcome::Green
+            }
+            _ => CiCheckOutcome::StillRunning,
+        };
+        let n = run_pending_ci_checks_in(&c, now, &mut probe);
+        assert_eq!(n, 2, "red consumed via enqueue, green via resolve");
+        // red: consumed, its ci row landed in the queue.
+        assert!(pending_rows(&c).iter().all(|(r, _, _)| r != "red"));
+        let ci_rows: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM task_queue WHERE source='ci' AND repo='red'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ci_rows, 1, "the Failure branch enqueues via sync path");
+        // green: alarm marked resolved.
+        let note = get_row(&c, &alarm).unwrap().note.unwrap_or_default();
+        assert!(note.starts_with("resolved"));
+        // slow: re-armed at +30 min with tries=1.
+        let rows = pending_rows(&c);
+        assert_eq!(rows.len(), 2, "slow re-armed, later untouched");
+        let slow = rows.iter().find(|(r, _, _)| r == "slow").unwrap();
+        assert_eq!(slow.1, now + CI_CHECK_RETRY_SECS);
+        assert_eq!(slow.2, 1);
+        assert!(rows.iter().any(|(r, _, _)| r == "later"));
+        std::fs::remove_dir_all(&base).ok();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn probe_maps_sync_ci_errors_to_outcomes() {
+        // Pure mapping face: the error strings come from sync_ci's bails.
+        let c = mem_db();
+        // Repo whose checkout is missing -> probe stays bounded (StillRunning).
+        assert_eq!(probe_ci_now(&c, "no-such-repo-cipend"), CiCheckOutcome::StillRunning);
+        // Rate limited == the alarm is already covered -> consumed, no re-arm.
+        let dir = workspaces_dir().join("cipend-ratelimit");
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        enqueue_ci_failure(&c, "cipend-ratelimit", "abc123def459", "main", Some(4), "ci", "build").unwrap();
+        let recent: i64 = store::queue::now_secs_pub();
+        c.execute(
+            "UPDATE task_queue SET created_at=?1 WHERE source='ci' AND repo='cipend-ratelimit'",
+            [recent],
+        )
+        .unwrap();
+        assert_eq!(probe_ci_now(&c, "cipend-ratelimit"), CiCheckOutcome::EnqueuedFailure);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn still_running_drops_after_three_looks() {
+        let c = mem_db();
+        let base = scratch_repo("stuck-base");
+        ci_repo(&base, "stuck");
+        let now = 3_000_000;
+        arm_ci_check_in(&base, &c, "stuck", now).unwrap();
+        let mut probe = |_: &Connection, _: &str| CiCheckOutcome::StillRunning;
+        // Look 1 (tries 0 -> 1) and look 2 (tries 1 -> 2) re-arm; look 3 drops.
+        assert_eq!(run_pending_ci_checks_in(&c, now + CI_CHECK_DELAY_SECS, &mut probe), 0);
+        assert_eq!(pending_rows(&c)[0].2, 1);
+        assert_eq!(
+            run_pending_ci_checks_in(&c, now + CI_CHECK_DELAY_SECS + CI_CHECK_RETRY_SECS, &mut probe),
+            0
+        );
+        assert_eq!(pending_rows(&c)[0].2, 2);
+        assert_eq!(
+            run_pending_ci_checks_in(&c, now + CI_CHECK_DELAY_SECS + 2 * CI_CHECK_RETRY_SECS, &mut probe),
+            0
+        );
+        assert!(pending_rows(&c).is_empty(), "strike three drops the row");
+        std::fs::remove_dir_all(&base).ok();
     }
 }

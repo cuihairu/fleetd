@@ -1085,6 +1085,15 @@ fn main() -> Result<()> {
                         .unwrap_or(1);
                     let preemptible = !args.iter().any(|a| a == "--no-preempt");
                     let id = store::queue::submit(&c, task_file, repo, priority, preemptible)?;
+                    // WEBHOOK-001 supplement: a submission arms the repo's
+                    // delayed CI check (1 h debounce; repos without CI
+                    // workflows stay unarmed). Best effort — a probe
+                    // failure never fails the submit itself.
+                    match scheduler::sources::arm_ci_check(&c, repo) {
+                        Ok(true) => println!("CI-CHECK armed (due in 1h)"),
+                        Ok(false) => {}
+                        Err(e) => eprintln!("ci check arm skipped: {e:#}"),
+                    }
                     // FLEETD-TASKWATCH-001: submit registers its own
                     // watchdog on the jobs cron (every 15m) — no task is
                     // fired and forgotten anymore.
@@ -1134,6 +1143,14 @@ fn main() -> Result<()> {
                         .context("usage: fleetd queue done <id> <seat> --evidence <path>")?;
                     let evidence = flag("--evidence").unwrap_or_default();
                     let out = store::queue::request_done(&c, id, seat, &evidence)?;
+                    // WEBHOOK-001 supplement: a landed job means a push
+                    // just happened — re-arm the repo's delayed CI check
+                    // (debounce merges it with any pending timer).
+                    if let Ok(row) = store::queue::get_row(&c, id) {
+                        if let Err(e) = scheduler::sources::arm_ci_check(&c, &row.repo) {
+                            eprintln!("ci check arm skipped: {e:#}");
+                        }
+                    }
                     match out {
                         store::queue::DoneOutcome::DirectDone => {
                             // FLEETD-TASKWATCH-001: finished tasks tear
@@ -3395,6 +3412,8 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
         // Global task queue loop (FLEETD-QUEUE-001): every 5 s reclaim
         // dead claims and drain the queue by priority. Shares the
         // scheduler kill switch; ships without fleet.toml simply skip it.
+        static LAST_CI_CHECK_SWAP: std::sync::atomic::AtomicI64 =
+            std::sync::atomic::AtomicI64::new(0);
         if let Ok(qcfg) = FleetConfig::load(None) {
             std::thread::spawn(move || loop {
                 // Sleep in slices so a Stop-hook wakeup (WEBHOOK-001 item 4:
@@ -3410,6 +3429,19 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
                 };
                 if let Err(e) = queue_tick(&qcfg, &c) {
                     eprintln!("fleetd queue tick: {e:#}");
+                }
+                // WEBHOOK-001 supplement: sweep due ci_check_pending rows
+                // (60 s cadence — the loop itself runs every ~5 s). Each
+                // due repo runs the existing sync_ci; a consumed row that
+                // found a failure lands its ci-fail job like a webhook
+                // would, so the delayed path needs no public address.
+                let now = store::loadsample::now_secs();
+                if now >= LAST_CI_CHECK_SWAP.load(std::sync::atomic::Ordering::Relaxed) {
+                    LAST_CI_CHECK_SWAP.store(now + 60, std::sync::atomic::Ordering::Relaxed);
+                    let n = scheduler::sources::run_pending_ci_checks(&c);
+                    if n > 0 {
+                        eprintln!("fleetd ci check tick: {n} pending row(s) consumed");
+                    }
                 }
             });
             // CI poll fallback (WEBHOOK-001 item 3): sweep every active

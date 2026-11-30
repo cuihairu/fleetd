@@ -59,3 +59,30 @@ fleet serve HTTP 端点 POST /v1/hooks/github
 - webhook secret 只从环境/persona vault 读，不入 ledger/日志/summary（凭据纪律）
 - 不自研 runner；不引入 K8s/ARC
 - ci 单 priority=2（用户源之下，安全/用户单之上自动让位）
+## 补充：CI 延迟检查队列（用户 11-30 令，WEBHOOK-001 的兜底路径）
+
+用户裁定：每次有任务提交且仓库带 CI 脚本 → 挂一个 1 小时后检查 CI 是否报错的**延迟任务**；同一仓多次提交**合并为一条**，延迟时间从最后一条提交重新起算（debounce）。与 webhook 即时路径互补——本路径不依赖公网可达，且 1 小时足以让最慢的 CI（vitest 20min + nightly 5-15min）跑完出结论。
+
+### 数据模型（重启不丢，沿用持久化铁律）
+fleetd ledger 新表：`ci_check_pending(repo TEXT PRIMARY KEY, due_at INTEGER, last_sha TEXT, updated_at INTEGER)`
+- 提交事件（queue submit / queue done / 任意 dispatch 落地）触发：`INSERT ... ON CONFLICT(repo) DO UPDATE SET due_at = now + 3600, last_sha = excluded.last_sha` —— 天然 debounce 合并，计时取最后一条
+- 只对 `workspaces/<repo>/.github/workflows/*.yml` 存在的仓库挂表（无 CI 脚本不挂）
+
+### 执行（serve 内建 tick）
+- queue_tick 每 60s 扫 `SELECT repo WHERE due_at <= now`，逐仓：
+  1. 删该行（先删后查，防重复执行）
+  2. 调现有 `sources::sync_ci(c, repo)`：比对 HEAD sha 的最新 workflow run，failure → 入队 ci 单（dedup+限流复用）
+  3. run 仍 in_progress（极少数 1h 没跑完）→ 重新挂 `due_at = now + 1800`（延后 30min 再查，最多 3 次，防死循环）
+  4. success → 消警（可选标在途 ci 单 note=resolved）
+- commit/submit 时写 pending 与入队在同一事务，避免"提交了但没挂检查"
+
+### 为什么必须做
+判例：croupier 席被自己长测试占住 1h+，KODE-NIGHTLY-009 派了但没开封——没有提交即挂延迟检查的机制，CI 报错就靠人发现。此机制让"提交→检查→入队→席位拉单"全程自动，不依赖席位当前空闲。
+
+### 验收（并入 WEBHOOK-001 证据目录）
+1. 提交任务到带 CI 脚本的仓 → ci_check_pending 出现该仓行，due_at ≈ now+3600
+2. 同仓连续 3 次提交 → 仍只有 1 行，due_at 以最后一次为准（debounce）
+3. 提交到无 .github/workflows 的仓 → 不挂行
+4. 人为把 due_at 改到过去 → serve tick 执行：有失败 CI → 队列出现 ci 单；无 CI 脚本/无失败 → 不误报
+5. restart serve 后 pending 行仍在（持久化），到点照常执行
+6. in_progress 重挂逻辑不超 3 次

@@ -58,7 +58,7 @@ pub const META_SCHEMA_VERSION: &str = "schema_version";
 pub const META_SCHEMA_HISTORY: &str = "schema_history";
 
 /// Latest schema version this binary knows how to write and read.
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 /// Baseline tables (schema v1). CREATE IF NOT EXISTS everywhere: v1 runs
 /// over both fresh databases and pre-versioning legacy databases, where the
@@ -360,6 +360,14 @@ fn m10_queue_requires(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// WEBHOOK-001 supplement v11: ci_check_pending — the delayed CI check
+/// queue. Submissions arm a 1 h debounce timer per repo; the serve tick
+/// sweeps due rows into sync_ci (poll path that needs no public address).
+fn m11_ci_check_pending(c: &Connection) -> Result<()> {
+    c.execute_batch(crate::queue::ci_pending_ddl())?;
+    Ok(())
+}
+
 /// JOB-PAYLOAD v9: the dispatches table carries the parsed env/data halves
 /// of the job payload trio as JSON (observability + machine consumption).
 /// NULL = the task book declared no trio (legacy shape).
@@ -453,6 +461,11 @@ static MIGRATIONS: &[Migration] = &[
         version: 10,
         description: "task_queue: requires JSON column (RES-CAPS-001 capability routing)",
         up: m10_queue_requires,
+    },
+    Migration {
+        version: 11,
+        description: "ci_check_pending: delayed CI check queue (WEBHOOK-001 supplement)",
+        up: m11_ci_check_pending,
     },
 ];
 

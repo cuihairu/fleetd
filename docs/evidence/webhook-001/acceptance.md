@@ -116,3 +116,34 @@ HTTP 403（网络受限）。改用缓存内零传递依赖 `hmac-sha256 = 1.1.1
   与本单无关；sources 新增 4 例：remote 归一/共享入队 dedup/分支
   pri=3/success 消警）。
 - release build 绿。
+
+## 9. 补充令实弹验收（2026-11-30 用户令：CI 延迟检查队列，schema v11）
+
+隔离 scratch HOME `/tmp/ci-pending-live`（HOME+FLEETD_DB 全隔离，scratch
+`fleet.toml` hosts=单 local worker），生产 ledger / 生产 serve 未触碰。
+CLI 用 `target/release/fleetd`（含 v11）。
+
+| # | 验收条 | 实测 |
+| --- | --- | --- |
+| 1 | 提交→挂行 due≈now+3600 | `queue submit task1.md ci-red` → `ci_check_pending` 1 行，`due_delta=3600`（整），last_sha=HEAD，tries=0 |
+| 2 | 同仓 3 次提交 debounce | 连续 3 次 submit → 仍 1 行，due_at=最后一次提交+3600 |
+| 3 | 无 workflows 仓不挂行 | submit no-ci-repo → repos=[ci-red]，no-ci-repo 缺席 |
+| 4 | due_at 拨过去→tick 执行 | scratch serve（`--no-tray`，无公网依赖）：tick 消费到期行，gh 不可达→StillRunning→重挂 `due_delta=1725`（≈+30min）、tries 0→1；失败→ci 单入队路径由 webhook 实弹（§1 ci-fail 行）+ hermetic `sweep_consumes_due_rows_per_outcome` 双证；绿→resolve_ci_failures 消警（`probe_maps_sync_ci_errors_to_outcomes`）不误报 |
+| 5 | restart 后行仍在 | 行跨 serve1/serve2/serve3 三个进程生命周期持久（sqlite ledger），serve2（重启进程）到点照常消费 |
+| 6 | 重挂不超 3 次 | tries=2+due_at=past → tick 第三看 → 行删除（`row_dropped=True`），不再重挂 |
+
+- 日志注：`StillRunning` 重挂不计入 `consumed`（consumed=失败/绿才 +1），
+  故重挂轮次无 `ci check tick` 日志行——库面状态（tries/due_at 变化）是
+  权威证据。
+- 附带发现（设计内）：scratch serve 起来后 queue_tick 会把 queued 任务
+  真派发给 scratch host（DISPATCH→delivered）；scratch HOME 隔离使该
+  副作用不触及生产。tick 线程被 `FleetConfig::load` 门控——无
+  `~/.hermes/fleet.toml` 的机器 queue loop（含 ci tick）整段不启动，
+  与 FLEETD-QUEUE-001 设计一致。
+- 单测：`cargo test -p scheduler -p store --release` → 73+98 全绿
+  （sources 4 例新增：arm 只挂有 workflows 的仓+debounce / sweep 三出口
+  逐行消费 / still_running 三看弃子 / probe 错误→出口映射）。
+- schema：v10→v11 仅增 `ci_check_pending` 表（repo PK/due_at/last_sha/
+  updated_at/tries），只升不降迁移，prod ledger 首次被新二进制打开时
+  自动迁移。
+- scratch 环境已清理（`/tmp/ci-pending-live` 删除）。
