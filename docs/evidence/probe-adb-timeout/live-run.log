@@ -1,0 +1,47 @@
+# PROBE-ADB-TIMEOUT live run — 2026-11-30T19:28:03Z — seat fleetd — job j1796066145fleetd
+
+## 1. the real wedge on the flagship (seep seat's emulator; not touched)
+$ adb devices -l; timeout 10 adb -s emulator-5556 shell getprop | head -1; echo "getprop rc=$?"
+  List of devices attached
+  emulator-5556          device product:sdk_gphone64_x86_64 model:sdk_gphone64_x86_64 device:emu64x transport_id:1
+  
+Terminated                 timeout 10 /home/cui/Android/sdk/platform-tools/adb -s emulator-5556 shell getprop 2>&1 | head -1 | sed 's/^/  /'
+  getprop rc=124 (124 = still blocked at 10s)
+  emulator pid=1802705 up=219923s
+
+## 2. unit tests (cargo test -p probe --lib, filtered to the deadline face)
+test probe::tests::probe_timeout_override_needs_a_positive_integer ... ok
+test probe::tests::deadline_runner_drains_large_output_without_deadlock ... ok
+test probe::tests::deadline_kills_a_wedged_command_and_its_children ... ok
+test probe::tests::wedged_adb_getprop_costs_the_deadline_not_the_sweep ... ok
+test result: ok. 39 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.05s
+
+## 3. the old test against the real wedged emulator: cost is the deadline, not forever
+  adb_absence_is_honest_zero: 15.04s
+  wedged_adb_getprop_costs_the_deadline_not_the_sweep: 1.10s
+  (adb_absence_is_honest_zero runs the real wrapper on the real box: emulator-5556 is listed as 'device',
+   its getprop blocks, the 15s default deadline cuts it — before this change it waited for as long as adbd stayed wedged)
+
+## 4. no adb process left behind after the suite (anchored pattern; the unanchored count in
+   workspace-tests.log matched the shell that ran it — the pkill -f lesson)
+  count=0
+
+## 5. real machine after deploy (flagship serve pid 271229 on fleetd 0.1.0+gec2010e, single serve)
+$ time fleetd resources probe local
+  fleetd probe: local: `/home/cui/Android/sdk/platform-tools/adb -s emulator-5556 shell getprop 2>/dev/null` timed out after 15s, killed
+  local: tools=12 devices=1
+    wall 15.86s
+$ fleetd resources query local emulator-5556   (row for the wedged emulator)
+  device local/emulator-5556 state=online holder= caps=["android","android-emu","android-x86_64"] detail=android (device, getprop failed)
+
+## 6. work-runner deploy (CI load on the host: ssh alone took >20s at first)
+  $ fleetd update --host work-runner --restart     (19:32:55Z -> 19:35:10Z, 2m15s under load 62)
+  update on work-runner: ec2010e -> ec2010e (restarted)
+  before: fleetd 0.1.0+gec2010e
+  (the face prints the local build hash on both sides of "->" and as "before:", not the
+   remote's previous version — logged as todo UPDATE-FACE-LABEL; the swap is proven by the files:)
+  ~/.fleetd/fleetd      34669160 bytes  14:34:06 EST   --version -> fleetd 0.1.0+gec2010e
+  ~/.fleetd/fleetd.bak  34640136 bytes  14:34:47 EST   --version -> fleetd 0.1.0+g2e08d18
+  fleetd.service MainPID=217632 NRestarts=0 ActiveEnterTimestamp=14:35:07 EST
+  /proc/<MainPID>/exe --version -> fleetd 0.1.0+gec2010e ; serve count=1
+  iroh face: listening as f343033dd… bound=[0.0.0.0:38457, [::]:36404]

@@ -45,7 +45,9 @@
 ## 小修
 
 - [ ] QUEUE-SNAPSHOT-TEST-FLAKE [P3] `queue_snapshot::snapshot_tick_gates_on_time_and_writes` 写门依赖进程级 queue_writes 计数，并行测试里别的用例插一脚就假红（MCP-SCHEMA-STALE 全仓实录 1/4 次）：验收=计数按连接注入或用例独占，`cargo test -p store --lib` 连跑 20 次零红
-- [ ] PROBE-ADB-TIMEOUT [P1] probe adb getprop 加超时：`probe_adb_devices` 对 `adb -s <serial> shell getprop` 无 deadline，模拟器僵死时 `cargo test --workspace` 卡 42 分钟（iroh-001 验收实录）；probe() 层统一 timeout：验收=kill 模拟器 adb 后 probe 套件 10s 内返回
+- [x] PROBE-ADB-TIMEOUT [P1] probe adb getprop 加超时：`probe_adb_devices` 对 `adb -s <serial> shell getprop` 无 deadline，模拟器僵死时 `cargo test --workspace` 卡 42 分钟（iroh-001 验收实录）；probe() 层统一 timeout：验收=kill 模拟器 adb 后 probe 套件 10s 内返回（ec2010e：`run_with_deadline` 进程组+泵线程+try_wait 轮询+整组 kill，`PROBE_TIMEOUT=15s` / `FLEETD_PROBE_TIMEOUT_SECS`，超时=None 不新造状态；全仓 432 绿无看门狗 4:09，真机 `fleetd resources probe local` 15.9s 出结果，证据 docs/evidence/probe-adb-timeout/）
+- [ ] PROBE-SCRIPT-DEADLINE [P3] probe 脚本面（run_bash_script / run_ps1_script / scp，crates/probe/src/probe.rs 剩余 7 处 `.output()`）仍无 deadline：Windows 全量探测脚本可能合法地慢，帽要比 15s 宽（或按脚本种类分帽）：验收=假 ps1/bash 脚本 sleep 僵死 → probe 套件按帽返回，无孤儿
+- [ ] UPDATE-FACE-LABEL [P3] `fleetd update` 输出 `X -> Y` 的 X 是本地构建哈希、`before:` 打的也是本地版本（selfupdate.rs `from = BUILD_HASH`，main.rs `before: version_string()`），远端旧版本看不到（PROBE-ADB-TIMEOUT 部署实录：显示 `ec2010e -> ec2010e`，实际 .bak 是 2e08d18）：验收=输出改为 pushed/remote-before/remote-after 三段且与 `.bak --version` 一致
 - [ ] SELFUPDATE-001b [P3] fleet.toml `[update]` 配置段未落（D10 如实登记，内置三机清单够用）：验收=fleet.toml 可覆盖 host 清单
 - [ ] LIBTMUX-MIGRATE [P3] tmux_run 14 处调用点渐进迁 libtmux typed API（随 EXECUTOR-001 后续）
 
