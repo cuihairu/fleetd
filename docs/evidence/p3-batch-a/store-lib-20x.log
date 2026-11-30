@@ -1,0 +1,3601 @@
+### run 1 22:40:17
+warning: unused import: `AgentKind`
+ --> crates/core/src/dispatcher.rs:8:31
+  |
+8 | use crate::agent::{agent_for, AgentKind, Delivery};
+  |                               ^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `serde::Serialize`
+ --> crates/core/src/verdict.rs:5:5
+  |
+5 | use serde::Serialize;
+  |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Context`
+  --> crates/core/src/workdir.rs:10:14
+   |
+10 | use anyhow::{Context, Result};
+   |              ^^^^^^^
+
+warning: variable `timed_out` is assigned to, but never used
+   --> crates/core/src/hostexec.rs:309:9
+    |
+309 |     let mut timed_out = false;
+    |         ^^^^^^^^^^^^^
+    |
+    = note: consider using `_timed_out` instead
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `timed_out` is never read
+   --> crates/core/src/hostexec.rs:327:21
+    |
+327 |                     timed_out = true;
+    |                     ^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `attempt`
+  --> crates/core/src/singleinstance.rs:18:9
+   |
+18 |     for attempt in 0..2 {
+   |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_attempt`
+
+warning: `fleetd-core` (lib) generated 6 warnings (run `cargo fix --lib -p fleetd-core` to apply 4 suggestions)
+warning: unused import: `self`
+ --> crates/store/src/dispatch_io.rs:5:26
+  |
+5 | use fleetd_core::agent::{self, agent_for};
+  |                          ^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `task_text`
+ --> crates/store/src/dispatch_io.rs:6:60
+  |
+6 | use fleetd_core::dispatcher::{decide, execute, gates_pass, task_text, Decision};
+  |                                                            ^^^^^^^^^
+
+warning: unused variable: `s`
+   --> crates/store/src/queue.rs:740:14
+    |
+740 |         Some(s) => (
+    |              ^ help: if this is intentional, prefix it with an underscore: `_s`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `store` (lib test) generated 3 warnings (run `cargo fix --lib -p store --tests` to apply 3 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.26s
+     Running unittests src/lib.rs (target/debug/build/store/518427c0d482c43d/out/store-518427c0d482c43d)
+
+running 103 tests
+test dispatch_io::tests::tmux_routes_through ... ok
+test dispatch_io::tests::unimplemented_environments_fail_with_explicit_error ... ok
+test dispatch_io::tests::unknown_executor_names_are_rejected ... ok
+test kb::tests::read_is_none_when_kb_absent_and_search_is_quiet ... ok
+test kb::tests::init_never_overwrites_an_existing_kb ... ok
+test kb::tests::init_seeds_five_mandatory_sections_from_readme ... ok
+test ledger::tests::advanced_dirty_is_partial ... ok
+test ledger::tests::advanced_clean_is_completed ... ok
+test kb::tests::lesson_and_decision_append_and_search_finds_them ... ok
+test ledger::tests::case_sensitive_head_compare ... ok
+test ledger::migration_tests::failed_migration_rolls_back_version_and_ddl ... ok
+test ledger::tests::completed_adversarial_enters_review_with_pending_event ... ok
+test ledger::tests::completed_self_check_lands_done_without_review ... ok
+test ledger::tests::bounced_dispatch_reclassifies_on_next_verdict ... ok
+test ledger::tests::completed_user_verify_enters_review_and_flags_it ... ok
+test ledger::tests::dashboard_lists_newest_first_and_capped ... ok
+test ledger::tests::executor_defaults_to_tmux_for_unregistered_seats ... ok
+test ledger::tests::ingest_completes_inflight ... ok
+test ledger::tests::ingest_without_dispatch_is_untracked_but_recorded ... ok
+test ledger::tests::memory_delete_reports_whether_row_existed ... ok
+test ledger::tests::memory_list_filters_by_seat_and_tag ... ok
+test ledger::tests::memory_list_orders_by_updated_desc_and_limits ... ok
+test ledger::tests::memory_put_get_roundtrip ... ok
+test ledger::tests::dispatch_payload_columns_carry_declared_trio_and_null_for_legacy ... ok
+test ledger::tests::memory_put_upsert_overwrites_and_keeps_created_at ... ok
+test ledger::tests::memory_seat_counts_aggregate_per_seat ... ok
+test ledger::tests::no_baseline_is_untracked ... ok
+test ledger::tests::observational_event_does_not_close_dispatch ... ok
+test ledger::tests::pane_died_event_is_observational ... ok
+test ledger::tests::presence_upsert_and_filter_roundtrip ... ok
+test ledger::tests::progress_counts_by_outcome ... ok
+test ledger::migration_tests::legacy_metaless_db_migrates_without_duplicate_column_errors ... ok
+test ledger::tests::review_faces_reject_non_review_states ... ok
+test ledger::tests::review_fail_bounces_reopens_and_records_reason ... ok
+test ledger::tests::review_fail_twice_escalates_to_orchestrator ... ok
+test ledger::tests::review_list_and_counts_surface_the_backlog ... ok
+test ledger::tests::review_pass_records_evidence_and_done ... ok
+test ledger::migration_tests::downgrade_is_refused ... ok
+test iroh::tests::pin_get_list_roundtrip ... ok
+test ledger::tests::review_pass_without_evidence_is_refused ... ok
+test ledger::tests::unchanged_clean_is_no_progress ... ok
+test ledger::tests::unchanged_dirty_is_stalled ... ok
+test loadsample::tests::gate_config_defaults_flow_through_decide ... ok
+test iroh::tests::legacy_unpinned_rows_are_not_trust ... ok
+test ledger::migration_tests::history_records_every_migration ... ok
+test ledger::migration_tests::migrate_is_idempotent ... ok
+test iroh::tests::gate_and_host_lookup_by_endpoint_id ... ok
+test notify::tests::body_falls_back_to_epoch_when_ts_is_out_of_range ... ok
+test notify::tests::body_names_the_host_and_wall_clock ... ok
+test notify::tests::push_args_carry_title_body_and_url ... ok
+test iroh::tests::heartbeat_only_refreshes_an_exact_pinned_match ... ok
+test ledger::migration_tests::legacy_baseline_db_gains_missing_columns_and_backfills ... ok
+test ledger::tests::review_stale_alerts_fire_once_per_dispatch ... ok
+test ledger::tests::set_executor_rejects_unknown_environment_names ... ok
+test ledger::tests::set_executor_roundtrip_creates_and_updates_rows ... ok
+test ledger::migration_tests::fresh_db_reaches_latest_version ... ok
+test ledger::tests::migration_v10_adds_queue_requires_column ... ok
+test ledger::tests::migration_v13_marks_heartbeat_written_rows_unpinned ... ok
+test ledger::tests::migration_v9_adds_payload_columns ... ok
+test loadsample::tests::retention_purges_old_raw_and_rollup_stays ... ok
+test queue::tests::aging_moves_a_two_hour_waited_pri4_ahead_of_fresh_pri3 ... ok
+test oplog::tests::db_row_stays_tiny_for_huge_output ... ok
+test loadsample::tests::record_keeps_latest_gate_and_recent_window ... ok
+test queue::tests::archive_moves_terminal_rows_and_stats_sums_both_tables ... ok
+test loadsample::tests::table_face_reads_latest_per_host ... ok
+test queue::tests::concurrent_claim_takes_each_job_exactly_once ... ok
+test queue::tests::done_requires_evidence_and_owner ... ok
+test queue::tests::heartbeat_keeps_claim_alive ... ok
+test queue::tests::fail_only_by_owner_or_dispatcher ... ok
+test queue::tests::legacy_row_without_brief_falls_back_to_the_file ... ok
+test queue::tests::release_waiting_keeps_the_job_queued_without_attempt_penalty ... ok
+test queue::tests::list_filters_by_status ... ok
+test queue::tests::reclaim_returns_stale_claim_then_dead_letters ... ok
+test oplog::tests::list_filters_by_host_and_kind ... ok
+test oplog::tests::read_log_missing_is_none_not_error ... ok
+test queue::tests::running_and_active_counts_track_slots ... ok
+test queue::tests::review_fail_rejects_a_done_attempt ... ok
+test queue::tests::requeue_after_dispatch_failure_dead_letters_at_cap ... ok
+test resources::tests::claim_only_when_online_and_free ... ok
+test resources::tests::kind_roundtrip ... ok
+test resources::tests::claim_missing_device_fails ... ok
+test resources::tests::query_by_caps_needs_full_coverage ... ok
+test resources::tests::register_upserts_caps_without_touching_occupancy ... ok
+test resources::tests::set_caps_updates_only_that_cell ... ok
+test resources::tests::release_is_idempotent ... ok
+test resources::tests::summarize_renders_one_line_facts ... ok
+test resources::tests::upsert_and_query ... ok
+test queue::tests::self_check_task_lands_done_directly ... ok
+test resources::tests::upsert_overwrites_detail ... ok
+test queue::tests::skipped_is_terminal_and_excluded_from_active_counts ... ok
+test queue::tests::submit_always_succeeds_and_clamps_priority ... ok
+test queue::tests::submit_parses_requires_header_into_the_row ... ok
+test queue::tests::submit_inlines_the_body_and_dedup_collapses_in_flight ... ok
+test oplog::tests::record_then_list_roundtrip ... ok
+test queue_snapshot::tests::interrupted_dump_leaves_previous_snapshot_complete ... ok
+test queue_snapshot::tests::snapshot_roundtrips_rows_and_inline_briefs ... ok
+test watch::tests::ensure_is_idempotent_and_preserves_counters ... ok
+test queue_snapshot::tests::snapshot_tick_gates_on_time_and_writes ... ok
+test watch::tests::observe_head_resets_stall_and_state ... ok
+test watch::tests::get_missing_is_none_and_delete_cleans ... ok
+test oplog::tests::unparseable_note_degrades_without_panicking ... ok
+test queue_snapshot::tests::deep_corruption_renames_aside_and_rebuilds ... ok
+test queue_snapshot::tests::corrupt_main_recovers_from_snapshot ... ok
+
+test result: ok. 103 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.70s
+
+rc=0
+### run 2 22:40:18
+warning: unused import: `AgentKind`
+ --> crates/core/src/dispatcher.rs:8:31
+  |
+8 | use crate::agent::{agent_for, AgentKind, Delivery};
+  |                               ^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `serde::Serialize`
+ --> crates/core/src/verdict.rs:5:5
+  |
+5 | use serde::Serialize;
+  |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Context`
+  --> crates/core/src/workdir.rs:10:14
+   |
+10 | use anyhow::{Context, Result};
+   |              ^^^^^^^
+
+warning: variable `timed_out` is assigned to, but never used
+   --> crates/core/src/hostexec.rs:309:9
+    |
+309 |     let mut timed_out = false;
+    |         ^^^^^^^^^^^^^
+    |
+    = note: consider using `_timed_out` instead
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `timed_out` is never read
+   --> crates/core/src/hostexec.rs:327:21
+    |
+327 |                     timed_out = true;
+    |                     ^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `attempt`
+  --> crates/core/src/singleinstance.rs:18:9
+   |
+18 |     for attempt in 0..2 {
+   |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_attempt`
+
+warning: `fleetd-core` (lib) generated 6 warnings (run `cargo fix --lib -p fleetd-core` to apply 4 suggestions)
+warning: unused import: `self`
+ --> crates/store/src/dispatch_io.rs:5:26
+  |
+5 | use fleetd_core::agent::{self, agent_for};
+  |                          ^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `task_text`
+ --> crates/store/src/dispatch_io.rs:6:60
+  |
+6 | use fleetd_core::dispatcher::{decide, execute, gates_pass, task_text, Decision};
+  |                                                            ^^^^^^^^^
+
+warning: unused variable: `s`
+   --> crates/store/src/queue.rs:740:14
+    |
+740 |         Some(s) => (
+    |              ^ help: if this is intentional, prefix it with an underscore: `_s`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `store` (lib test) generated 3 warnings (run `cargo fix --lib -p store --tests` to apply 3 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.22s
+     Running unittests src/lib.rs (target/debug/build/store/518427c0d482c43d/out/store-518427c0d482c43d)
+
+running 103 tests
+test dispatch_io::tests::tmux_routes_through ... ok
+test dispatch_io::tests::unknown_executor_names_are_rejected ... ok
+test dispatch_io::tests::unimplemented_environments_fail_with_explicit_error ... ok
+test kb::tests::read_is_none_when_kb_absent_and_search_is_quiet ... ok
+test kb::tests::init_never_overwrites_an_existing_kb ... ok
+test kb::tests::init_seeds_five_mandatory_sections_from_readme ... ok
+test kb::tests::lesson_and_decision_append_and_search_finds_them ... ok
+test ledger::tests::advanced_dirty_is_partial ... ok
+test ledger::tests::case_sensitive_head_compare ... ok
+test ledger::tests::advanced_clean_is_completed ... ok
+test ledger::migration_tests::failed_migration_rolls_back_version_and_ddl ... ok
+test ledger::tests::completed_adversarial_enters_review_with_pending_event ... ok
+test ledger::tests::completed_self_check_lands_done_without_review ... ok
+test ledger::tests::bounced_dispatch_reclassifies_on_next_verdict ... ok
+test ledger::tests::completed_user_verify_enters_review_and_flags_it ... ok
+test ledger::tests::dashboard_lists_newest_first_and_capped ... ok
+test ledger::tests::executor_defaults_to_tmux_for_unregistered_seats ... ok
+test ledger::tests::ingest_completes_inflight ... ok
+test ledger::tests::ingest_without_dispatch_is_untracked_but_recorded ... ok
+test ledger::tests::memory_delete_reports_whether_row_existed ... ok
+test ledger::tests::memory_list_filters_by_seat_and_tag ... ok
+test ledger::tests::memory_list_orders_by_updated_desc_and_limits ... ok
+test ledger::tests::memory_put_get_roundtrip ... ok
+test ledger::tests::dispatch_payload_columns_carry_declared_trio_and_null_for_legacy ... ok
+test ledger::tests::memory_put_upsert_overwrites_and_keeps_created_at ... ok
+test ledger::tests::memory_seat_counts_aggregate_per_seat ... ok
+test ledger::tests::no_baseline_is_untracked ... ok
+test ledger::tests::observational_event_does_not_close_dispatch ... ok
+test ledger::tests::pane_died_event_is_observational ... ok
+test ledger::tests::presence_upsert_and_filter_roundtrip ... ok
+test ledger::migration_tests::legacy_metaless_db_migrates_without_duplicate_column_errors ... ok
+test ledger::tests::progress_counts_by_outcome ... ok
+test ledger::tests::review_faces_reject_non_review_states ... ok
+test ledger::tests::review_fail_bounces_reopens_and_records_reason ... ok
+test ledger::tests::review_fail_twice_escalates_to_orchestrator ... ok
+test ledger::tests::review_list_and_counts_surface_the_backlog ... ok
+test ledger::tests::review_pass_records_evidence_and_done ... ok
+test iroh::tests::gate_and_host_lookup_by_endpoint_id ... ok
+test ledger::tests::review_pass_without_evidence_is_refused ... ok
+test iroh::tests::pin_get_list_roundtrip ... ok
+test ledger::tests::unchanged_clean_is_no_progress ... ok
+test ledger::tests::unchanged_dirty_is_stalled ... ok
+test loadsample::tests::gate_config_defaults_flow_through_decide ... ok
+test ledger::tests::review_stale_alerts_fire_once_per_dispatch ... ok
+test ledger::migration_tests::history_records_every_migration ... ok
+test ledger::migration_tests::downgrade_is_refused ... ok
+test notify::tests::body_falls_back_to_epoch_when_ts_is_out_of_range ... ok
+test ledger::tests::set_executor_roundtrip_creates_and_updates_rows ... ok
+test ledger::tests::set_executor_rejects_unknown_environment_names ... ok
+test notify::tests::body_names_the_host_and_wall_clock ... ok
+test notify::tests::push_args_carry_title_body_and_url ... ok
+test iroh::tests::heartbeat_only_refreshes_an_exact_pinned_match ... ok
+test ledger::migration_tests::fresh_db_reaches_latest_version ... ok
+test ledger::migration_tests::legacy_baseline_db_gains_missing_columns_and_backfills ... ok
+test ledger::migration_tests::migrate_is_idempotent ... ok
+test iroh::tests::legacy_unpinned_rows_are_not_trust ... ok
+test ledger::tests::migration_v9_adds_payload_columns ... ok
+test ledger::tests::migration_v10_adds_queue_requires_column ... ok
+test ledger::tests::migration_v13_marks_heartbeat_written_rows_unpinned ... ok
+test loadsample::tests::table_face_reads_latest_per_host ... ok
+test loadsample::tests::record_keeps_latest_gate_and_recent_window ... ok
+test oplog::tests::db_row_stays_tiny_for_huge_output ... ok
+test queue::tests::aging_moves_a_two_hour_waited_pri4_ahead_of_fresh_pri3 ... ok
+test queue::tests::concurrent_claim_takes_each_job_exactly_once ... ok
+test loadsample::tests::retention_purges_old_raw_and_rollup_stays ... ok
+test queue::tests::archive_moves_terminal_rows_and_stats_sums_both_tables ... ok
+test queue::tests::done_requires_evidence_and_owner ... ok
+test queue::tests::fail_only_by_owner_or_dispatcher ... ok
+test queue::tests::heartbeat_keeps_claim_alive ... ok
+test queue::tests::legacy_row_without_brief_falls_back_to_the_file ... ok
+test oplog::tests::read_log_missing_is_none_not_error ... ok
+test oplog::tests::list_filters_by_host_and_kind ... ok
+test queue::tests::list_filters_by_status ... ok
+test queue::tests::release_waiting_keeps_the_job_queued_without_attempt_penalty ... ok
+test queue::tests::reclaim_returns_stale_claim_then_dead_letters ... ok
+test queue::tests::running_and_active_counts_track_slots ... ok
+test queue::tests::review_fail_rejects_a_done_attempt ... ok
+test queue::tests::requeue_after_dispatch_failure_dead_letters_at_cap ... ok
+test resources::tests::claim_missing_device_fails ... ok
+test resources::tests::kind_roundtrip ... ok
+test resources::tests::claim_only_when_online_and_free ... ok
+test resources::tests::query_by_caps_needs_full_coverage ... ok
+test resources::tests::register_upserts_caps_without_touching_occupancy ... ok
+test resources::tests::release_is_idempotent ... ok
+test resources::tests::set_caps_updates_only_that_cell ... ok
+test resources::tests::upsert_and_query ... ok
+test resources::tests::summarize_renders_one_line_facts ... ok
+test resources::tests::upsert_overwrites_detail ... ok
+test queue::tests::self_check_task_lands_done_directly ... ok
+test queue::tests::skipped_is_terminal_and_excluded_from_active_counts ... ok
+test queue::tests::submit_always_succeeds_and_clamps_priority ... ok
+test queue::tests::submit_parses_requires_header_into_the_row ... ok
+test queue::tests::submit_inlines_the_body_and_dedup_collapses_in_flight ... ok
+test oplog::tests::record_then_list_roundtrip ... ok
+test queue_snapshot::tests::snapshot_roundtrips_rows_and_inline_briefs ... ok
+test queue_snapshot::tests::interrupted_dump_leaves_previous_snapshot_complete ... ok
+test queue_snapshot::tests::snapshot_tick_gates_on_time_and_writes ... ok
+test watch::tests::ensure_is_idempotent_and_preserves_counters ... ok
+test watch::tests::get_missing_is_none_and_delete_cleans ... ok
+test watch::tests::observe_head_resets_stall_and_state ... ok
+test oplog::tests::unparseable_note_degrades_without_panicking ... ok
+test queue_snapshot::tests::deep_corruption_renames_aside_and_rebuilds ... ok
+test queue_snapshot::tests::corrupt_main_recovers_from_snapshot ... ok
+
+test result: ok. 103 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.67s
+
+rc=0
+### run 3 22:40:19
+warning: unused import: `AgentKind`
+ --> crates/core/src/dispatcher.rs:8:31
+  |
+8 | use crate::agent::{agent_for, AgentKind, Delivery};
+  |                               ^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `serde::Serialize`
+ --> crates/core/src/verdict.rs:5:5
+  |
+5 | use serde::Serialize;
+  |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Context`
+  --> crates/core/src/workdir.rs:10:14
+   |
+10 | use anyhow::{Context, Result};
+   |              ^^^^^^^
+
+warning: variable `timed_out` is assigned to, but never used
+   --> crates/core/src/hostexec.rs:309:9
+    |
+309 |     let mut timed_out = false;
+    |         ^^^^^^^^^^^^^
+    |
+    = note: consider using `_timed_out` instead
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `timed_out` is never read
+   --> crates/core/src/hostexec.rs:327:21
+    |
+327 |                     timed_out = true;
+    |                     ^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `attempt`
+  --> crates/core/src/singleinstance.rs:18:9
+   |
+18 |     for attempt in 0..2 {
+   |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_attempt`
+
+warning: `fleetd-core` (lib) generated 6 warnings (run `cargo fix --lib -p fleetd-core` to apply 4 suggestions)
+warning: unused import: `self`
+ --> crates/store/src/dispatch_io.rs:5:26
+  |
+5 | use fleetd_core::agent::{self, agent_for};
+  |                          ^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `task_text`
+ --> crates/store/src/dispatch_io.rs:6:60
+  |
+6 | use fleetd_core::dispatcher::{decide, execute, gates_pass, task_text, Decision};
+  |                                                            ^^^^^^^^^
+
+warning: unused variable: `s`
+   --> crates/store/src/queue.rs:740:14
+    |
+740 |         Some(s) => (
+    |              ^ help: if this is intentional, prefix it with an underscore: `_s`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `store` (lib test) generated 3 warnings (run `cargo fix --lib -p store --tests` to apply 3 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.21s
+     Running unittests src/lib.rs (target/debug/build/store/518427c0d482c43d/out/store-518427c0d482c43d)
+
+running 103 tests
+test dispatch_io::tests::tmux_routes_through ... ok
+test dispatch_io::tests::unimplemented_environments_fail_with_explicit_error ... ok
+test dispatch_io::tests::unknown_executor_names_are_rejected ... ok
+test kb::tests::init_never_overwrites_an_existing_kb ... ok
+test kb::tests::read_is_none_when_kb_absent_and_search_is_quiet ... ok
+test kb::tests::init_seeds_five_mandatory_sections_from_readme ... ok
+test ledger::tests::advanced_clean_is_completed ... ok
+test ledger::tests::advanced_dirty_is_partial ... ok
+test kb::tests::lesson_and_decision_append_and_search_finds_them ... ok
+test ledger::tests::case_sensitive_head_compare ... ok
+test ledger::migration_tests::failed_migration_rolls_back_version_and_ddl ... ok
+test ledger::tests::completed_self_check_lands_done_without_review ... ok
+test ledger::tests::completed_adversarial_enters_review_with_pending_event ... ok
+test ledger::tests::bounced_dispatch_reclassifies_on_next_verdict ... ok
+test ledger::tests::completed_user_verify_enters_review_and_flags_it ... ok
+test ledger::tests::dashboard_lists_newest_first_and_capped ... ok
+test ledger::tests::executor_defaults_to_tmux_for_unregistered_seats ... ok
+test ledger::tests::ingest_completes_inflight ... ok
+test ledger::tests::ingest_without_dispatch_is_untracked_but_recorded ... ok
+test ledger::tests::memory_delete_reports_whether_row_existed ... ok
+test ledger::tests::memory_list_filters_by_seat_and_tag ... ok
+test ledger::tests::memory_put_get_roundtrip ... ok
+test ledger::tests::memory_put_upsert_overwrites_and_keeps_created_at ... ok
+test ledger::tests::dispatch_payload_columns_carry_declared_trio_and_null_for_legacy ... ok
+test ledger::tests::memory_list_orders_by_updated_desc_and_limits ... ok
+test ledger::tests::memory_seat_counts_aggregate_per_seat ... ok
+test ledger::tests::no_baseline_is_untracked ... ok
+test ledger::tests::observational_event_does_not_close_dispatch ... ok
+test ledger::tests::pane_died_event_is_observational ... ok
+test ledger::tests::presence_upsert_and_filter_roundtrip ... ok
+test ledger::tests::progress_counts_by_outcome ... ok
+test ledger::migration_tests::legacy_metaless_db_migrates_without_duplicate_column_errors ... ok
+test ledger::tests::review_faces_reject_non_review_states ... ok
+test ledger::tests::review_fail_bounces_reopens_and_records_reason ... ok
+test ledger::tests::review_fail_twice_escalates_to_orchestrator ... ok
+test ledger::tests::review_list_and_counts_surface_the_backlog ... ok
+test ledger::tests::review_pass_records_evidence_and_done ... ok
+test ledger::migration_tests::legacy_baseline_db_gains_missing_columns_and_backfills ... ok
+test ledger::migration_tests::history_records_every_migration ... ok
+test iroh::tests::pin_get_list_roundtrip ... ok
+test ledger::tests::unchanged_clean_is_no_progress ... ok
+test ledger::tests::unchanged_dirty_is_stalled ... ok
+test loadsample::tests::gate_config_defaults_flow_through_decide ... ok
+test ledger::tests::review_pass_without_evidence_is_refused ... ok
+test ledger::migration_tests::migrate_is_idempotent ... ok
+test iroh::tests::legacy_unpinned_rows_are_not_trust ... ok
+test notify::tests::body_falls_back_to_epoch_when_ts_is_out_of_range ... ok
+test notify::tests::body_names_the_host_and_wall_clock ... ok
+test notify::tests::push_args_carry_title_body_and_url ... ok
+test iroh::tests::heartbeat_only_refreshes_an_exact_pinned_match ... ok
+test ledger::tests::review_stale_alerts_fire_once_per_dispatch ... ok
+test iroh::tests::gate_and_host_lookup_by_endpoint_id ... ok
+test ledger::tests::set_executor_rejects_unknown_environment_names ... ok
+test ledger::tests::set_executor_roundtrip_creates_and_updates_rows ... ok
+test ledger::migration_tests::downgrade_is_refused ... ok
+test ledger::migration_tests::fresh_db_reaches_latest_version ... ok
+test ledger::tests::migration_v13_marks_heartbeat_written_rows_unpinned ... ok
+test ledger::tests::migration_v9_adds_payload_columns ... ok
+test ledger::tests::migration_v10_adds_queue_requires_column ... ok
+test loadsample::tests::retention_purges_old_raw_and_rollup_stays ... ok
+test oplog::tests::db_row_stays_tiny_for_huge_output ... ok
+test queue::tests::aging_moves_a_two_hour_waited_pri4_ahead_of_fresh_pri3 ... ok
+test queue::tests::archive_moves_terminal_rows_and_stats_sums_both_tables ... ok
+test loadsample::tests::table_face_reads_latest_per_host ... ok
+test loadsample::tests::record_keeps_latest_gate_and_recent_window ... ok
+test queue::tests::concurrent_claim_takes_each_job_exactly_once ... ok
+test queue::tests::heartbeat_keeps_claim_alive ... ok
+test queue::tests::done_requires_evidence_and_owner ... ok
+test queue::tests::fail_only_by_owner_or_dispatcher ... ok
+test queue::tests::legacy_row_without_brief_falls_back_to_the_file ... ok
+test queue::tests::release_waiting_keeps_the_job_queued_without_attempt_penalty ... ok
+test queue::tests::list_filters_by_status ... ok
+test oplog::tests::list_filters_by_host_and_kind ... ok
+test oplog::tests::read_log_missing_is_none_not_error ... ok
+test queue::tests::reclaim_returns_stale_claim_then_dead_letters ... ok
+test queue::tests::requeue_after_dispatch_failure_dead_letters_at_cap ... ok
+test queue::tests::running_and_active_counts_track_slots ... ok
+test queue::tests::self_check_task_lands_done_directly ... ok
+test queue::tests::review_fail_rejects_a_done_attempt ... ok
+test resources::tests::kind_roundtrip ... ok
+test resources::tests::claim_missing_device_fails ... ok
+test resources::tests::claim_only_when_online_and_free ... ok
+test resources::tests::query_by_caps_needs_full_coverage ... ok
+test resources::tests::register_upserts_caps_without_touching_occupancy ... ok
+test resources::tests::release_is_idempotent ... ok
+test resources::tests::set_caps_updates_only_that_cell ... ok
+test resources::tests::upsert_and_query ... ok
+test resources::tests::upsert_overwrites_detail ... ok
+test resources::tests::summarize_renders_one_line_facts ... ok
+test queue::tests::skipped_is_terminal_and_excluded_from_active_counts ... ok
+test queue::tests::submit_always_succeeds_and_clamps_priority ... ok
+test queue::tests::submit_inlines_the_body_and_dedup_collapses_in_flight ... ok
+test oplog::tests::record_then_list_roundtrip ... ok
+test queue_snapshot::tests::interrupted_dump_leaves_previous_snapshot_complete ... ok
+test queue::tests::submit_parses_requires_header_into_the_row ... ok
+test watch::tests::observe_head_resets_stall_and_state ... ok
+test queue_snapshot::tests::snapshot_roundtrips_rows_and_inline_briefs ... ok
+test watch::tests::get_missing_is_none_and_delete_cleans ... ok
+test queue_snapshot::tests::snapshot_tick_gates_on_time_and_writes ... ok
+test watch::tests::ensure_is_idempotent_and_preserves_counters ... ok
+test oplog::tests::unparseable_note_degrades_without_panicking ... ok
+test queue_snapshot::tests::deep_corruption_renames_aside_and_rebuilds ... ok
+test queue_snapshot::tests::corrupt_main_recovers_from_snapshot ... ok
+
+test result: ok. 103 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.67s
+
+rc=0
+### run 4 22:40:20
+warning: unused import: `AgentKind`
+ --> crates/core/src/dispatcher.rs:8:31
+  |
+8 | use crate::agent::{agent_for, AgentKind, Delivery};
+  |                               ^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `serde::Serialize`
+ --> crates/core/src/verdict.rs:5:5
+  |
+5 | use serde::Serialize;
+  |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Context`
+  --> crates/core/src/workdir.rs:10:14
+   |
+10 | use anyhow::{Context, Result};
+   |              ^^^^^^^
+
+warning: variable `timed_out` is assigned to, but never used
+   --> crates/core/src/hostexec.rs:309:9
+    |
+309 |     let mut timed_out = false;
+    |         ^^^^^^^^^^^^^
+    |
+    = note: consider using `_timed_out` instead
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `timed_out` is never read
+   --> crates/core/src/hostexec.rs:327:21
+    |
+327 |                     timed_out = true;
+    |                     ^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `attempt`
+  --> crates/core/src/singleinstance.rs:18:9
+   |
+18 |     for attempt in 0..2 {
+   |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_attempt`
+
+warning: `fleetd-core` (lib) generated 6 warnings (run `cargo fix --lib -p fleetd-core` to apply 4 suggestions)
+warning: unused import: `self`
+ --> crates/store/src/dispatch_io.rs:5:26
+  |
+5 | use fleetd_core::agent::{self, agent_for};
+  |                          ^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `task_text`
+ --> crates/store/src/dispatch_io.rs:6:60
+  |
+6 | use fleetd_core::dispatcher::{decide, execute, gates_pass, task_text, Decision};
+  |                                                            ^^^^^^^^^
+
+warning: unused variable: `s`
+   --> crates/store/src/queue.rs:740:14
+    |
+740 |         Some(s) => (
+    |              ^ help: if this is intentional, prefix it with an underscore: `_s`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `store` (lib test) generated 3 warnings (run `cargo fix --lib -p store --tests` to apply 3 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.20s
+     Running unittests src/lib.rs (target/debug/build/store/518427c0d482c43d/out/store-518427c0d482c43d)
+
+running 103 tests
+test dispatch_io::tests::tmux_routes_through ... ok
+test dispatch_io::tests::unknown_executor_names_are_rejected ... ok
+test dispatch_io::tests::unimplemented_environments_fail_with_explicit_error ... ok
+test kb::tests::init_never_overwrites_an_existing_kb ... ok
+test kb::tests::read_is_none_when_kb_absent_and_search_is_quiet ... ok
+test kb::tests::init_seeds_five_mandatory_sections_from_readme ... ok
+test ledger::tests::advanced_dirty_is_partial ... ok
+test kb::tests::lesson_and_decision_append_and_search_finds_them ... ok
+test ledger::tests::advanced_clean_is_completed ... ok
+test ledger::tests::case_sensitive_head_compare ... ok
+test ledger::migration_tests::failed_migration_rolls_back_version_and_ddl ... ok
+test ledger::tests::completed_self_check_lands_done_without_review ... ok
+test ledger::tests::completed_adversarial_enters_review_with_pending_event ... ok
+test ledger::tests::bounced_dispatch_reclassifies_on_next_verdict ... ok
+test ledger::tests::completed_user_verify_enters_review_and_flags_it ... ok
+test ledger::tests::dashboard_lists_newest_first_and_capped ... ok
+test ledger::tests::executor_defaults_to_tmux_for_unregistered_seats ... ok
+test ledger::tests::ingest_completes_inflight ... ok
+test ledger::tests::ingest_without_dispatch_is_untracked_but_recorded ... ok
+test ledger::tests::memory_delete_reports_whether_row_existed ... ok
+test ledger::tests::memory_list_filters_by_seat_and_tag ... ok
+test ledger::tests::memory_list_orders_by_updated_desc_and_limits ... ok
+test ledger::tests::memory_put_get_roundtrip ... ok
+test ledger::tests::dispatch_payload_columns_carry_declared_trio_and_null_for_legacy ... ok
+test ledger::tests::memory_put_upsert_overwrites_and_keeps_created_at ... ok
+test ledger::tests::memory_seat_counts_aggregate_per_seat ... ok
+test ledger::tests::no_baseline_is_untracked ... ok
+test ledger::tests::observational_event_does_not_close_dispatch ... ok
+test ledger::tests::pane_died_event_is_observational ... ok
+test ledger::tests::presence_upsert_and_filter_roundtrip ... ok
+test ledger::tests::progress_counts_by_outcome ... ok
+test ledger::migration_tests::legacy_metaless_db_migrates_without_duplicate_column_errors ... ok
+test ledger::tests::review_faces_reject_non_review_states ... ok
+test ledger::tests::review_fail_bounces_reopens_and_records_reason ... ok
+test ledger::tests::review_fail_twice_escalates_to_orchestrator ... ok
+test ledger::tests::review_list_and_counts_surface_the_backlog ... ok
+test ledger::tests::review_pass_records_evidence_and_done ... ok
+test ledger::tests::review_pass_without_evidence_is_refused ... ok
+test iroh::tests::legacy_unpinned_rows_are_not_trust ... ok
+test ledger::migration_tests::fresh_db_reaches_latest_version ... ok
+test ledger::tests::unchanged_clean_is_no_progress ... ok
+test ledger::tests::unchanged_dirty_is_stalled ... ok
+test loadsample::tests::gate_config_defaults_flow_through_decide ... ok
+test ledger::migration_tests::legacy_baseline_db_gains_missing_columns_and_backfills ... ok
+test iroh::tests::gate_and_host_lookup_by_endpoint_id ... ok
+test iroh::tests::heartbeat_only_refreshes_an_exact_pinned_match ... ok
+test notify::tests::body_falls_back_to_epoch_when_ts_is_out_of_range ... ok
+test notify::tests::body_names_the_host_and_wall_clock ... ok
+test ledger::tests::set_executor_rejects_unknown_environment_names ... ok
+test notify::tests::push_args_carry_title_body_and_url ... ok
+test ledger::migration_tests::migrate_is_idempotent ... ok
+test iroh::tests::pin_get_list_roundtrip ... ok
+test ledger::tests::review_stale_alerts_fire_once_per_dispatch ... ok
+test ledger::migration_tests::history_records_every_migration ... ok
+test ledger::tests::set_executor_roundtrip_creates_and_updates_rows ... ok
+test ledger::migration_tests::downgrade_is_refused ... ok
+test ledger::tests::migration_v10_adds_queue_requires_column ... ok
+test ledger::tests::migration_v9_adds_payload_columns ... ok
+test ledger::tests::migration_v13_marks_heartbeat_written_rows_unpinned ... ok
+test loadsample::tests::record_keeps_latest_gate_and_recent_window ... ok
+test loadsample::tests::table_face_reads_latest_per_host ... ok
+test queue::tests::aging_moves_a_two_hour_waited_pri4_ahead_of_fresh_pri3 ... ok
+test queue::tests::concurrent_claim_takes_each_job_exactly_once ... ok
+test oplog::tests::db_row_stays_tiny_for_huge_output ... ok
+test queue::tests::archive_moves_terminal_rows_and_stats_sums_both_tables ... ok
+test loadsample::tests::retention_purges_old_raw_and_rollup_stays ... ok
+test queue::tests::done_requires_evidence_and_owner ... ok
+test queue::tests::fail_only_by_owner_or_dispatcher ... ok
+test queue::tests::heartbeat_keeps_claim_alive ... ok
+test queue::tests::list_filters_by_status ... ok
+test queue::tests::legacy_row_without_brief_falls_back_to_the_file ... ok
+test queue::tests::release_waiting_keeps_the_job_queued_without_attempt_penalty ... ok
+test oplog::tests::list_filters_by_host_and_kind ... ok
+test oplog::tests::read_log_missing_is_none_not_error ... ok
+test queue::tests::requeue_after_dispatch_failure_dead_letters_at_cap ... ok
+test queue::tests::reclaim_returns_stale_claim_then_dead_letters ... ok
+test queue::tests::review_fail_rejects_a_done_attempt ... ok
+test queue::tests::running_and_active_counts_track_slots ... ok
+test resources::tests::claim_missing_device_fails ... ok
+test resources::tests::kind_roundtrip ... ok
+test resources::tests::claim_only_when_online_and_free ... ok
+test resources::tests::query_by_caps_needs_full_coverage ... ok
+test resources::tests::register_upserts_caps_without_touching_occupancy ... ok
+test resources::tests::release_is_idempotent ... ok
+test resources::tests::set_caps_updates_only_that_cell ... ok
+test resources::tests::summarize_renders_one_line_facts ... ok
+test resources::tests::upsert_and_query ... ok
+test queue::tests::self_check_task_lands_done_directly ... ok
+test resources::tests::upsert_overwrites_detail ... ok
+test queue::tests::submit_always_succeeds_and_clamps_priority ... ok
+test queue::tests::skipped_is_terminal_and_excluded_from_active_counts ... ok
+test queue::tests::submit_inlines_the_body_and_dedup_collapses_in_flight ... ok
+test queue::tests::submit_parses_requires_header_into_the_row ... ok
+test oplog::tests::record_then_list_roundtrip ... ok
+test queue_snapshot::tests::interrupted_dump_leaves_previous_snapshot_complete ... ok
+test queue_snapshot::tests::snapshot_tick_gates_on_time_and_writes ... ok
+test queue_snapshot::tests::snapshot_roundtrips_rows_and_inline_briefs ... ok
+test watch::tests::get_missing_is_none_and_delete_cleans ... ok
+test watch::tests::ensure_is_idempotent_and_preserves_counters ... ok
+test watch::tests::observe_head_resets_stall_and_state ... ok
+test oplog::tests::unparseable_note_degrades_without_panicking ... ok
+test queue_snapshot::tests::deep_corruption_renames_aside_and_rebuilds ... ok
+test queue_snapshot::tests::corrupt_main_recovers_from_snapshot ... ok
+
+test result: ok. 103 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.68s
+
+rc=0
+### run 5 22:40:21
+warning: unused import: `AgentKind`
+ --> crates/core/src/dispatcher.rs:8:31
+  |
+8 | use crate::agent::{agent_for, AgentKind, Delivery};
+  |                               ^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `serde::Serialize`
+ --> crates/core/src/verdict.rs:5:5
+  |
+5 | use serde::Serialize;
+  |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Context`
+  --> crates/core/src/workdir.rs:10:14
+   |
+10 | use anyhow::{Context, Result};
+   |              ^^^^^^^
+
+warning: variable `timed_out` is assigned to, but never used
+   --> crates/core/src/hostexec.rs:309:9
+    |
+309 |     let mut timed_out = false;
+    |         ^^^^^^^^^^^^^
+    |
+    = note: consider using `_timed_out` instead
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `timed_out` is never read
+   --> crates/core/src/hostexec.rs:327:21
+    |
+327 |                     timed_out = true;
+    |                     ^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `attempt`
+  --> crates/core/src/singleinstance.rs:18:9
+   |
+18 |     for attempt in 0..2 {
+   |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_attempt`
+
+warning: `fleetd-core` (lib) generated 6 warnings (run `cargo fix --lib -p fleetd-core` to apply 4 suggestions)
+warning: unused import: `self`
+ --> crates/store/src/dispatch_io.rs:5:26
+  |
+5 | use fleetd_core::agent::{self, agent_for};
+  |                          ^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `task_text`
+ --> crates/store/src/dispatch_io.rs:6:60
+  |
+6 | use fleetd_core::dispatcher::{decide, execute, gates_pass, task_text, Decision};
+  |                                                            ^^^^^^^^^
+
+warning: unused variable: `s`
+   --> crates/store/src/queue.rs:740:14
+    |
+740 |         Some(s) => (
+    |              ^ help: if this is intentional, prefix it with an underscore: `_s`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `store` (lib test) generated 3 warnings (run `cargo fix --lib -p store --tests` to apply 3 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.23s
+     Running unittests src/lib.rs (target/debug/build/store/518427c0d482c43d/out/store-518427c0d482c43d)
+
+running 103 tests
+test dispatch_io::tests::tmux_routes_through ... ok
+test dispatch_io::tests::unimplemented_environments_fail_with_explicit_error ... ok
+test dispatch_io::tests::unknown_executor_names_are_rejected ... ok
+test kb::tests::read_is_none_when_kb_absent_and_search_is_quiet ... ok
+test kb::tests::init_never_overwrites_an_existing_kb ... ok
+test kb::tests::init_seeds_five_mandatory_sections_from_readme ... ok
+test ledger::tests::advanced_clean_is_completed ... ok
+test ledger::tests::advanced_dirty_is_partial ... ok
+test ledger::tests::case_sensitive_head_compare ... ok
+test kb::tests::lesson_and_decision_append_and_search_finds_them ... ok
+test ledger::migration_tests::failed_migration_rolls_back_version_and_ddl ... ok
+test ledger::tests::completed_self_check_lands_done_without_review ... ok
+test ledger::tests::completed_adversarial_enters_review_with_pending_event ... ok
+test ledger::tests::bounced_dispatch_reclassifies_on_next_verdict ... ok
+test ledger::tests::completed_user_verify_enters_review_and_flags_it ... ok
+test ledger::tests::executor_defaults_to_tmux_for_unregistered_seats ... ok
+test ledger::tests::dashboard_lists_newest_first_and_capped ... ok
+test ledger::tests::ingest_completes_inflight ... ok
+test ledger::tests::ingest_without_dispatch_is_untracked_but_recorded ... ok
+test ledger::tests::memory_delete_reports_whether_row_existed ... ok
+test ledger::tests::memory_list_filters_by_seat_and_tag ... ok
+test ledger::tests::memory_list_orders_by_updated_desc_and_limits ... ok
+test ledger::tests::memory_put_upsert_overwrites_and_keeps_created_at ... ok
+test ledger::tests::memory_put_get_roundtrip ... ok
+test ledger::tests::dispatch_payload_columns_carry_declared_trio_and_null_for_legacy ... ok
+test ledger::tests::memory_seat_counts_aggregate_per_seat ... ok
+test ledger::tests::no_baseline_is_untracked ... ok
+test ledger::tests::observational_event_does_not_close_dispatch ... ok
+test ledger::tests::pane_died_event_is_observational ... ok
+test ledger::tests::presence_upsert_and_filter_roundtrip ... ok
+test ledger::tests::progress_counts_by_outcome ... ok
+test ledger::migration_tests::legacy_metaless_db_migrates_without_duplicate_column_errors ... ok
+test ledger::tests::review_faces_reject_non_review_states ... ok
+test ledger::tests::review_fail_bounces_reopens_and_records_reason ... ok
+test ledger::tests::review_fail_twice_escalates_to_orchestrator ... ok
+test ledger::tests::review_list_and_counts_surface_the_backlog ... ok
+test ledger::tests::review_pass_records_evidence_and_done ... ok
+test ledger::tests::review_pass_without_evidence_is_refused ... ok
+test ledger::migration_tests::migrate_is_idempotent ... ok
+test iroh::tests::legacy_unpinned_rows_are_not_trust ... ok
+test ledger::tests::unchanged_clean_is_no_progress ... ok
+test ledger::tests::unchanged_dirty_is_stalled ... ok
+test loadsample::tests::gate_config_defaults_flow_through_decide ... ok
+test ledger::migration_tests::history_records_every_migration ... ok
+test ledger::tests::review_stale_alerts_fire_once_per_dispatch ... ok
+test ledger::migration_tests::downgrade_is_refused ... ok
+test notify::tests::body_falls_back_to_epoch_when_ts_is_out_of_range ... ok
+test notify::tests::body_names_the_host_and_wall_clock ... ok
+test notify::tests::push_args_carry_title_body_and_url ... ok
+test ledger::tests::set_executor_rejects_unknown_environment_names ... ok
+test iroh::tests::pin_get_list_roundtrip ... ok
+test iroh::tests::gate_and_host_lookup_by_endpoint_id ... ok
+test ledger::migration_tests::legacy_baseline_db_gains_missing_columns_and_backfills ... ok
+test ledger::migration_tests::fresh_db_reaches_latest_version ... ok
+test iroh::tests::heartbeat_only_refreshes_an_exact_pinned_match ... ok
+test ledger::tests::set_executor_roundtrip_creates_and_updates_rows ... ok
+test ledger::tests::migration_v10_adds_queue_requires_column ... ok
+test ledger::tests::migration_v9_adds_payload_columns ... ok
+test ledger::tests::migration_v13_marks_heartbeat_written_rows_unpinned ... ok
+test loadsample::tests::table_face_reads_latest_per_host ... ok
+test loadsample::tests::retention_purges_old_raw_and_rollup_stays ... ok
+test oplog::tests::db_row_stays_tiny_for_huge_output ... ok
+test loadsample::tests::record_keeps_latest_gate_and_recent_window ... ok
+test queue::tests::aging_moves_a_two_hour_waited_pri4_ahead_of_fresh_pri3 ... ok
+test queue::tests::concurrent_claim_takes_each_job_exactly_once ... ok
+test queue::tests::archive_moves_terminal_rows_and_stats_sums_both_tables ... ok
+test queue::tests::done_requires_evidence_and_owner ... ok
+test queue::tests::fail_only_by_owner_or_dispatcher ... ok
+test queue::tests::heartbeat_keeps_claim_alive ... ok
+test queue::tests::legacy_row_without_brief_falls_back_to_the_file ... ok
+test queue::tests::list_filters_by_status ... ok
+test queue::tests::release_waiting_keeps_the_job_queued_without_attempt_penalty ... ok
+test queue::tests::review_fail_rejects_a_done_attempt ... ok
+test queue::tests::requeue_after_dispatch_failure_dead_letters_at_cap ... ok
+test queue::tests::reclaim_returns_stale_claim_then_dead_letters ... ok
+test queue::tests::running_and_active_counts_track_slots ... ok
+test queue::tests::self_check_task_lands_done_directly ... ok
+test oplog::tests::list_filters_by_host_and_kind ... ok
+test oplog::tests::read_log_missing_is_none_not_error ... ok
+test resources::tests::kind_roundtrip ... ok
+test resources::tests::claim_missing_device_fails ... ok
+test resources::tests::query_by_caps_needs_full_coverage ... ok
+test resources::tests::claim_only_when_online_and_free ... ok
+test resources::tests::register_upserts_caps_without_touching_occupancy ... ok
+test resources::tests::summarize_renders_one_line_facts ... ok
+test resources::tests::release_is_idempotent ... ok
+test resources::tests::set_caps_updates_only_that_cell ... ok
+test queue::tests::skipped_is_terminal_and_excluded_from_active_counts ... ok
+test queue::tests::submit_always_succeeds_and_clamps_priority ... ok
+test resources::tests::upsert_overwrites_detail ... ok
+test resources::tests::upsert_and_query ... ok
+test queue::tests::submit_parses_requires_header_into_the_row ... ok
+test queue_snapshot::tests::interrupted_dump_leaves_previous_snapshot_complete ... ok
+test queue::tests::submit_inlines_the_body_and_dedup_collapses_in_flight ... ok
+test oplog::tests::record_then_list_roundtrip ... ok
+test watch::tests::ensure_is_idempotent_and_preserves_counters ... ok
+test queue_snapshot::tests::snapshot_tick_gates_on_time_and_writes ... ok
+test queue_snapshot::tests::snapshot_roundtrips_rows_and_inline_briefs ... ok
+test watch::tests::get_missing_is_none_and_delete_cleans ... ok
+test watch::tests::observe_head_resets_stall_and_state ... ok
+test queue_snapshot::tests::corrupt_main_recovers_from_snapshot ... ok
+test oplog::tests::unparseable_note_degrades_without_panicking ... ok
+test queue_snapshot::tests::deep_corruption_renames_aside_and_rebuilds ... ok
+
+test result: ok. 103 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.70s
+
+rc=0
+### run 6 22:40:22
+warning: unused import: `AgentKind`
+ --> crates/core/src/dispatcher.rs:8:31
+  |
+8 | use crate::agent::{agent_for, AgentKind, Delivery};
+  |                               ^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `serde::Serialize`
+ --> crates/core/src/verdict.rs:5:5
+  |
+5 | use serde::Serialize;
+  |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Context`
+  --> crates/core/src/workdir.rs:10:14
+   |
+10 | use anyhow::{Context, Result};
+   |              ^^^^^^^
+
+warning: variable `timed_out` is assigned to, but never used
+   --> crates/core/src/hostexec.rs:309:9
+    |
+309 |     let mut timed_out = false;
+    |         ^^^^^^^^^^^^^
+    |
+    = note: consider using `_timed_out` instead
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `timed_out` is never read
+   --> crates/core/src/hostexec.rs:327:21
+    |
+327 |                     timed_out = true;
+    |                     ^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `attempt`
+  --> crates/core/src/singleinstance.rs:18:9
+   |
+18 |     for attempt in 0..2 {
+   |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_attempt`
+
+warning: `fleetd-core` (lib) generated 6 warnings (run `cargo fix --lib -p fleetd-core` to apply 4 suggestions)
+warning: unused import: `self`
+ --> crates/store/src/dispatch_io.rs:5:26
+  |
+5 | use fleetd_core::agent::{self, agent_for};
+  |                          ^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `task_text`
+ --> crates/store/src/dispatch_io.rs:6:60
+  |
+6 | use fleetd_core::dispatcher::{decide, execute, gates_pass, task_text, Decision};
+  |                                                            ^^^^^^^^^
+
+warning: unused variable: `s`
+   --> crates/store/src/queue.rs:740:14
+    |
+740 |         Some(s) => (
+    |              ^ help: if this is intentional, prefix it with an underscore: `_s`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `store` (lib test) generated 3 warnings (run `cargo fix --lib -p store --tests` to apply 3 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.22s
+     Running unittests src/lib.rs (target/debug/build/store/518427c0d482c43d/out/store-518427c0d482c43d)
+
+running 103 tests
+test dispatch_io::tests::tmux_routes_through ... ok
+test dispatch_io::tests::unknown_executor_names_are_rejected ... ok
+test dispatch_io::tests::unimplemented_environments_fail_with_explicit_error ... ok
+test kb::tests::read_is_none_when_kb_absent_and_search_is_quiet ... ok
+test kb::tests::init_never_overwrites_an_existing_kb ... ok
+test kb::tests::init_seeds_five_mandatory_sections_from_readme ... ok
+test ledger::tests::advanced_clean_is_completed ... ok
+test ledger::tests::advanced_dirty_is_partial ... ok
+test ledger::tests::case_sensitive_head_compare ... ok
+test kb::tests::lesson_and_decision_append_and_search_finds_them ... ok
+test ledger::migration_tests::failed_migration_rolls_back_version_and_ddl ... ok
+test ledger::tests::completed_self_check_lands_done_without_review ... ok
+test ledger::tests::bounced_dispatch_reclassifies_on_next_verdict ... ok
+test ledger::tests::completed_adversarial_enters_review_with_pending_event ... ok
+test ledger::tests::completed_user_verify_enters_review_and_flags_it ... ok
+test ledger::tests::dashboard_lists_newest_first_and_capped ... ok
+test ledger::tests::executor_defaults_to_tmux_for_unregistered_seats ... ok
+test ledger::tests::ingest_completes_inflight ... ok
+test ledger::tests::ingest_without_dispatch_is_untracked_but_recorded ... ok
+test ledger::tests::memory_delete_reports_whether_row_existed ... ok
+test ledger::tests::memory_list_filters_by_seat_and_tag ... ok
+test ledger::tests::memory_list_orders_by_updated_desc_and_limits ... ok
+test ledger::tests::memory_put_get_roundtrip ... ok
+test ledger::tests::dispatch_payload_columns_carry_declared_trio_and_null_for_legacy ... ok
+test ledger::tests::memory_put_upsert_overwrites_and_keeps_created_at ... ok
+test ledger::tests::memory_seat_counts_aggregate_per_seat ... ok
+test ledger::tests::no_baseline_is_untracked ... ok
+test ledger::tests::observational_event_does_not_close_dispatch ... ok
+test ledger::tests::pane_died_event_is_observational ... ok
+test ledger::tests::presence_upsert_and_filter_roundtrip ... ok
+test ledger::migration_tests::legacy_metaless_db_migrates_without_duplicate_column_errors ... ok
+test ledger::tests::progress_counts_by_outcome ... ok
+test ledger::tests::review_faces_reject_non_review_states ... ok
+test ledger::tests::review_fail_bounces_reopens_and_records_reason ... ok
+test ledger::tests::review_fail_twice_escalates_to_orchestrator ... ok
+test ledger::tests::review_list_and_counts_surface_the_backlog ... ok
+test iroh::tests::legacy_unpinned_rows_are_not_trust ... ok
+test ledger::tests::review_pass_records_evidence_and_done ... ok
+test ledger::migration_tests::downgrade_is_refused ... ok
+test ledger::migration_tests::fresh_db_reaches_latest_version ... ok
+test ledger::tests::unchanged_clean_is_no_progress ... ok
+test ledger::tests::unchanged_dirty_is_stalled ... ok
+test loadsample::tests::gate_config_defaults_flow_through_decide ... ok
+test iroh::tests::pin_get_list_roundtrip ... ok
+test ledger::migration_tests::migrate_is_idempotent ... ok
+test iroh::tests::heartbeat_only_refreshes_an_exact_pinned_match ... ok
+test notify::tests::body_falls_back_to_epoch_when_ts_is_out_of_range ... ok
+test notify::tests::body_names_the_host_and_wall_clock ... ok
+test notify::tests::push_args_carry_title_body_and_url ... ok
+test ledger::migration_tests::history_records_every_migration ... ok
+test ledger::tests::review_pass_without_evidence_is_refused ... ok
+test iroh::tests::gate_and_host_lookup_by_endpoint_id ... ok
+test ledger::tests::review_stale_alerts_fire_once_per_dispatch ... ok
+test ledger::tests::set_executor_rejects_unknown_environment_names ... ok
+test ledger::migration_tests::legacy_baseline_db_gains_missing_columns_and_backfills ... ok
+test ledger::tests::set_executor_roundtrip_creates_and_updates_rows ... ok
+test ledger::tests::migration_v10_adds_queue_requires_column ... ok
+test ledger::tests::migration_v9_adds_payload_columns ... ok
+test ledger::tests::migration_v13_marks_heartbeat_written_rows_unpinned ... ok
+test loadsample::tests::table_face_reads_latest_per_host ... ok
+test oplog::tests::db_row_stays_tiny_for_huge_output ... ok
+test queue::tests::concurrent_claim_takes_each_job_exactly_once ... ok
+test loadsample::tests::retention_purges_old_raw_and_rollup_stays ... ok
+test loadsample::tests::record_keeps_latest_gate_and_recent_window ... ok
+test queue::tests::aging_moves_a_two_hour_waited_pri4_ahead_of_fresh_pri3 ... ok
+test queue::tests::archive_moves_terminal_rows_and_stats_sums_both_tables ... ok
+test queue::tests::done_requires_evidence_and_owner ... ok
+test queue::tests::fail_only_by_owner_or_dispatcher ... ok
+test queue::tests::heartbeat_keeps_claim_alive ... ok
+test oplog::tests::list_filters_by_host_and_kind ... ok
+test oplog::tests::read_log_missing_is_none_not_error ... ok
+test queue::tests::reclaim_returns_stale_claim_then_dead_letters ... ok
+test queue::tests::legacy_row_without_brief_falls_back_to_the_file ... ok
+test queue::tests::release_waiting_keeps_the_job_queued_without_attempt_penalty ... ok
+test queue::tests::list_filters_by_status ... ok
+test queue::tests::requeue_after_dispatch_failure_dead_letters_at_cap ... ok
+test queue::tests::running_and_active_counts_track_slots ... ok
+test queue::tests::review_fail_rejects_a_done_attempt ... ok
+test resources::tests::claim_missing_device_fails ... ok
+test resources::tests::kind_roundtrip ... ok
+test resources::tests::claim_only_when_online_and_free ... ok
+test resources::tests::query_by_caps_needs_full_coverage ... ok
+test resources::tests::register_upserts_caps_without_touching_occupancy ... ok
+test resources::tests::release_is_idempotent ... ok
+test resources::tests::set_caps_updates_only_that_cell ... ok
+test queue::tests::self_check_task_lands_done_directly ... ok
+test resources::tests::summarize_renders_one_line_facts ... ok
+test resources::tests::upsert_and_query ... ok
+test resources::tests::upsert_overwrites_detail ... ok
+test queue::tests::submit_always_succeeds_and_clamps_priority ... ok
+test queue::tests::skipped_is_terminal_and_excluded_from_active_counts ... ok
+test oplog::tests::record_then_list_roundtrip ... ok
+test queue::tests::submit_parses_requires_header_into_the_row ... ok
+test queue::tests::submit_inlines_the_body_and_dedup_collapses_in_flight ... ok
+test queue_snapshot::tests::interrupted_dump_leaves_previous_snapshot_complete ... ok
+test queue_snapshot::tests::snapshot_roundtrips_rows_and_inline_briefs ... ok
+test queue_snapshot::tests::snapshot_tick_gates_on_time_and_writes ... ok
+test watch::tests::ensure_is_idempotent_and_preserves_counters ... ok
+test watch::tests::get_missing_is_none_and_delete_cleans ... ok
+test watch::tests::observe_head_resets_stall_and_state ... ok
+test oplog::tests::unparseable_note_degrades_without_panicking ... ok
+test queue_snapshot::tests::deep_corruption_renames_aside_and_rebuilds ... ok
+test queue_snapshot::tests::corrupt_main_recovers_from_snapshot ... ok
+
+test result: ok. 103 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.69s
+
+rc=0
+### run 7 22:40:23
+warning: unused import: `AgentKind`
+ --> crates/core/src/dispatcher.rs:8:31
+  |
+8 | use crate::agent::{agent_for, AgentKind, Delivery};
+  |                               ^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `serde::Serialize`
+ --> crates/core/src/verdict.rs:5:5
+  |
+5 | use serde::Serialize;
+  |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Context`
+  --> crates/core/src/workdir.rs:10:14
+   |
+10 | use anyhow::{Context, Result};
+   |              ^^^^^^^
+
+warning: variable `timed_out` is assigned to, but never used
+   --> crates/core/src/hostexec.rs:309:9
+    |
+309 |     let mut timed_out = false;
+    |         ^^^^^^^^^^^^^
+    |
+    = note: consider using `_timed_out` instead
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `timed_out` is never read
+   --> crates/core/src/hostexec.rs:327:21
+    |
+327 |                     timed_out = true;
+    |                     ^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `attempt`
+  --> crates/core/src/singleinstance.rs:18:9
+   |
+18 |     for attempt in 0..2 {
+   |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_attempt`
+
+warning: `fleetd-core` (lib) generated 6 warnings (run `cargo fix --lib -p fleetd-core` to apply 4 suggestions)
+warning: unused import: `self`
+ --> crates/store/src/dispatch_io.rs:5:26
+  |
+5 | use fleetd_core::agent::{self, agent_for};
+  |                          ^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `task_text`
+ --> crates/store/src/dispatch_io.rs:6:60
+  |
+6 | use fleetd_core::dispatcher::{decide, execute, gates_pass, task_text, Decision};
+  |                                                            ^^^^^^^^^
+
+warning: unused variable: `s`
+   --> crates/store/src/queue.rs:740:14
+    |
+740 |         Some(s) => (
+    |              ^ help: if this is intentional, prefix it with an underscore: `_s`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `store` (lib test) generated 3 warnings (run `cargo fix --lib -p store --tests` to apply 3 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.24s
+     Running unittests src/lib.rs (target/debug/build/store/518427c0d482c43d/out/store-518427c0d482c43d)
+
+running 103 tests
+test dispatch_io::tests::tmux_routes_through ... ok
+test dispatch_io::tests::unimplemented_environments_fail_with_explicit_error ... ok
+test dispatch_io::tests::unknown_executor_names_are_rejected ... ok
+test kb::tests::init_never_overwrites_an_existing_kb ... ok
+test kb::tests::read_is_none_when_kb_absent_and_search_is_quiet ... ok
+test kb::tests::init_seeds_five_mandatory_sections_from_readme ... ok
+test ledger::tests::advanced_clean_is_completed ... ok
+test ledger::tests::advanced_dirty_is_partial ... ok
+test kb::tests::lesson_and_decision_append_and_search_finds_them ... ok
+test ledger::tests::case_sensitive_head_compare ... ok
+test ledger::migration_tests::failed_migration_rolls_back_version_and_ddl ... ok
+test ledger::tests::completed_self_check_lands_done_without_review ... ok
+test ledger::tests::completed_adversarial_enters_review_with_pending_event ... ok
+test ledger::tests::bounced_dispatch_reclassifies_on_next_verdict ... ok
+test ledger::tests::completed_user_verify_enters_review_and_flags_it ... ok
+test ledger::tests::dashboard_lists_newest_first_and_capped ... ok
+test ledger::tests::executor_defaults_to_tmux_for_unregistered_seats ... ok
+test ledger::tests::ingest_completes_inflight ... ok
+test ledger::tests::ingest_without_dispatch_is_untracked_but_recorded ... ok
+test ledger::tests::memory_delete_reports_whether_row_existed ... ok
+test ledger::tests::memory_list_filters_by_seat_and_tag ... ok
+test ledger::tests::memory_list_orders_by_updated_desc_and_limits ... ok
+test ledger::tests::memory_put_get_roundtrip ... ok
+test ledger::tests::dispatch_payload_columns_carry_declared_trio_and_null_for_legacy ... ok
+test ledger::tests::memory_put_upsert_overwrites_and_keeps_created_at ... ok
+test ledger::tests::memory_seat_counts_aggregate_per_seat ... ok
+test ledger::tests::no_baseline_is_untracked ... ok
+test ledger::tests::observational_event_does_not_close_dispatch ... ok
+test ledger::tests::pane_died_event_is_observational ... ok
+test ledger::tests::presence_upsert_and_filter_roundtrip ... ok
+test ledger::tests::progress_counts_by_outcome ... ok
+test ledger::migration_tests::legacy_metaless_db_migrates_without_duplicate_column_errors ... ok
+test ledger::tests::review_faces_reject_non_review_states ... ok
+test ledger::tests::review_fail_bounces_reopens_and_records_reason ... ok
+test ledger::tests::review_fail_twice_escalates_to_orchestrator ... ok
+test ledger::tests::review_pass_records_evidence_and_done ... ok
+test ledger::tests::review_list_and_counts_surface_the_backlog ... ok
+test iroh::tests::pin_get_list_roundtrip ... ok
+test ledger::migration_tests::migrate_is_idempotent ... ok
+test iroh::tests::gate_and_host_lookup_by_endpoint_id ... ok
+test ledger::tests::unchanged_clean_is_no_progress ... ok
+test ledger::tests::unchanged_dirty_is_stalled ... ok
+test loadsample::tests::gate_config_defaults_flow_through_decide ... ok
+test ledger::migration_tests::history_records_every_migration ... ok
+test iroh::tests::heartbeat_only_refreshes_an_exact_pinned_match ... ok
+test ledger::migration_tests::legacy_baseline_db_gains_missing_columns_and_backfills ... ok
+test notify::tests::body_falls_back_to_epoch_when_ts_is_out_of_range ... ok
+test notify::tests::body_names_the_host_and_wall_clock ... ok
+test notify::tests::push_args_carry_title_body_and_url ... ok
+test ledger::tests::review_pass_without_evidence_is_refused ... ok
+test iroh::tests::legacy_unpinned_rows_are_not_trust ... ok
+test ledger::tests::set_executor_roundtrip_creates_and_updates_rows ... ok
+test ledger::migration_tests::downgrade_is_refused ... ok
+test ledger::tests::review_stale_alerts_fire_once_per_dispatch ... ok
+test ledger::tests::set_executor_rejects_unknown_environment_names ... ok
+test ledger::migration_tests::fresh_db_reaches_latest_version ... ok
+test ledger::tests::migration_v10_adds_queue_requires_column ... ok
+test ledger::tests::migration_v13_marks_heartbeat_written_rows_unpinned ... ok
+test ledger::tests::migration_v9_adds_payload_columns ... ok
+test queue::tests::aging_moves_a_two_hour_waited_pri4_ahead_of_fresh_pri3 ... ok
+test loadsample::tests::record_keeps_latest_gate_and_recent_window ... ok
+test oplog::tests::db_row_stays_tiny_for_huge_output ... ok
+test loadsample::tests::retention_purges_old_raw_and_rollup_stays ... ok
+test loadsample::tests::table_face_reads_latest_per_host ... ok
+test queue::tests::concurrent_claim_takes_each_job_exactly_once ... ok
+test queue::tests::archive_moves_terminal_rows_and_stats_sums_both_tables ... ok
+test queue::tests::done_requires_evidence_and_owner ... ok
+test queue::tests::fail_only_by_owner_or_dispatcher ... ok
+test queue::tests::heartbeat_keeps_claim_alive ... ok
+test queue::tests::legacy_row_without_brief_falls_back_to_the_file ... ok
+test queue::tests::list_filters_by_status ... ok
+test oplog::tests::list_filters_by_host_and_kind ... ok
+test oplog::tests::read_log_missing_is_none_not_error ... ok
+test queue::tests::requeue_after_dispatch_failure_dead_letters_at_cap ... ok
+test queue::tests::reclaim_returns_stale_claim_then_dead_letters ... ok
+test queue::tests::release_waiting_keeps_the_job_queued_without_attempt_penalty ... ok
+test queue::tests::review_fail_rejects_a_done_attempt ... ok
+test queue::tests::running_and_active_counts_track_slots ... ok
+test resources::tests::claim_missing_device_fails ... ok
+test resources::tests::kind_roundtrip ... ok
+test resources::tests::claim_only_when_online_and_free ... ok
+test resources::tests::query_by_caps_needs_full_coverage ... ok
+test resources::tests::register_upserts_caps_without_touching_occupancy ... ok
+test resources::tests::release_is_idempotent ... ok
+test resources::tests::set_caps_updates_only_that_cell ... ok
+test queue::tests::submit_always_succeeds_and_clamps_priority ... ok
+test resources::tests::summarize_renders_one_line_facts ... ok
+test queue::tests::self_check_task_lands_done_directly ... ok
+test resources::tests::upsert_and_query ... ok
+test resources::tests::upsert_overwrites_detail ... ok
+test queue::tests::skipped_is_terminal_and_excluded_from_active_counts ... ok
+test queue::tests::submit_parses_requires_header_into_the_row ... ok
+test queue::tests::submit_inlines_the_body_and_dedup_collapses_in_flight ... ok
+test queue_snapshot::tests::interrupted_dump_leaves_previous_snapshot_complete ... ok
+test oplog::tests::record_then_list_roundtrip ... ok
+test queue_snapshot::tests::snapshot_roundtrips_rows_and_inline_briefs ... ok
+test queue_snapshot::tests::snapshot_tick_gates_on_time_and_writes ... ok
+test watch::tests::ensure_is_idempotent_and_preserves_counters ... ok
+test watch::tests::observe_head_resets_stall_and_state ... ok
+test watch::tests::get_missing_is_none_and_delete_cleans ... ok
+test oplog::tests::unparseable_note_degrades_without_panicking ... ok
+test queue_snapshot::tests::deep_corruption_renames_aside_and_rebuilds ... ok
+test queue_snapshot::tests::corrupt_main_recovers_from_snapshot ... ok
+
+test result: ok. 103 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.68s
+
+rc=0
+### run 8 22:40:24
+warning: unused import: `AgentKind`
+ --> crates/core/src/dispatcher.rs:8:31
+  |
+8 | use crate::agent::{agent_for, AgentKind, Delivery};
+  |                               ^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `serde::Serialize`
+ --> crates/core/src/verdict.rs:5:5
+  |
+5 | use serde::Serialize;
+  |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Context`
+  --> crates/core/src/workdir.rs:10:14
+   |
+10 | use anyhow::{Context, Result};
+   |              ^^^^^^^
+
+warning: variable `timed_out` is assigned to, but never used
+   --> crates/core/src/hostexec.rs:309:9
+    |
+309 |     let mut timed_out = false;
+    |         ^^^^^^^^^^^^^
+    |
+    = note: consider using `_timed_out` instead
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `timed_out` is never read
+   --> crates/core/src/hostexec.rs:327:21
+    |
+327 |                     timed_out = true;
+    |                     ^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `attempt`
+  --> crates/core/src/singleinstance.rs:18:9
+   |
+18 |     for attempt in 0..2 {
+   |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_attempt`
+
+warning: `fleetd-core` (lib) generated 6 warnings (run `cargo fix --lib -p fleetd-core` to apply 4 suggestions)
+warning: unused import: `self`
+ --> crates/store/src/dispatch_io.rs:5:26
+  |
+5 | use fleetd_core::agent::{self, agent_for};
+  |                          ^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `task_text`
+ --> crates/store/src/dispatch_io.rs:6:60
+  |
+6 | use fleetd_core::dispatcher::{decide, execute, gates_pass, task_text, Decision};
+  |                                                            ^^^^^^^^^
+
+warning: unused variable: `s`
+   --> crates/store/src/queue.rs:740:14
+    |
+740 |         Some(s) => (
+    |              ^ help: if this is intentional, prefix it with an underscore: `_s`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `store` (lib test) generated 3 warnings (run `cargo fix --lib -p store --tests` to apply 3 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.24s
+     Running unittests src/lib.rs (target/debug/build/store/518427c0d482c43d/out/store-518427c0d482c43d)
+
+running 103 tests
+test dispatch_io::tests::tmux_routes_through ... ok
+test dispatch_io::tests::unknown_executor_names_are_rejected ... ok
+test dispatch_io::tests::unimplemented_environments_fail_with_explicit_error ... ok
+test kb::tests::init_never_overwrites_an_existing_kb ... ok
+test kb::tests::read_is_none_when_kb_absent_and_search_is_quiet ... ok
+test kb::tests::init_seeds_five_mandatory_sections_from_readme ... ok
+test ledger::tests::advanced_clean_is_completed ... ok
+test kb::tests::lesson_and_decision_append_and_search_finds_them ... ok
+test ledger::tests::advanced_dirty_is_partial ... ok
+test ledger::tests::case_sensitive_head_compare ... ok
+test ledger::migration_tests::failed_migration_rolls_back_version_and_ddl ... ok
+test ledger::tests::completed_self_check_lands_done_without_review ... ok
+test ledger::tests::completed_adversarial_enters_review_with_pending_event ... ok
+test ledger::tests::bounced_dispatch_reclassifies_on_next_verdict ... ok
+test ledger::tests::completed_user_verify_enters_review_and_flags_it ... ok
+test ledger::tests::dashboard_lists_newest_first_and_capped ... ok
+test ledger::tests::executor_defaults_to_tmux_for_unregistered_seats ... ok
+test ledger::tests::ingest_completes_inflight ... ok
+test ledger::tests::ingest_without_dispatch_is_untracked_but_recorded ... ok
+test ledger::tests::memory_delete_reports_whether_row_existed ... ok
+test ledger::tests::memory_list_filters_by_seat_and_tag ... ok
+test ledger::tests::memory_list_orders_by_updated_desc_and_limits ... ok
+test ledger::tests::memory_put_get_roundtrip ... ok
+test ledger::tests::dispatch_payload_columns_carry_declared_trio_and_null_for_legacy ... ok
+test ledger::tests::memory_put_upsert_overwrites_and_keeps_created_at ... ok
+test ledger::tests::memory_seat_counts_aggregate_per_seat ... ok
+test ledger::tests::no_baseline_is_untracked ... ok
+test ledger::tests::observational_event_does_not_close_dispatch ... ok
+test ledger::tests::pane_died_event_is_observational ... ok
+test ledger::tests::presence_upsert_and_filter_roundtrip ... ok
+test ledger::migration_tests::legacy_metaless_db_migrates_without_duplicate_column_errors ... ok
+test ledger::tests::progress_counts_by_outcome ... ok
+test ledger::tests::review_faces_reject_non_review_states ... ok
+test ledger::tests::review_fail_bounces_reopens_and_records_reason ... ok
+test ledger::tests::review_list_and_counts_surface_the_backlog ... ok
+test ledger::tests::review_fail_twice_escalates_to_orchestrator ... ok
+test ledger::migration_tests::fresh_db_reaches_latest_version ... ok
+test ledger::migration_tests::history_records_every_migration ... ok
+test ledger::tests::review_pass_without_evidence_is_refused ... ok
+test ledger::tests::review_pass_records_evidence_and_done ... ok
+test ledger::tests::unchanged_clean_is_no_progress ... ok
+test ledger::tests::unchanged_dirty_is_stalled ... ok
+test iroh::tests::gate_and_host_lookup_by_endpoint_id ... ok
+test loadsample::tests::gate_config_defaults_flow_through_decide ... ok
+test ledger::migration_tests::downgrade_is_refused ... ok
+test iroh::tests::heartbeat_only_refreshes_an_exact_pinned_match ... ok
+test notify::tests::body_falls_back_to_epoch_when_ts_is_out_of_range ... ok
+test notify::tests::body_names_the_host_and_wall_clock ... ok
+test notify::tests::push_args_carry_title_body_and_url ... ok
+test iroh::tests::legacy_unpinned_rows_are_not_trust ... ok
+test ledger::migration_tests::migrate_is_idempotent ... ok
+test ledger::tests::set_executor_rejects_unknown_environment_names ... ok
+test ledger::tests::review_stale_alerts_fire_once_per_dispatch ... ok
+test iroh::tests::pin_get_list_roundtrip ... ok
+test ledger::migration_tests::legacy_baseline_db_gains_missing_columns_and_backfills ... ok
+test ledger::tests::set_executor_roundtrip_creates_and_updates_rows ... ok
+test ledger::tests::migration_v10_adds_queue_requires_column ... ok
+test ledger::tests::migration_v9_adds_payload_columns ... ok
+test ledger::tests::migration_v13_marks_heartbeat_written_rows_unpinned ... ok
+test loadsample::tests::table_face_reads_latest_per_host ... ok
+test loadsample::tests::record_keeps_latest_gate_and_recent_window ... ok
+test oplog::tests::db_row_stays_tiny_for_huge_output ... ok
+test loadsample::tests::retention_purges_old_raw_and_rollup_stays ... ok
+test queue::tests::concurrent_claim_takes_each_job_exactly_once ... ok
+test queue::tests::aging_moves_a_two_hour_waited_pri4_ahead_of_fresh_pri3 ... ok
+test queue::tests::archive_moves_terminal_rows_and_stats_sums_both_tables ... ok
+test queue::tests::done_requires_evidence_and_owner ... ok
+test queue::tests::fail_only_by_owner_or_dispatcher ... ok
+test queue::tests::heartbeat_keeps_claim_alive ... ok
+test queue::tests::legacy_row_without_brief_falls_back_to_the_file ... ok
+test queue::tests::list_filters_by_status ... ok
+test queue::tests::reclaim_returns_stale_claim_then_dead_letters ... ok
+test oplog::tests::list_filters_by_host_and_kind ... ok
+test oplog::tests::read_log_missing_is_none_not_error ... ok
+test queue::tests::release_waiting_keeps_the_job_queued_without_attempt_penalty ... ok
+test queue::tests::review_fail_rejects_a_done_attempt ... ok
+test queue::tests::requeue_after_dispatch_failure_dead_letters_at_cap ... ok
+test resources::tests::claim_missing_device_fails ... ok
+test queue::tests::running_and_active_counts_track_slots ... ok
+test resources::tests::kind_roundtrip ... ok
+test resources::tests::query_by_caps_needs_full_coverage ... ok
+test resources::tests::claim_only_when_online_and_free ... ok
+test resources::tests::register_upserts_caps_without_touching_occupancy ... ok
+test queue::tests::self_check_task_lands_done_directly ... ok
+test resources::tests::release_is_idempotent ... ok
+test queue::tests::skipped_is_terminal_and_excluded_from_active_counts ... ok
+test resources::tests::set_caps_updates_only_that_cell ... ok
+test resources::tests::upsert_and_query ... ok
+test resources::tests::summarize_renders_one_line_facts ... ok
+test resources::tests::upsert_overwrites_detail ... ok
+test queue::tests::submit_always_succeeds_and_clamps_priority ... ok
+test queue::tests::submit_parses_requires_header_into_the_row ... ok
+test queue::tests::submit_inlines_the_body_and_dedup_collapses_in_flight ... ok
+test oplog::tests::record_then_list_roundtrip ... ok
+test queue_snapshot::tests::interrupted_dump_leaves_previous_snapshot_complete ... ok
+test queue_snapshot::tests::snapshot_roundtrips_rows_and_inline_briefs ... ok
+test queue_snapshot::tests::snapshot_tick_gates_on_time_and_writes ... ok
+test watch::tests::ensure_is_idempotent_and_preserves_counters ... ok
+test watch::tests::get_missing_is_none_and_delete_cleans ... ok
+test watch::tests::observe_head_resets_stall_and_state ... ok
+test oplog::tests::unparseable_note_degrades_without_panicking ... ok
+test queue_snapshot::tests::deep_corruption_renames_aside_and_rebuilds ... ok
+test queue_snapshot::tests::corrupt_main_recovers_from_snapshot ... ok
+
+test result: ok. 103 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.68s
+
+rc=0
+### run 9 22:40:25
+warning: unused import: `AgentKind`
+ --> crates/core/src/dispatcher.rs:8:31
+  |
+8 | use crate::agent::{agent_for, AgentKind, Delivery};
+  |                               ^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `serde::Serialize`
+ --> crates/core/src/verdict.rs:5:5
+  |
+5 | use serde::Serialize;
+  |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Context`
+  --> crates/core/src/workdir.rs:10:14
+   |
+10 | use anyhow::{Context, Result};
+   |              ^^^^^^^
+
+warning: variable `timed_out` is assigned to, but never used
+   --> crates/core/src/hostexec.rs:309:9
+    |
+309 |     let mut timed_out = false;
+    |         ^^^^^^^^^^^^^
+    |
+    = note: consider using `_timed_out` instead
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `timed_out` is never read
+   --> crates/core/src/hostexec.rs:327:21
+    |
+327 |                     timed_out = true;
+    |                     ^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `attempt`
+  --> crates/core/src/singleinstance.rs:18:9
+   |
+18 |     for attempt in 0..2 {
+   |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_attempt`
+
+warning: `fleetd-core` (lib) generated 6 warnings (run `cargo fix --lib -p fleetd-core` to apply 4 suggestions)
+warning: unused import: `self`
+ --> crates/store/src/dispatch_io.rs:5:26
+  |
+5 | use fleetd_core::agent::{self, agent_for};
+  |                          ^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `task_text`
+ --> crates/store/src/dispatch_io.rs:6:60
+  |
+6 | use fleetd_core::dispatcher::{decide, execute, gates_pass, task_text, Decision};
+  |                                                            ^^^^^^^^^
+
+warning: unused variable: `s`
+   --> crates/store/src/queue.rs:740:14
+    |
+740 |         Some(s) => (
+    |              ^ help: if this is intentional, prefix it with an underscore: `_s`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `store` (lib test) generated 3 warnings (run `cargo fix --lib -p store --tests` to apply 3 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.22s
+     Running unittests src/lib.rs (target/debug/build/store/518427c0d482c43d/out/store-518427c0d482c43d)
+
+running 103 tests
+test dispatch_io::tests::tmux_routes_through ... ok
+test dispatch_io::tests::unimplemented_environments_fail_with_explicit_error ... ok
+test dispatch_io::tests::unknown_executor_names_are_rejected ... ok
+test kb::tests::init_seeds_five_mandatory_sections_from_readme ... ok
+test kb::tests::init_never_overwrites_an_existing_kb ... ok
+test kb::tests::read_is_none_when_kb_absent_and_search_is_quiet ... ok
+test kb::tests::lesson_and_decision_append_and_search_finds_them ... ok
+test ledger::tests::advanced_clean_is_completed ... ok
+test ledger::tests::advanced_dirty_is_partial ... ok
+test ledger::tests::case_sensitive_head_compare ... ok
+test ledger::migration_tests::failed_migration_rolls_back_version_and_ddl ... ok
+test ledger::tests::completed_self_check_lands_done_without_review ... ok
+test ledger::tests::completed_adversarial_enters_review_with_pending_event ... ok
+test ledger::tests::bounced_dispatch_reclassifies_on_next_verdict ... ok
+test ledger::tests::dashboard_lists_newest_first_and_capped ... ok
+test ledger::tests::completed_user_verify_enters_review_and_flags_it ... ok
+test ledger::tests::executor_defaults_to_tmux_for_unregistered_seats ... ok
+test ledger::tests::ingest_without_dispatch_is_untracked_but_recorded ... ok
+test ledger::tests::memory_delete_reports_whether_row_existed ... ok
+test ledger::tests::ingest_completes_inflight ... ok
+test ledger::tests::memory_list_filters_by_seat_and_tag ... ok
+test ledger::tests::memory_list_orders_by_updated_desc_and_limits ... ok
+test ledger::tests::memory_put_get_roundtrip ... ok
+test ledger::tests::dispatch_payload_columns_carry_declared_trio_and_null_for_legacy ... ok
+test ledger::tests::memory_put_upsert_overwrites_and_keeps_created_at ... ok
+test ledger::tests::memory_seat_counts_aggregate_per_seat ... ok
+test ledger::tests::no_baseline_is_untracked ... ok
+test ledger::tests::observational_event_does_not_close_dispatch ... ok
+test ledger::tests::pane_died_event_is_observational ... ok
+test ledger::tests::presence_upsert_and_filter_roundtrip ... ok
+test ledger::migration_tests::legacy_metaless_db_migrates_without_duplicate_column_errors ... ok
+test ledger::tests::progress_counts_by_outcome ... ok
+test ledger::tests::review_faces_reject_non_review_states ... ok
+test ledger::tests::review_fail_bounces_reopens_and_records_reason ... ok
+test ledger::tests::review_fail_twice_escalates_to_orchestrator ... ok
+test ledger::tests::review_list_and_counts_surface_the_backlog ... ok
+test ledger::tests::review_pass_records_evidence_and_done ... ok
+test ledger::tests::review_pass_without_evidence_is_refused ... ok
+test ledger::migration_tests::legacy_baseline_db_gains_missing_columns_and_backfills ... ok
+test ledger::tests::review_stale_alerts_fire_once_per_dispatch ... ok
+test ledger::tests::unchanged_clean_is_no_progress ... ok
+test ledger::tests::unchanged_dirty_is_stalled ... ok
+test loadsample::tests::gate_config_defaults_flow_through_decide ... ok
+test iroh::tests::gate_and_host_lookup_by_endpoint_id ... ok
+test ledger::migration_tests::downgrade_is_refused ... ok
+test iroh::tests::pin_get_list_roundtrip ... ok
+test notify::tests::body_falls_back_to_epoch_when_ts_is_out_of_range ... ok
+test notify::tests::body_names_the_host_and_wall_clock ... ok
+test iroh::tests::heartbeat_only_refreshes_an_exact_pinned_match ... ok
+test notify::tests::push_args_carry_title_body_and_url ... ok
+test ledger::migration_tests::fresh_db_reaches_latest_version ... ok
+test ledger::migration_tests::migrate_is_idempotent ... ok
+test ledger::migration_tests::history_records_every_migration ... ok
+test iroh::tests::legacy_unpinned_rows_are_not_trust ... ok
+test ledger::tests::set_executor_roundtrip_creates_and_updates_rows ... ok
+test ledger::tests::set_executor_rejects_unknown_environment_names ... ok
+test ledger::tests::migration_v10_adds_queue_requires_column ... ok
+test ledger::tests::migration_v13_marks_heartbeat_written_rows_unpinned ... ok
+test ledger::tests::migration_v9_adds_payload_columns ... ok
+test loadsample::tests::retention_purges_old_raw_and_rollup_stays ... ok
+test queue::tests::aging_moves_a_two_hour_waited_pri4_ahead_of_fresh_pri3 ... ok
+test loadsample::tests::table_face_reads_latest_per_host ... ok
+test queue::tests::concurrent_claim_takes_each_job_exactly_once ... ok
+test loadsample::tests::record_keeps_latest_gate_and_recent_window ... ok
+test oplog::tests::db_row_stays_tiny_for_huge_output ... ok
+test queue::tests::archive_moves_terminal_rows_and_stats_sums_both_tables ... ok
+test queue::tests::heartbeat_keeps_claim_alive ... ok
+test queue::tests::done_requires_evidence_and_owner ... ok
+test queue::tests::fail_only_by_owner_or_dispatcher ... ok
+test queue::tests::legacy_row_without_brief_falls_back_to_the_file ... ok
+test oplog::tests::list_filters_by_host_and_kind ... ok
+test oplog::tests::read_log_missing_is_none_not_error ... ok
+test queue::tests::release_waiting_keeps_the_job_queued_without_attempt_penalty ... ok
+test queue::tests::reclaim_returns_stale_claim_then_dead_letters ... ok
+test queue::tests::requeue_after_dispatch_failure_dead_letters_at_cap ... ok
+test queue::tests::list_filters_by_status ... ok
+test queue::tests::review_fail_rejects_a_done_attempt ... ok
+test queue::tests::running_and_active_counts_track_slots ... ok
+test resources::tests::claim_missing_device_fails ... ok
+test resources::tests::kind_roundtrip ... ok
+test resources::tests::claim_only_when_online_and_free ... ok
+test resources::tests::query_by_caps_needs_full_coverage ... ok
+test resources::tests::register_upserts_caps_without_touching_occupancy ... ok
+test resources::tests::release_is_idempotent ... ok
+test resources::tests::set_caps_updates_only_that_cell ... ok
+test queue::tests::skipped_is_terminal_and_excluded_from_active_counts ... ok
+test queue::tests::self_check_task_lands_done_directly ... ok
+test resources::tests::upsert_and_query ... ok
+test resources::tests::upsert_overwrites_detail ... ok
+test resources::tests::summarize_renders_one_line_facts ... ok
+test queue::tests::submit_always_succeeds_and_clamps_priority ... ok
+test queue::tests::submit_inlines_the_body_and_dedup_collapses_in_flight ... ok
+test queue::tests::submit_parses_requires_header_into_the_row ... ok
+test queue_snapshot::tests::snapshot_tick_gates_on_time_and_writes ... ok
+test oplog::tests::record_then_list_roundtrip ... ok
+test queue_snapshot::tests::interrupted_dump_leaves_previous_snapshot_complete ... ok
+test queue_snapshot::tests::snapshot_roundtrips_rows_and_inline_briefs ... ok
+test watch::tests::ensure_is_idempotent_and_preserves_counters ... ok
+test watch::tests::observe_head_resets_stall_and_state ... ok
+test watch::tests::get_missing_is_none_and_delete_cleans ... ok
+test oplog::tests::unparseable_note_degrades_without_panicking ... ok
+test queue_snapshot::tests::deep_corruption_renames_aside_and_rebuilds ... ok
+test queue_snapshot::tests::corrupt_main_recovers_from_snapshot ... ok
+
+test result: ok. 103 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.70s
+
+rc=0
+### run 10 22:40:26
+warning: unused import: `AgentKind`
+ --> crates/core/src/dispatcher.rs:8:31
+  |
+8 | use crate::agent::{agent_for, AgentKind, Delivery};
+  |                               ^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `serde::Serialize`
+ --> crates/core/src/verdict.rs:5:5
+  |
+5 | use serde::Serialize;
+  |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Context`
+  --> crates/core/src/workdir.rs:10:14
+   |
+10 | use anyhow::{Context, Result};
+   |              ^^^^^^^
+
+warning: variable `timed_out` is assigned to, but never used
+   --> crates/core/src/hostexec.rs:309:9
+    |
+309 |     let mut timed_out = false;
+    |         ^^^^^^^^^^^^^
+    |
+    = note: consider using `_timed_out` instead
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `timed_out` is never read
+   --> crates/core/src/hostexec.rs:327:21
+    |
+327 |                     timed_out = true;
+    |                     ^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `attempt`
+  --> crates/core/src/singleinstance.rs:18:9
+   |
+18 |     for attempt in 0..2 {
+   |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_attempt`
+
+warning: `fleetd-core` (lib) generated 6 warnings (run `cargo fix --lib -p fleetd-core` to apply 4 suggestions)
+warning: unused import: `self`
+ --> crates/store/src/dispatch_io.rs:5:26
+  |
+5 | use fleetd_core::agent::{self, agent_for};
+  |                          ^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `task_text`
+ --> crates/store/src/dispatch_io.rs:6:60
+  |
+6 | use fleetd_core::dispatcher::{decide, execute, gates_pass, task_text, Decision};
+  |                                                            ^^^^^^^^^
+
+warning: unused variable: `s`
+   --> crates/store/src/queue.rs:740:14
+    |
+740 |         Some(s) => (
+    |              ^ help: if this is intentional, prefix it with an underscore: `_s`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `store` (lib test) generated 3 warnings (run `cargo fix --lib -p store --tests` to apply 3 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.25s
+     Running unittests src/lib.rs (target/debug/build/store/518427c0d482c43d/out/store-518427c0d482c43d)
+
+running 103 tests
+test dispatch_io::tests::tmux_routes_through ... ok
+test dispatch_io::tests::unknown_executor_names_are_rejected ... ok
+test dispatch_io::tests::unimplemented_environments_fail_with_explicit_error ... ok
+test kb::tests::init_never_overwrites_an_existing_kb ... ok
+test kb::tests::read_is_none_when_kb_absent_and_search_is_quiet ... ok
+test kb::tests::init_seeds_five_mandatory_sections_from_readme ... ok
+test ledger::tests::advanced_clean_is_completed ... ok
+test ledger::tests::advanced_dirty_is_partial ... ok
+test kb::tests::lesson_and_decision_append_and_search_finds_them ... ok
+test ledger::tests::case_sensitive_head_compare ... ok
+test ledger::migration_tests::failed_migration_rolls_back_version_and_ddl ... ok
+test ledger::tests::completed_adversarial_enters_review_with_pending_event ... ok
+test ledger::tests::completed_self_check_lands_done_without_review ... ok
+test ledger::tests::bounced_dispatch_reclassifies_on_next_verdict ... ok
+test ledger::tests::completed_user_verify_enters_review_and_flags_it ... ok
+test ledger::tests::dashboard_lists_newest_first_and_capped ... ok
+test ledger::tests::executor_defaults_to_tmux_for_unregistered_seats ... ok
+test ledger::tests::ingest_completes_inflight ... ok
+test ledger::tests::ingest_without_dispatch_is_untracked_but_recorded ... ok
+test ledger::tests::memory_delete_reports_whether_row_existed ... ok
+test ledger::tests::memory_list_orders_by_updated_desc_and_limits ... ok
+test ledger::tests::memory_put_get_roundtrip ... ok
+test ledger::tests::memory_list_filters_by_seat_and_tag ... ok
+test ledger::tests::dispatch_payload_columns_carry_declared_trio_and_null_for_legacy ... ok
+test ledger::tests::memory_put_upsert_overwrites_and_keeps_created_at ... ok
+test ledger::tests::memory_seat_counts_aggregate_per_seat ... ok
+test ledger::tests::no_baseline_is_untracked ... ok
+test ledger::tests::observational_event_does_not_close_dispatch ... ok
+test ledger::tests::pane_died_event_is_observational ... ok
+test ledger::tests::presence_upsert_and_filter_roundtrip ... ok
+test ledger::tests::progress_counts_by_outcome ... ok
+test ledger::migration_tests::legacy_metaless_db_migrates_without_duplicate_column_errors ... ok
+test ledger::tests::review_faces_reject_non_review_states ... ok
+test ledger::tests::review_fail_twice_escalates_to_orchestrator ... ok
+test ledger::tests::review_fail_bounces_reopens_and_records_reason ... ok
+test ledger::tests::review_list_and_counts_surface_the_backlog ... ok
+test ledger::tests::review_pass_records_evidence_and_done ... ok
+test ledger::tests::review_stale_alerts_fire_once_per_dispatch ... ok
+test ledger::tests::review_pass_without_evidence_is_refused ... ok
+test iroh::tests::legacy_unpinned_rows_are_not_trust ... ok
+test ledger::tests::unchanged_clean_is_no_progress ... ok
+test ledger::tests::unchanged_dirty_is_stalled ... ok
+test loadsample::tests::gate_config_defaults_flow_through_decide ... ok
+test ledger::migration_tests::legacy_baseline_db_gains_missing_columns_and_backfills ... ok
+test ledger::migration_tests::migrate_is_idempotent ... ok
+test iroh::tests::gate_and_host_lookup_by_endpoint_id ... ok
+test ledger::migration_tests::history_records_every_migration ... ok
+test ledger::migration_tests::fresh_db_reaches_latest_version ... ok
+test iroh::tests::pin_get_list_roundtrip ... ok
+test iroh::tests::heartbeat_only_refreshes_an_exact_pinned_match ... ok
+test notify::tests::body_falls_back_to_epoch_when_ts_is_out_of_range ... ok
+test notify::tests::body_names_the_host_and_wall_clock ... ok
+test notify::tests::push_args_carry_title_body_and_url ... ok
+test ledger::tests::set_executor_rejects_unknown_environment_names ... ok
+test ledger::migration_tests::downgrade_is_refused ... ok
+test ledger::tests::set_executor_roundtrip_creates_and_updates_rows ... ok
+test ledger::tests::migration_v10_adds_queue_requires_column ... ok
+test ledger::tests::migration_v9_adds_payload_columns ... ok
+test ledger::tests::migration_v13_marks_heartbeat_written_rows_unpinned ... ok
+test loadsample::tests::record_keeps_latest_gate_and_recent_window ... ok
+test oplog::tests::db_row_stays_tiny_for_huge_output ... ok
+test oplog::tests::read_log_missing_is_none_not_error ... ok
+test loadsample::tests::retention_purges_old_raw_and_rollup_stays ... ok
+test queue::tests::concurrent_claim_takes_each_job_exactly_once ... ok
+test loadsample::tests::table_face_reads_latest_per_host ... ok
+test queue::tests::aging_moves_a_two_hour_waited_pri4_ahead_of_fresh_pri3 ... ok
+test queue::tests::archive_moves_terminal_rows_and_stats_sums_both_tables ... ok
+test queue::tests::done_requires_evidence_and_owner ... ok
+test queue::tests::heartbeat_keeps_claim_alive ... ok
+test queue::tests::fail_only_by_owner_or_dispatcher ... ok
+test queue::tests::legacy_row_without_brief_falls_back_to_the_file ... ok
+test queue::tests::list_filters_by_status ... ok
+test oplog::tests::list_filters_by_host_and_kind ... ok
+test queue::tests::reclaim_returns_stale_claim_then_dead_letters ... ok
+test queue::tests::release_waiting_keeps_the_job_queued_without_attempt_penalty ... ok
+test queue::tests::requeue_after_dispatch_failure_dead_letters_at_cap ... ok
+test queue::tests::review_fail_rejects_a_done_attempt ... ok
+test resources::tests::claim_missing_device_fails ... ok
+test queue::tests::running_and_active_counts_track_slots ... ok
+test resources::tests::kind_roundtrip ... ok
+test resources::tests::claim_only_when_online_and_free ... ok
+test resources::tests::query_by_caps_needs_full_coverage ... ok
+test queue::tests::self_check_task_lands_done_directly ... ok
+test resources::tests::release_is_idempotent ... ok
+test resources::tests::register_upserts_caps_without_touching_occupancy ... ok
+test resources::tests::set_caps_updates_only_that_cell ... ok
+test queue::tests::skipped_is_terminal_and_excluded_from_active_counts ... ok
+test resources::tests::upsert_overwrites_detail ... ok
+test resources::tests::summarize_renders_one_line_facts ... ok
+test resources::tests::upsert_and_query ... ok
+test queue::tests::submit_inlines_the_body_and_dedup_collapses_in_flight ... ok
+test queue::tests::submit_always_succeeds_and_clamps_priority ... ok
+test oplog::tests::record_then_list_roundtrip ... ok
+test queue::tests::submit_parses_requires_header_into_the_row ... ok
+test queue_snapshot::tests::snapshot_roundtrips_rows_and_inline_briefs ... ok
+test queue_snapshot::tests::snapshot_tick_gates_on_time_and_writes ... ok
+test queue_snapshot::tests::interrupted_dump_leaves_previous_snapshot_complete ... ok
+test watch::tests::get_missing_is_none_and_delete_cleans ... ok
+test watch::tests::observe_head_resets_stall_and_state ... ok
+test watch::tests::ensure_is_idempotent_and_preserves_counters ... ok
+test oplog::tests::unparseable_note_degrades_without_panicking ... ok
+test queue_snapshot::tests::deep_corruption_renames_aside_and_rebuilds ... ok
+test queue_snapshot::tests::corrupt_main_recovers_from_snapshot ... ok
+
+test result: ok. 103 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.67s
+
+rc=0
+### run 11 22:40:27
+warning: unused import: `AgentKind`
+ --> crates/core/src/dispatcher.rs:8:31
+  |
+8 | use crate::agent::{agent_for, AgentKind, Delivery};
+  |                               ^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `serde::Serialize`
+ --> crates/core/src/verdict.rs:5:5
+  |
+5 | use serde::Serialize;
+  |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Context`
+  --> crates/core/src/workdir.rs:10:14
+   |
+10 | use anyhow::{Context, Result};
+   |              ^^^^^^^
+
+warning: variable `timed_out` is assigned to, but never used
+   --> crates/core/src/hostexec.rs:309:9
+    |
+309 |     let mut timed_out = false;
+    |         ^^^^^^^^^^^^^
+    |
+    = note: consider using `_timed_out` instead
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `timed_out` is never read
+   --> crates/core/src/hostexec.rs:327:21
+    |
+327 |                     timed_out = true;
+    |                     ^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `attempt`
+  --> crates/core/src/singleinstance.rs:18:9
+   |
+18 |     for attempt in 0..2 {
+   |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_attempt`
+
+warning: `fleetd-core` (lib) generated 6 warnings (run `cargo fix --lib -p fleetd-core` to apply 4 suggestions)
+warning: unused import: `self`
+ --> crates/store/src/dispatch_io.rs:5:26
+  |
+5 | use fleetd_core::agent::{self, agent_for};
+  |                          ^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `task_text`
+ --> crates/store/src/dispatch_io.rs:6:60
+  |
+6 | use fleetd_core::dispatcher::{decide, execute, gates_pass, task_text, Decision};
+  |                                                            ^^^^^^^^^
+
+warning: unused variable: `s`
+   --> crates/store/src/queue.rs:740:14
+    |
+740 |         Some(s) => (
+    |              ^ help: if this is intentional, prefix it with an underscore: `_s`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `store` (lib test) generated 3 warnings (run `cargo fix --lib -p store --tests` to apply 3 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.21s
+     Running unittests src/lib.rs (target/debug/build/store/518427c0d482c43d/out/store-518427c0d482c43d)
+
+running 103 tests
+test dispatch_io::tests::tmux_routes_through ... ok
+test dispatch_io::tests::unimplemented_environments_fail_with_explicit_error ... ok
+test dispatch_io::tests::unknown_executor_names_are_rejected ... ok
+test kb::tests::read_is_none_when_kb_absent_and_search_is_quiet ... ok
+test kb::tests::init_seeds_five_mandatory_sections_from_readme ... ok
+test kb::tests::init_never_overwrites_an_existing_kb ... ok
+test ledger::tests::advanced_dirty_is_partial ... ok
+test ledger::tests::advanced_clean_is_completed ... ok
+test kb::tests::lesson_and_decision_append_and_search_finds_them ... ok
+test ledger::tests::case_sensitive_head_compare ... ok
+test ledger::migration_tests::failed_migration_rolls_back_version_and_ddl ... ok
+test ledger::tests::completed_adversarial_enters_review_with_pending_event ... ok
+test ledger::tests::completed_self_check_lands_done_without_review ... ok
+test ledger::tests::bounced_dispatch_reclassifies_on_next_verdict ... ok
+test ledger::tests::completed_user_verify_enters_review_and_flags_it ... ok
+test ledger::tests::dashboard_lists_newest_first_and_capped ... ok
+test ledger::tests::executor_defaults_to_tmux_for_unregistered_seats ... ok
+test ledger::tests::ingest_completes_inflight ... ok
+test ledger::tests::memory_delete_reports_whether_row_existed ... ok
+test ledger::tests::ingest_without_dispatch_is_untracked_but_recorded ... ok
+test ledger::tests::memory_list_filters_by_seat_and_tag ... ok
+test ledger::tests::memory_put_get_roundtrip ... ok
+test ledger::tests::memory_list_orders_by_updated_desc_and_limits ... ok
+test ledger::tests::dispatch_payload_columns_carry_declared_trio_and_null_for_legacy ... ok
+test ledger::tests::memory_put_upsert_overwrites_and_keeps_created_at ... ok
+test ledger::tests::memory_seat_counts_aggregate_per_seat ... ok
+test ledger::tests::no_baseline_is_untracked ... ok
+test ledger::tests::observational_event_does_not_close_dispatch ... ok
+test ledger::tests::pane_died_event_is_observational ... ok
+test ledger::tests::presence_upsert_and_filter_roundtrip ... ok
+test ledger::tests::progress_counts_by_outcome ... ok
+test ledger::tests::review_faces_reject_non_review_states ... ok
+test ledger::migration_tests::legacy_metaless_db_migrates_without_duplicate_column_errors ... ok
+test ledger::tests::review_fail_bounces_reopens_and_records_reason ... ok
+test ledger::tests::review_fail_twice_escalates_to_orchestrator ... ok
+test ledger::tests::review_pass_records_evidence_and_done ... ok
+test ledger::tests::review_list_and_counts_surface_the_backlog ... ok
+test iroh::tests::gate_and_host_lookup_by_endpoint_id ... ok
+test ledger::tests::review_pass_without_evidence_is_refused ... ok
+test iroh::tests::heartbeat_only_refreshes_an_exact_pinned_match ... ok
+test ledger::tests::unchanged_clean_is_no_progress ... ok
+test ledger::tests::unchanged_dirty_is_stalled ... ok
+test loadsample::tests::gate_config_defaults_flow_through_decide ... ok
+test ledger::migration_tests::migrate_is_idempotent ... ok
+test ledger::migration_tests::fresh_db_reaches_latest_version ... ok
+test ledger::tests::review_stale_alerts_fire_once_per_dispatch ... ok
+test notify::tests::body_falls_back_to_epoch_when_ts_is_out_of_range ... ok
+test notify::tests::body_names_the_host_and_wall_clock ... ok
+test notify::tests::push_args_carry_title_body_and_url ... ok
+test ledger::migration_tests::downgrade_is_refused ... ok
+test ledger::tests::set_executor_rejects_unknown_environment_names ... ok
+test iroh::tests::pin_get_list_roundtrip ... ok
+test ledger::tests::set_executor_roundtrip_creates_and_updates_rows ... ok
+test iroh::tests::legacy_unpinned_rows_are_not_trust ... ok
+test ledger::migration_tests::history_records_every_migration ... ok
+test ledger::migration_tests::legacy_baseline_db_gains_missing_columns_and_backfills ... ok
+test ledger::tests::migration_v10_adds_queue_requires_column ... ok
+test ledger::tests::migration_v9_adds_payload_columns ... ok
+test ledger::tests::migration_v13_marks_heartbeat_written_rows_unpinned ... ok
+test loadsample::tests::record_keeps_latest_gate_and_recent_window ... ok
+test loadsample::tests::retention_purges_old_raw_and_rollup_stays ... ok
+test oplog::tests::db_row_stays_tiny_for_huge_output ... ok
+test loadsample::tests::table_face_reads_latest_per_host ... ok
+test queue::tests::archive_moves_terminal_rows_and_stats_sums_both_tables ... ok
+test queue::tests::concurrent_claim_takes_each_job_exactly_once ... ok
+test queue::tests::aging_moves_a_two_hour_waited_pri4_ahead_of_fresh_pri3 ... ok
+test queue::tests::done_requires_evidence_and_owner ... ok
+test queue::tests::heartbeat_keeps_claim_alive ... ok
+test queue::tests::fail_only_by_owner_or_dispatcher ... ok
+test queue::tests::list_filters_by_status ... ok
+test queue::tests::legacy_row_without_brief_falls_back_to_the_file ... ok
+test oplog::tests::list_filters_by_host_and_kind ... ok
+test oplog::tests::read_log_missing_is_none_not_error ... ok
+test queue::tests::release_waiting_keeps_the_job_queued_without_attempt_penalty ... ok
+test queue::tests::reclaim_returns_stale_claim_then_dead_letters ... ok
+test queue::tests::requeue_after_dispatch_failure_dead_letters_at_cap ... ok
+test queue::tests::review_fail_rejects_a_done_attempt ... ok
+test queue::tests::running_and_active_counts_track_slots ... ok
+test resources::tests::claim_missing_device_fails ... ok
+test resources::tests::kind_roundtrip ... ok
+test resources::tests::claim_only_when_online_and_free ... ok
+test resources::tests::query_by_caps_needs_full_coverage ... ok
+test queue::tests::self_check_task_lands_done_directly ... ok
+test resources::tests::register_upserts_caps_without_touching_occupancy ... ok
+test resources::tests::release_is_idempotent ... ok
+test resources::tests::set_caps_updates_only_that_cell ... ok
+test resources::tests::summarize_renders_one_line_facts ... ok
+test resources::tests::upsert_and_query ... ok
+test queue::tests::skipped_is_terminal_and_excluded_from_active_counts ... ok
+test resources::tests::upsert_overwrites_detail ... ok
+test queue::tests::submit_always_succeeds_and_clamps_priority ... ok
+test oplog::tests::record_then_list_roundtrip ... ok
+test queue::tests::submit_inlines_the_body_and_dedup_collapses_in_flight ... ok
+test queue::tests::submit_parses_requires_header_into_the_row ... ok
+test queue_snapshot::tests::snapshot_tick_gates_on_time_and_writes ... ok
+test queue_snapshot::tests::interrupted_dump_leaves_previous_snapshot_complete ... ok
+test queue_snapshot::tests::snapshot_roundtrips_rows_and_inline_briefs ... ok
+test watch::tests::get_missing_is_none_and_delete_cleans ... ok
+test watch::tests::observe_head_resets_stall_and_state ... ok
+test watch::tests::ensure_is_idempotent_and_preserves_counters ... ok
+test oplog::tests::unparseable_note_degrades_without_panicking ... ok
+test queue_snapshot::tests::deep_corruption_renames_aside_and_rebuilds ... ok
+test queue_snapshot::tests::corrupt_main_recovers_from_snapshot ... ok
+
+test result: ok. 103 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.69s
+
+rc=0
+### run 12 22:40:28
+warning: unused import: `AgentKind`
+ --> crates/core/src/dispatcher.rs:8:31
+  |
+8 | use crate::agent::{agent_for, AgentKind, Delivery};
+  |                               ^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `serde::Serialize`
+ --> crates/core/src/verdict.rs:5:5
+  |
+5 | use serde::Serialize;
+  |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Context`
+  --> crates/core/src/workdir.rs:10:14
+   |
+10 | use anyhow::{Context, Result};
+   |              ^^^^^^^
+
+warning: variable `timed_out` is assigned to, but never used
+   --> crates/core/src/hostexec.rs:309:9
+    |
+309 |     let mut timed_out = false;
+    |         ^^^^^^^^^^^^^
+    |
+    = note: consider using `_timed_out` instead
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `timed_out` is never read
+   --> crates/core/src/hostexec.rs:327:21
+    |
+327 |                     timed_out = true;
+    |                     ^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `attempt`
+  --> crates/core/src/singleinstance.rs:18:9
+   |
+18 |     for attempt in 0..2 {
+   |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_attempt`
+
+warning: `fleetd-core` (lib) generated 6 warnings (run `cargo fix --lib -p fleetd-core` to apply 4 suggestions)
+warning: unused import: `self`
+ --> crates/store/src/dispatch_io.rs:5:26
+  |
+5 | use fleetd_core::agent::{self, agent_for};
+  |                          ^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `task_text`
+ --> crates/store/src/dispatch_io.rs:6:60
+  |
+6 | use fleetd_core::dispatcher::{decide, execute, gates_pass, task_text, Decision};
+  |                                                            ^^^^^^^^^
+
+warning: unused variable: `s`
+   --> crates/store/src/queue.rs:740:14
+    |
+740 |         Some(s) => (
+    |              ^ help: if this is intentional, prefix it with an underscore: `_s`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `store` (lib test) generated 3 warnings (run `cargo fix --lib -p store --tests` to apply 3 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.21s
+     Running unittests src/lib.rs (target/debug/build/store/518427c0d482c43d/out/store-518427c0d482c43d)
+
+running 103 tests
+test dispatch_io::tests::unknown_executor_names_are_rejected ... ok
+test dispatch_io::tests::unimplemented_environments_fail_with_explicit_error ... ok
+test dispatch_io::tests::tmux_routes_through ... ok
+test kb::tests::init_never_overwrites_an_existing_kb ... ok
+test kb::tests::read_is_none_when_kb_absent_and_search_is_quiet ... ok
+test kb::tests::init_seeds_five_mandatory_sections_from_readme ... ok
+test ledger::tests::advanced_clean_is_completed ... ok
+test ledger::tests::advanced_dirty_is_partial ... ok
+test ledger::tests::case_sensitive_head_compare ... ok
+test kb::tests::lesson_and_decision_append_and_search_finds_them ... ok
+test ledger::migration_tests::failed_migration_rolls_back_version_and_ddl ... ok
+test ledger::tests::completed_adversarial_enters_review_with_pending_event ... ok
+test ledger::tests::completed_self_check_lands_done_without_review ... ok
+test ledger::tests::bounced_dispatch_reclassifies_on_next_verdict ... ok
+test ledger::tests::completed_user_verify_enters_review_and_flags_it ... ok
+test ledger::tests::executor_defaults_to_tmux_for_unregistered_seats ... ok
+test ledger::tests::dashboard_lists_newest_first_and_capped ... ok
+test ledger::tests::ingest_completes_inflight ... ok
+test ledger::tests::ingest_without_dispatch_is_untracked_but_recorded ... ok
+test ledger::tests::memory_delete_reports_whether_row_existed ... ok
+test ledger::tests::memory_list_filters_by_seat_and_tag ... ok
+test ledger::tests::memory_list_orders_by_updated_desc_and_limits ... ok
+test ledger::tests::memory_put_get_roundtrip ... ok
+test ledger::tests::dispatch_payload_columns_carry_declared_trio_and_null_for_legacy ... ok
+test ledger::tests::memory_put_upsert_overwrites_and_keeps_created_at ... ok
+test ledger::tests::memory_seat_counts_aggregate_per_seat ... ok
+test ledger::tests::no_baseline_is_untracked ... ok
+test ledger::tests::observational_event_does_not_close_dispatch ... ok
+test ledger::tests::pane_died_event_is_observational ... ok
+test ledger::tests::presence_upsert_and_filter_roundtrip ... ok
+test ledger::migration_tests::legacy_metaless_db_migrates_without_duplicate_column_errors ... ok
+test ledger::tests::progress_counts_by_outcome ... ok
+test ledger::tests::review_faces_reject_non_review_states ... ok
+test ledger::tests::review_fail_bounces_reopens_and_records_reason ... ok
+test ledger::tests::review_list_and_counts_surface_the_backlog ... ok
+test ledger::tests::review_fail_twice_escalates_to_orchestrator ... ok
+test ledger::tests::review_pass_records_evidence_and_done ... ok
+test ledger::tests::review_pass_without_evidence_is_refused ... ok
+test ledger::migration_tests::downgrade_is_refused ... ok
+test iroh::tests::gate_and_host_lookup_by_endpoint_id ... ok
+test ledger::tests::unchanged_clean_is_no_progress ... ok
+test ledger::tests::unchanged_dirty_is_stalled ... ok
+test loadsample::tests::gate_config_defaults_flow_through_decide ... ok
+test iroh::tests::legacy_unpinned_rows_are_not_trust ... ok
+test ledger::migration_tests::migrate_is_idempotent ... ok
+test ledger::tests::set_executor_rejects_unknown_environment_names ... ok
+test notify::tests::body_falls_back_to_epoch_when_ts_is_out_of_range ... ok
+test notify::tests::body_names_the_host_and_wall_clock ... ok
+test notify::tests::push_args_carry_title_body_and_url ... ok
+test iroh::tests::heartbeat_only_refreshes_an_exact_pinned_match ... ok
+test ledger::tests::review_stale_alerts_fire_once_per_dispatch ... ok
+test ledger::migration_tests::history_records_every_migration ... ok
+test ledger::migration_tests::fresh_db_reaches_latest_version ... ok
+test ledger::tests::set_executor_roundtrip_creates_and_updates_rows ... ok
+test iroh::tests::pin_get_list_roundtrip ... ok
+test ledger::migration_tests::legacy_baseline_db_gains_missing_columns_and_backfills ... ok
+test ledger::tests::migration_v13_marks_heartbeat_written_rows_unpinned ... ok
+test ledger::tests::migration_v10_adds_queue_requires_column ... ok
+test ledger::tests::migration_v9_adds_payload_columns ... ok
+test loadsample::tests::record_keeps_latest_gate_and_recent_window ... ok
+test loadsample::tests::table_face_reads_latest_per_host ... ok
+test loadsample::tests::retention_purges_old_raw_and_rollup_stays ... ok
+test oplog::tests::db_row_stays_tiny_for_huge_output ... ok
+test queue::tests::concurrent_claim_takes_each_job_exactly_once ... ok
+test queue::tests::archive_moves_terminal_rows_and_stats_sums_both_tables ... ok
+test queue::tests::aging_moves_a_two_hour_waited_pri4_ahead_of_fresh_pri3 ... ok
+test queue::tests::done_requires_evidence_and_owner ... ok
+test queue::tests::heartbeat_keeps_claim_alive ... ok
+test queue::tests::fail_only_by_owner_or_dispatcher ... ok
+test queue::tests::reclaim_returns_stale_claim_then_dead_letters ... ok
+test queue::tests::legacy_row_without_brief_falls_back_to_the_file ... ok
+test oplog::tests::list_filters_by_host_and_kind ... ok
+test queue::tests::list_filters_by_status ... ok
+test queue::tests::release_waiting_keeps_the_job_queued_without_attempt_penalty ... ok
+test queue::tests::requeue_after_dispatch_failure_dead_letters_at_cap ... ok
+test queue::tests::review_fail_rejects_a_done_attempt ... ok
+test queue::tests::running_and_active_counts_track_slots ... ok
+test resources::tests::claim_missing_device_fails ... ok
+test resources::tests::claim_only_when_online_and_free ... ok
+test resources::tests::kind_roundtrip ... ok
+test resources::tests::query_by_caps_needs_full_coverage ... ok
+test queue::tests::self_check_task_lands_done_directly ... ok
+test resources::tests::register_upserts_caps_without_touching_occupancy ... ok
+test resources::tests::release_is_idempotent ... ok
+test queue::tests::submit_always_succeeds_and_clamps_priority ... ok
+test resources::tests::set_caps_updates_only_that_cell ... ok
+test queue::tests::skipped_is_terminal_and_excluded_from_active_counts ... ok
+test resources::tests::upsert_and_query ... ok
+test resources::tests::summarize_renders_one_line_facts ... ok
+test resources::tests::upsert_overwrites_detail ... ok
+test oplog::tests::record_then_list_roundtrip ... ok
+test oplog::tests::read_log_missing_is_none_not_error ... ok
+test queue::tests::submit_inlines_the_body_and_dedup_collapses_in_flight ... ok
+test queue::tests::submit_parses_requires_header_into_the_row ... ok
+test queue_snapshot::tests::interrupted_dump_leaves_previous_snapshot_complete ... ok
+test queue_snapshot::tests::snapshot_roundtrips_rows_and_inline_briefs ... ok
+test queue_snapshot::tests::snapshot_tick_gates_on_time_and_writes ... ok
+test watch::tests::ensure_is_idempotent_and_preserves_counters ... ok
+test watch::tests::observe_head_resets_stall_and_state ... ok
+test watch::tests::get_missing_is_none_and_delete_cleans ... ok
+test oplog::tests::unparseable_note_degrades_without_panicking ... ok
+test queue_snapshot::tests::deep_corruption_renames_aside_and_rebuilds ... ok
+test queue_snapshot::tests::corrupt_main_recovers_from_snapshot ... ok
+
+test result: ok. 103 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.66s
+
+rc=0
+### run 13 22:40:28
+warning: unused import: `AgentKind`
+ --> crates/core/src/dispatcher.rs:8:31
+  |
+8 | use crate::agent::{agent_for, AgentKind, Delivery};
+  |                               ^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `serde::Serialize`
+ --> crates/core/src/verdict.rs:5:5
+  |
+5 | use serde::Serialize;
+  |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Context`
+  --> crates/core/src/workdir.rs:10:14
+   |
+10 | use anyhow::{Context, Result};
+   |              ^^^^^^^
+
+warning: variable `timed_out` is assigned to, but never used
+   --> crates/core/src/hostexec.rs:309:9
+    |
+309 |     let mut timed_out = false;
+    |         ^^^^^^^^^^^^^
+    |
+    = note: consider using `_timed_out` instead
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `timed_out` is never read
+   --> crates/core/src/hostexec.rs:327:21
+    |
+327 |                     timed_out = true;
+    |                     ^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `attempt`
+  --> crates/core/src/singleinstance.rs:18:9
+   |
+18 |     for attempt in 0..2 {
+   |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_attempt`
+
+warning: `fleetd-core` (lib) generated 6 warnings (run `cargo fix --lib -p fleetd-core` to apply 4 suggestions)
+warning: unused import: `self`
+ --> crates/store/src/dispatch_io.rs:5:26
+  |
+5 | use fleetd_core::agent::{self, agent_for};
+  |                          ^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `task_text`
+ --> crates/store/src/dispatch_io.rs:6:60
+  |
+6 | use fleetd_core::dispatcher::{decide, execute, gates_pass, task_text, Decision};
+  |                                                            ^^^^^^^^^
+
+warning: unused variable: `s`
+   --> crates/store/src/queue.rs:740:14
+    |
+740 |         Some(s) => (
+    |              ^ help: if this is intentional, prefix it with an underscore: `_s`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `store` (lib test) generated 3 warnings (run `cargo fix --lib -p store --tests` to apply 3 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.24s
+     Running unittests src/lib.rs (target/debug/build/store/518427c0d482c43d/out/store-518427c0d482c43d)
+
+running 103 tests
+test dispatch_io::tests::tmux_routes_through ... ok
+test dispatch_io::tests::unknown_executor_names_are_rejected ... ok
+test dispatch_io::tests::unimplemented_environments_fail_with_explicit_error ... ok
+test kb::tests::init_never_overwrites_an_existing_kb ... ok
+test kb::tests::read_is_none_when_kb_absent_and_search_is_quiet ... ok
+test kb::tests::init_seeds_five_mandatory_sections_from_readme ... ok
+test ledger::tests::advanced_clean_is_completed ... ok
+test ledger::tests::advanced_dirty_is_partial ... ok
+test ledger::tests::case_sensitive_head_compare ... ok
+test kb::tests::lesson_and_decision_append_and_search_finds_them ... ok
+test ledger::migration_tests::failed_migration_rolls_back_version_and_ddl ... ok
+test ledger::tests::completed_adversarial_enters_review_with_pending_event ... ok
+test ledger::tests::completed_self_check_lands_done_without_review ... ok
+test ledger::tests::bounced_dispatch_reclassifies_on_next_verdict ... ok
+test ledger::tests::completed_user_verify_enters_review_and_flags_it ... ok
+test ledger::tests::dashboard_lists_newest_first_and_capped ... ok
+test ledger::tests::executor_defaults_to_tmux_for_unregistered_seats ... ok
+test ledger::tests::ingest_completes_inflight ... ok
+test ledger::tests::memory_delete_reports_whether_row_existed ... ok
+test ledger::tests::ingest_without_dispatch_is_untracked_but_recorded ... ok
+test ledger::tests::memory_list_filters_by_seat_and_tag ... ok
+test ledger::tests::memory_list_orders_by_updated_desc_and_limits ... ok
+test ledger::tests::memory_put_get_roundtrip ... ok
+test ledger::tests::dispatch_payload_columns_carry_declared_trio_and_null_for_legacy ... ok
+test ledger::tests::memory_put_upsert_overwrites_and_keeps_created_at ... ok
+test ledger::tests::memory_seat_counts_aggregate_per_seat ... ok
+test ledger::tests::no_baseline_is_untracked ... ok
+test ledger::tests::observational_event_does_not_close_dispatch ... ok
+test ledger::tests::pane_died_event_is_observational ... ok
+test ledger::tests::presence_upsert_and_filter_roundtrip ... ok
+test ledger::migration_tests::legacy_metaless_db_migrates_without_duplicate_column_errors ... ok
+test ledger::tests::progress_counts_by_outcome ... ok
+test ledger::tests::review_fail_bounces_reopens_and_records_reason ... ok
+test ledger::tests::review_faces_reject_non_review_states ... ok
+test iroh::tests::heartbeat_only_refreshes_an_exact_pinned_match ... ok
+test ledger::tests::review_fail_twice_escalates_to_orchestrator ... ok
+test ledger::tests::review_list_and_counts_surface_the_backlog ... ok
+test ledger::migration_tests::downgrade_is_refused ... ok
+test iroh::tests::pin_get_list_roundtrip ... ok
+test iroh::tests::legacy_unpinned_rows_are_not_trust ... ok
+test ledger::tests::unchanged_clean_is_no_progress ... ok
+test ledger::tests::review_pass_records_evidence_and_done ... ok
+test ledger::tests::review_pass_without_evidence_is_refused ... ok
+test ledger::tests::unchanged_dirty_is_stalled ... ok
+test loadsample::tests::gate_config_defaults_flow_through_decide ... ok
+test ledger::migration_tests::fresh_db_reaches_latest_version ... ok
+test notify::tests::body_falls_back_to_epoch_when_ts_is_out_of_range ... ok
+test notify::tests::body_names_the_host_and_wall_clock ... ok
+test notify::tests::push_args_carry_title_body_and_url ... ok
+test ledger::tests::set_executor_rejects_unknown_environment_names ... ok
+test ledger::tests::review_stale_alerts_fire_once_per_dispatch ... ok
+test ledger::migration_tests::history_records_every_migration ... ok
+test iroh::tests::gate_and_host_lookup_by_endpoint_id ... ok
+test ledger::migration_tests::legacy_baseline_db_gains_missing_columns_and_backfills ... ok
+test ledger::tests::set_executor_roundtrip_creates_and_updates_rows ... ok
+test ledger::migration_tests::migrate_is_idempotent ... ok
+test ledger::tests::migration_v13_marks_heartbeat_written_rows_unpinned ... ok
+test ledger::tests::migration_v10_adds_queue_requires_column ... ok
+test ledger::tests::migration_v9_adds_payload_columns ... ok
+test oplog::tests::db_row_stays_tiny_for_huge_output ... ok
+test loadsample::tests::record_keeps_latest_gate_and_recent_window ... ok
+test loadsample::tests::retention_purges_old_raw_and_rollup_stays ... ok
+test queue::tests::concurrent_claim_takes_each_job_exactly_once ... ok
+test loadsample::tests::table_face_reads_latest_per_host ... ok
+test queue::tests::aging_moves_a_two_hour_waited_pri4_ahead_of_fresh_pri3 ... ok
+test queue::tests::archive_moves_terminal_rows_and_stats_sums_both_tables ... ok
+test queue::tests::heartbeat_keeps_claim_alive ... ok
+test queue::tests::done_requires_evidence_and_owner ... ok
+test queue::tests::fail_only_by_owner_or_dispatcher ... ok
+test queue::tests::legacy_row_without_brief_falls_back_to_the_file ... ok
+test oplog::tests::list_filters_by_host_and_kind ... ok
+test oplog::tests::read_log_missing_is_none_not_error ... ok
+test queue::tests::release_waiting_keeps_the_job_queued_without_attempt_penalty ... ok
+test queue::tests::reclaim_returns_stale_claim_then_dead_letters ... ok
+test queue::tests::list_filters_by_status ... ok
+test queue::tests::requeue_after_dispatch_failure_dead_letters_at_cap ... ok
+test queue::tests::review_fail_rejects_a_done_attempt ... ok
+test queue::tests::running_and_active_counts_track_slots ... ok
+test resources::tests::claim_missing_device_fails ... ok
+test resources::tests::kind_roundtrip ... ok
+test resources::tests::claim_only_when_online_and_free ... ok
+test resources::tests::query_by_caps_needs_full_coverage ... ok
+test resources::tests::register_upserts_caps_without_touching_occupancy ... ok
+test resources::tests::release_is_idempotent ... ok
+test resources::tests::set_caps_updates_only_that_cell ... ok
+test resources::tests::summarize_renders_one_line_facts ... ok
+test resources::tests::upsert_and_query ... ok
+test queue::tests::self_check_task_lands_done_directly ... ok
+test resources::tests::upsert_overwrites_detail ... ok
+test queue::tests::skipped_is_terminal_and_excluded_from_active_counts ... ok
+test queue::tests::submit_always_succeeds_and_clamps_priority ... ok
+test queue::tests::submit_parses_requires_header_into_the_row ... ok
+test queue::tests::submit_inlines_the_body_and_dedup_collapses_in_flight ... ok
+test queue_snapshot::tests::snapshot_roundtrips_rows_and_inline_briefs ... ok
+test oplog::tests::record_then_list_roundtrip ... ok
+test queue_snapshot::tests::snapshot_tick_gates_on_time_and_writes ... ok
+test queue_snapshot::tests::interrupted_dump_leaves_previous_snapshot_complete ... ok
+test watch::tests::observe_head_resets_stall_and_state ... ok
+test watch::tests::ensure_is_idempotent_and_preserves_counters ... ok
+test watch::tests::get_missing_is_none_and_delete_cleans ... ok
+test oplog::tests::unparseable_note_degrades_without_panicking ... ok
+test queue_snapshot::tests::deep_corruption_renames_aside_and_rebuilds ... ok
+test queue_snapshot::tests::corrupt_main_recovers_from_snapshot ... ok
+
+test result: ok. 103 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.70s
+
+rc=0
+### run 14 22:40:29
+warning: unused import: `AgentKind`
+ --> crates/core/src/dispatcher.rs:8:31
+  |
+8 | use crate::agent::{agent_for, AgentKind, Delivery};
+  |                               ^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `serde::Serialize`
+ --> crates/core/src/verdict.rs:5:5
+  |
+5 | use serde::Serialize;
+  |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Context`
+  --> crates/core/src/workdir.rs:10:14
+   |
+10 | use anyhow::{Context, Result};
+   |              ^^^^^^^
+
+warning: variable `timed_out` is assigned to, but never used
+   --> crates/core/src/hostexec.rs:309:9
+    |
+309 |     let mut timed_out = false;
+    |         ^^^^^^^^^^^^^
+    |
+    = note: consider using `_timed_out` instead
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `timed_out` is never read
+   --> crates/core/src/hostexec.rs:327:21
+    |
+327 |                     timed_out = true;
+    |                     ^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `attempt`
+  --> crates/core/src/singleinstance.rs:18:9
+   |
+18 |     for attempt in 0..2 {
+   |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_attempt`
+
+warning: `fleetd-core` (lib) generated 6 warnings (run `cargo fix --lib -p fleetd-core` to apply 4 suggestions)
+warning: unused import: `self`
+ --> crates/store/src/dispatch_io.rs:5:26
+  |
+5 | use fleetd_core::agent::{self, agent_for};
+  |                          ^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `task_text`
+ --> crates/store/src/dispatch_io.rs:6:60
+  |
+6 | use fleetd_core::dispatcher::{decide, execute, gates_pass, task_text, Decision};
+  |                                                            ^^^^^^^^^
+
+warning: unused variable: `s`
+   --> crates/store/src/queue.rs:740:14
+    |
+740 |         Some(s) => (
+    |              ^ help: if this is intentional, prefix it with an underscore: `_s`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `store` (lib test) generated 3 warnings (run `cargo fix --lib -p store --tests` to apply 3 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.28s
+     Running unittests src/lib.rs (target/debug/build/store/518427c0d482c43d/out/store-518427c0d482c43d)
+
+running 103 tests
+test dispatch_io::tests::tmux_routes_through ... ok
+test dispatch_io::tests::unimplemented_environments_fail_with_explicit_error ... ok
+test dispatch_io::tests::unknown_executor_names_are_rejected ... ok
+test kb::tests::read_is_none_when_kb_absent_and_search_is_quiet ... ok
+test kb::tests::init_never_overwrites_an_existing_kb ... ok
+test kb::tests::init_seeds_five_mandatory_sections_from_readme ... ok
+test kb::tests::lesson_and_decision_append_and_search_finds_them ... ok
+test ledger::tests::advanced_clean_is_completed ... ok
+test ledger::tests::advanced_dirty_is_partial ... ok
+test ledger::tests::case_sensitive_head_compare ... ok
+test ledger::migration_tests::failed_migration_rolls_back_version_and_ddl ... ok
+test ledger::tests::completed_adversarial_enters_review_with_pending_event ... ok
+test ledger::tests::completed_self_check_lands_done_without_review ... ok
+test ledger::tests::bounced_dispatch_reclassifies_on_next_verdict ... ok
+test ledger::tests::completed_user_verify_enters_review_and_flags_it ... ok
+test ledger::tests::dashboard_lists_newest_first_and_capped ... ok
+test ledger::tests::executor_defaults_to_tmux_for_unregistered_seats ... ok
+test ledger::tests::ingest_completes_inflight ... ok
+test ledger::tests::ingest_without_dispatch_is_untracked_but_recorded ... ok
+test ledger::tests::memory_delete_reports_whether_row_existed ... ok
+test ledger::tests::memory_list_filters_by_seat_and_tag ... ok
+test ledger::tests::memory_list_orders_by_updated_desc_and_limits ... ok
+test ledger::tests::memory_put_get_roundtrip ... ok
+test ledger::tests::memory_put_upsert_overwrites_and_keeps_created_at ... ok
+test ledger::tests::dispatch_payload_columns_carry_declared_trio_and_null_for_legacy ... ok
+test ledger::tests::memory_seat_counts_aggregate_per_seat ... ok
+test ledger::tests::no_baseline_is_untracked ... ok
+test ledger::tests::observational_event_does_not_close_dispatch ... ok
+test ledger::tests::pane_died_event_is_observational ... ok
+test ledger::tests::presence_upsert_and_filter_roundtrip ... ok
+test ledger::tests::progress_counts_by_outcome ... ok
+test ledger::tests::review_faces_reject_non_review_states ... ok
+test ledger::migration_tests::legacy_metaless_db_migrates_without_duplicate_column_errors ... ok
+test ledger::tests::review_fail_bounces_reopens_and_records_reason ... ok
+test ledger::tests::review_fail_twice_escalates_to_orchestrator ... ok
+test ledger::tests::review_list_and_counts_surface_the_backlog ... ok
+test ledger::tests::review_pass_records_evidence_and_done ... ok
+test ledger::migration_tests::history_records_every_migration ... ok
+test ledger::tests::review_pass_without_evidence_is_refused ... ok
+test iroh::tests::legacy_unpinned_rows_are_not_trust ... ok
+test iroh::tests::pin_get_list_roundtrip ... ok
+test ledger::tests::unchanged_clean_is_no_progress ... ok
+test ledger::tests::unchanged_dirty_is_stalled ... ok
+test loadsample::tests::gate_config_defaults_flow_through_decide ... ok
+test ledger::migration_tests::migrate_is_idempotent ... ok
+test iroh::tests::heartbeat_only_refreshes_an_exact_pinned_match ... ok
+test notify::tests::body_falls_back_to_epoch_when_ts_is_out_of_range ... ok
+test notify::tests::body_names_the_host_and_wall_clock ... ok
+test notify::tests::push_args_carry_title_body_and_url ... ok
+test ledger::tests::review_stale_alerts_fire_once_per_dispatch ... ok
+test ledger::tests::set_executor_roundtrip_creates_and_updates_rows ... ok
+test iroh::tests::gate_and_host_lookup_by_endpoint_id ... ok
+test ledger::migration_tests::downgrade_is_refused ... ok
+test ledger::migration_tests::fresh_db_reaches_latest_version ... ok
+test ledger::tests::set_executor_rejects_unknown_environment_names ... ok
+test ledger::migration_tests::legacy_baseline_db_gains_missing_columns_and_backfills ... ok
+test ledger::tests::migration_v10_adds_queue_requires_column ... ok
+test ledger::tests::migration_v9_adds_payload_columns ... ok
+test ledger::tests::migration_v13_marks_heartbeat_written_rows_unpinned ... ok
+test loadsample::tests::retention_purges_old_raw_and_rollup_stays ... ok
+test loadsample::tests::table_face_reads_latest_per_host ... ok
+test oplog::tests::db_row_stays_tiny_for_huge_output ... ok
+test loadsample::tests::record_keeps_latest_gate_and_recent_window ... ok
+test queue::tests::archive_moves_terminal_rows_and_stats_sums_both_tables ... ok
+test queue::tests::aging_moves_a_two_hour_waited_pri4_ahead_of_fresh_pri3 ... ok
+test queue::tests::concurrent_claim_takes_each_job_exactly_once ... ok
+test queue::tests::fail_only_by_owner_or_dispatcher ... ok
+test queue::tests::done_requires_evidence_and_owner ... ok
+test queue::tests::heartbeat_keeps_claim_alive ... ok
+test queue::tests::release_waiting_keeps_the_job_queued_without_attempt_penalty ... ok
+test queue::tests::reclaim_returns_stale_claim_then_dead_letters ... ok
+test oplog::tests::list_filters_by_host_and_kind ... ok
+test oplog::tests::read_log_missing_is_none_not_error ... ok
+test queue::tests::list_filters_by_status ... ok
+test queue::tests::legacy_row_without_brief_falls_back_to_the_file ... ok
+test queue::tests::requeue_after_dispatch_failure_dead_letters_at_cap ... ok
+test queue::tests::running_and_active_counts_track_slots ... ok
+test queue::tests::review_fail_rejects_a_done_attempt ... ok
+test resources::tests::claim_missing_device_fails ... ok
+test resources::tests::kind_roundtrip ... ok
+test resources::tests::claim_only_when_online_and_free ... ok
+test resources::tests::query_by_caps_needs_full_coverage ... ok
+test resources::tests::register_upserts_caps_without_touching_occupancy ... ok
+test resources::tests::release_is_idempotent ... ok
+test queue::tests::skipped_is_terminal_and_excluded_from_active_counts ... ok
+test queue::tests::self_check_task_lands_done_directly ... ok
+test resources::tests::set_caps_updates_only_that_cell ... ok
+test queue::tests::submit_always_succeeds_and_clamps_priority ... ok
+test resources::tests::summarize_renders_one_line_facts ... ok
+test resources::tests::upsert_and_query ... ok
+test resources::tests::upsert_overwrites_detail ... ok
+test queue::tests::submit_inlines_the_body_and_dedup_collapses_in_flight ... ok
+test queue::tests::submit_parses_requires_header_into_the_row ... ok
+test oplog::tests::record_then_list_roundtrip ... ok
+test queue_snapshot::tests::interrupted_dump_leaves_previous_snapshot_complete ... ok
+test queue_snapshot::tests::snapshot_tick_gates_on_time_and_writes ... ok
+test queue_snapshot::tests::snapshot_roundtrips_rows_and_inline_briefs ... ok
+test watch::tests::get_missing_is_none_and_delete_cleans ... ok
+test watch::tests::ensure_is_idempotent_and_preserves_counters ... ok
+test watch::tests::observe_head_resets_stall_and_state ... ok
+test oplog::tests::unparseable_note_degrades_without_panicking ... ok
+test queue_snapshot::tests::deep_corruption_renames_aside_and_rebuilds ... ok
+test queue_snapshot::tests::corrupt_main_recovers_from_snapshot ... ok
+
+test result: ok. 103 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.70s
+
+rc=0
+### run 15 22:40:30
+warning: unused import: `AgentKind`
+ --> crates/core/src/dispatcher.rs:8:31
+  |
+8 | use crate::agent::{agent_for, AgentKind, Delivery};
+  |                               ^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `serde::Serialize`
+ --> crates/core/src/verdict.rs:5:5
+  |
+5 | use serde::Serialize;
+  |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Context`
+  --> crates/core/src/workdir.rs:10:14
+   |
+10 | use anyhow::{Context, Result};
+   |              ^^^^^^^
+
+warning: variable `timed_out` is assigned to, but never used
+   --> crates/core/src/hostexec.rs:309:9
+    |
+309 |     let mut timed_out = false;
+    |         ^^^^^^^^^^^^^
+    |
+    = note: consider using `_timed_out` instead
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `timed_out` is never read
+   --> crates/core/src/hostexec.rs:327:21
+    |
+327 |                     timed_out = true;
+    |                     ^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `attempt`
+  --> crates/core/src/singleinstance.rs:18:9
+   |
+18 |     for attempt in 0..2 {
+   |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_attempt`
+
+warning: `fleetd-core` (lib) generated 6 warnings (run `cargo fix --lib -p fleetd-core` to apply 4 suggestions)
+warning: unused import: `self`
+ --> crates/store/src/dispatch_io.rs:5:26
+  |
+5 | use fleetd_core::agent::{self, agent_for};
+  |                          ^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `task_text`
+ --> crates/store/src/dispatch_io.rs:6:60
+  |
+6 | use fleetd_core::dispatcher::{decide, execute, gates_pass, task_text, Decision};
+  |                                                            ^^^^^^^^^
+
+warning: unused variable: `s`
+   --> crates/store/src/queue.rs:740:14
+    |
+740 |         Some(s) => (
+    |              ^ help: if this is intentional, prefix it with an underscore: `_s`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `store` (lib test) generated 3 warnings (run `cargo fix --lib -p store --tests` to apply 3 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.21s
+     Running unittests src/lib.rs (target/debug/build/store/518427c0d482c43d/out/store-518427c0d482c43d)
+
+running 103 tests
+test dispatch_io::tests::tmux_routes_through ... ok
+test dispatch_io::tests::unimplemented_environments_fail_with_explicit_error ... ok
+test dispatch_io::tests::unknown_executor_names_are_rejected ... ok
+test kb::tests::init_never_overwrites_an_existing_kb ... ok
+test kb::tests::init_seeds_five_mandatory_sections_from_readme ... ok
+test kb::tests::read_is_none_when_kb_absent_and_search_is_quiet ... ok
+test ledger::tests::advanced_clean_is_completed ... ok
+test ledger::tests::advanced_dirty_is_partial ... ok
+test kb::tests::lesson_and_decision_append_and_search_finds_them ... ok
+test ledger::tests::case_sensitive_head_compare ... ok
+test ledger::migration_tests::failed_migration_rolls_back_version_and_ddl ... ok
+test ledger::tests::completed_self_check_lands_done_without_review ... ok
+test ledger::tests::completed_adversarial_enters_review_with_pending_event ... ok
+test ledger::tests::bounced_dispatch_reclassifies_on_next_verdict ... ok
+test ledger::tests::completed_user_verify_enters_review_and_flags_it ... ok
+test ledger::tests::executor_defaults_to_tmux_for_unregistered_seats ... ok
+test ledger::tests::dashboard_lists_newest_first_and_capped ... ok
+test ledger::tests::ingest_without_dispatch_is_untracked_but_recorded ... ok
+test ledger::tests::memory_delete_reports_whether_row_existed ... ok
+test ledger::tests::ingest_completes_inflight ... ok
+test ledger::tests::memory_list_filters_by_seat_and_tag ... ok
+test ledger::tests::memory_put_get_roundtrip ... ok
+test ledger::tests::memory_list_orders_by_updated_desc_and_limits ... ok
+test ledger::tests::memory_put_upsert_overwrites_and_keeps_created_at ... ok
+test ledger::tests::memory_seat_counts_aggregate_per_seat ... ok
+test ledger::tests::dispatch_payload_columns_carry_declared_trio_and_null_for_legacy ... ok
+test ledger::tests::no_baseline_is_untracked ... ok
+test ledger::tests::observational_event_does_not_close_dispatch ... ok
+test ledger::tests::pane_died_event_is_observational ... ok
+test ledger::tests::presence_upsert_and_filter_roundtrip ... ok
+test ledger::tests::progress_counts_by_outcome ... ok
+test ledger::tests::review_faces_reject_non_review_states ... ok
+test ledger::migration_tests::legacy_metaless_db_migrates_without_duplicate_column_errors ... ok
+test ledger::tests::review_fail_bounces_reopens_and_records_reason ... ok
+test ledger::tests::review_fail_twice_escalates_to_orchestrator ... ok
+test ledger::tests::review_list_and_counts_surface_the_backlog ... ok
+test iroh::tests::legacy_unpinned_rows_are_not_trust ... ok
+test ledger::tests::review_pass_records_evidence_and_done ... ok
+test ledger::migration_tests::history_records_every_migration ... ok
+test iroh::tests::pin_get_list_roundtrip ... ok
+test ledger::tests::unchanged_clean_is_no_progress ... ok
+test ledger::tests::unchanged_dirty_is_stalled ... ok
+test loadsample::tests::gate_config_defaults_flow_through_decide ... ok
+test ledger::migration_tests::migrate_is_idempotent ... ok
+test iroh::tests::heartbeat_only_refreshes_an_exact_pinned_match ... ok
+test ledger::migration_tests::downgrade_is_refused ... ok
+test iroh::tests::gate_and_host_lookup_by_endpoint_id ... ok
+test notify::tests::body_falls_back_to_epoch_when_ts_is_out_of_range ... ok
+test notify::tests::body_names_the_host_and_wall_clock ... ok
+test notify::tests::push_args_carry_title_body_and_url ... ok
+test ledger::migration_tests::fresh_db_reaches_latest_version ... ok
+test ledger::tests::set_executor_roundtrip_creates_and_updates_rows ... ok
+test ledger::tests::review_pass_without_evidence_is_refused ... ok
+test ledger::migration_tests::legacy_baseline_db_gains_missing_columns_and_backfills ... ok
+test ledger::tests::review_stale_alerts_fire_once_per_dispatch ... ok
+test ledger::tests::set_executor_rejects_unknown_environment_names ... ok
+test ledger::tests::migration_v10_adds_queue_requires_column ... ok
+test ledger::tests::migration_v13_marks_heartbeat_written_rows_unpinned ... ok
+test ledger::tests::migration_v9_adds_payload_columns ... ok
+test queue::tests::concurrent_claim_takes_each_job_exactly_once ... ok
+test loadsample::tests::retention_purges_old_raw_and_rollup_stays ... ok
+test loadsample::tests::table_face_reads_latest_per_host ... ok
+test loadsample::tests::record_keeps_latest_gate_and_recent_window ... ok
+test oplog::tests::db_row_stays_tiny_for_huge_output ... ok
+test queue::tests::archive_moves_terminal_rows_and_stats_sums_both_tables ... ok
+test queue::tests::aging_moves_a_two_hour_waited_pri4_ahead_of_fresh_pri3 ... ok
+test queue::tests::done_requires_evidence_and_owner ... ok
+test queue::tests::fail_only_by_owner_or_dispatcher ... ok
+test queue::tests::heartbeat_keeps_claim_alive ... ok
+test queue::tests::release_waiting_keeps_the_job_queued_without_attempt_penalty ... ok
+test queue::tests::list_filters_by_status ... ok
+test queue::tests::legacy_row_without_brief_falls_back_to_the_file ... ok
+test queue::tests::self_check_task_lands_done_directly ... ok
+test queue::tests::reclaim_returns_stale_claim_then_dead_letters ... ok
+test queue::tests::requeue_after_dispatch_failure_dead_letters_at_cap ... ok
+test queue::tests::review_fail_rejects_a_done_attempt ... ok
+test oplog::tests::list_filters_by_host_and_kind ... ok
+test resources::tests::claim_missing_device_fails ... ok
+test queue::tests::running_and_active_counts_track_slots ... ok
+test resources::tests::kind_roundtrip ... ok
+test queue::tests::skipped_is_terminal_and_excluded_from_active_counts ... ok
+test resources::tests::claim_only_when_online_and_free ... ok
+test resources::tests::query_by_caps_needs_full_coverage ... ok
+test resources::tests::register_upserts_caps_without_touching_occupancy ... ok
+test resources::tests::release_is_idempotent ... ok
+test resources::tests::set_caps_updates_only_that_cell ... ok
+test resources::tests::summarize_renders_one_line_facts ... ok
+test resources::tests::upsert_and_query ... ok
+test queue::tests::submit_always_succeeds_and_clamps_priority ... ok
+test resources::tests::upsert_overwrites_detail ... ok
+test queue::tests::submit_parses_requires_header_into_the_row ... ok
+test queue::tests::submit_inlines_the_body_and_dedup_collapses_in_flight ... ok
+test queue_snapshot::tests::snapshot_tick_gates_on_time_and_writes ... ok
+test queue_snapshot::tests::interrupted_dump_leaves_previous_snapshot_complete ... ok
+test queue_snapshot::tests::snapshot_roundtrips_rows_and_inline_briefs ... ok
+test watch::tests::ensure_is_idempotent_and_preserves_counters ... ok
+test oplog::tests::record_then_list_roundtrip ... ok
+test oplog::tests::read_log_missing_is_none_not_error ... ok
+test watch::tests::observe_head_resets_stall_and_state ... ok
+test watch::tests::get_missing_is_none_and_delete_cleans ... ok
+test queue_snapshot::tests::corrupt_main_recovers_from_snapshot ... ok
+test queue_snapshot::tests::deep_corruption_renames_aside_and_rebuilds ... ok
+test oplog::tests::unparseable_note_degrades_without_panicking ... ok
+
+test result: ok. 103 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.71s
+
+rc=0
+### run 16 22:40:31
+warning: unused import: `AgentKind`
+ --> crates/core/src/dispatcher.rs:8:31
+  |
+8 | use crate::agent::{agent_for, AgentKind, Delivery};
+  |                               ^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `serde::Serialize`
+ --> crates/core/src/verdict.rs:5:5
+  |
+5 | use serde::Serialize;
+  |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Context`
+  --> crates/core/src/workdir.rs:10:14
+   |
+10 | use anyhow::{Context, Result};
+   |              ^^^^^^^
+
+warning: variable `timed_out` is assigned to, but never used
+   --> crates/core/src/hostexec.rs:309:9
+    |
+309 |     let mut timed_out = false;
+    |         ^^^^^^^^^^^^^
+    |
+    = note: consider using `_timed_out` instead
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `timed_out` is never read
+   --> crates/core/src/hostexec.rs:327:21
+    |
+327 |                     timed_out = true;
+    |                     ^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `attempt`
+  --> crates/core/src/singleinstance.rs:18:9
+   |
+18 |     for attempt in 0..2 {
+   |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_attempt`
+
+warning: `fleetd-core` (lib) generated 6 warnings (run `cargo fix --lib -p fleetd-core` to apply 4 suggestions)
+warning: unused import: `self`
+ --> crates/store/src/dispatch_io.rs:5:26
+  |
+5 | use fleetd_core::agent::{self, agent_for};
+  |                          ^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `task_text`
+ --> crates/store/src/dispatch_io.rs:6:60
+  |
+6 | use fleetd_core::dispatcher::{decide, execute, gates_pass, task_text, Decision};
+  |                                                            ^^^^^^^^^
+
+warning: unused variable: `s`
+   --> crates/store/src/queue.rs:740:14
+    |
+740 |         Some(s) => (
+    |              ^ help: if this is intentional, prefix it with an underscore: `_s`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `store` (lib test) generated 3 warnings (run `cargo fix --lib -p store --tests` to apply 3 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.23s
+     Running unittests src/lib.rs (target/debug/build/store/518427c0d482c43d/out/store-518427c0d482c43d)
+
+running 103 tests
+test dispatch_io::tests::tmux_routes_through ... ok
+test dispatch_io::tests::unknown_executor_names_are_rejected ... ok
+test dispatch_io::tests::unimplemented_environments_fail_with_explicit_error ... ok
+test kb::tests::init_never_overwrites_an_existing_kb ... ok
+test kb::tests::read_is_none_when_kb_absent_and_search_is_quiet ... ok
+test kb::tests::init_seeds_five_mandatory_sections_from_readme ... ok
+test ledger::tests::advanced_clean_is_completed ... ok
+test ledger::tests::advanced_dirty_is_partial ... ok
+test ledger::tests::case_sensitive_head_compare ... ok
+test kb::tests::lesson_and_decision_append_and_search_finds_them ... ok
+test ledger::migration_tests::failed_migration_rolls_back_version_and_ddl ... ok
+test ledger::tests::completed_self_check_lands_done_without_review ... ok
+test ledger::tests::completed_adversarial_enters_review_with_pending_event ... ok
+test ledger::tests::bounced_dispatch_reclassifies_on_next_verdict ... ok
+test ledger::tests::completed_user_verify_enters_review_and_flags_it ... ok
+test ledger::tests::dashboard_lists_newest_first_and_capped ... ok
+test ledger::tests::executor_defaults_to_tmux_for_unregistered_seats ... ok
+test ledger::tests::ingest_completes_inflight ... ok
+test ledger::tests::ingest_without_dispatch_is_untracked_but_recorded ... ok
+test ledger::tests::memory_delete_reports_whether_row_existed ... ok
+test ledger::tests::memory_list_filters_by_seat_and_tag ... ok
+test ledger::tests::memory_list_orders_by_updated_desc_and_limits ... ok
+test ledger::tests::memory_put_get_roundtrip ... ok
+test ledger::tests::memory_put_upsert_overwrites_and_keeps_created_at ... ok
+test ledger::tests::dispatch_payload_columns_carry_declared_trio_and_null_for_legacy ... ok
+test ledger::tests::memory_seat_counts_aggregate_per_seat ... ok
+test ledger::tests::no_baseline_is_untracked ... ok
+test ledger::tests::observational_event_does_not_close_dispatch ... ok
+test ledger::tests::pane_died_event_is_observational ... ok
+test ledger::tests::presence_upsert_and_filter_roundtrip ... ok
+test ledger::migration_tests::legacy_metaless_db_migrates_without_duplicate_column_errors ... ok
+test ledger::tests::progress_counts_by_outcome ... ok
+test ledger::tests::review_faces_reject_non_review_states ... ok
+test ledger::tests::review_fail_twice_escalates_to_orchestrator ... ok
+test ledger::tests::review_list_and_counts_surface_the_backlog ... ok
+test ledger::tests::review_pass_records_evidence_and_done ... ok
+test ledger::migration_tests::legacy_baseline_db_gains_missing_columns_and_backfills ... ok
+test iroh::tests::heartbeat_only_refreshes_an_exact_pinned_match ... ok
+test iroh::tests::pin_get_list_roundtrip ... ok
+test ledger::migration_tests::history_records_every_migration ... ok
+test ledger::tests::unchanged_clean_is_no_progress ... ok
+test ledger::tests::unchanged_dirty_is_stalled ... ok
+test ledger::tests::review_pass_without_evidence_is_refused ... ok
+test loadsample::tests::gate_config_defaults_flow_through_decide ... ok
+test ledger::tests::review_fail_bounces_reopens_and_records_reason ... ok
+test iroh::tests::gate_and_host_lookup_by_endpoint_id ... ok
+test notify::tests::body_falls_back_to_epoch_when_ts_is_out_of_range ... ok
+test notify::tests::body_names_the_host_and_wall_clock ... ok
+test notify::tests::push_args_carry_title_body_and_url ... ok
+test ledger::migration_tests::migrate_is_idempotent ... ok
+test iroh::tests::legacy_unpinned_rows_are_not_trust ... ok
+test ledger::tests::set_executor_roundtrip_creates_and_updates_rows ... ok
+test ledger::tests::set_executor_rejects_unknown_environment_names ... ok
+test ledger::migration_tests::fresh_db_reaches_latest_version ... ok
+test ledger::tests::review_stale_alerts_fire_once_per_dispatch ... ok
+test ledger::migration_tests::downgrade_is_refused ... ok
+test ledger::tests::migration_v10_adds_queue_requires_column ... ok
+test ledger::tests::migration_v9_adds_payload_columns ... ok
+test ledger::tests::migration_v13_marks_heartbeat_written_rows_unpinned ... ok
+test loadsample::tests::retention_purges_old_raw_and_rollup_stays ... ok
+test loadsample::tests::record_keeps_latest_gate_and_recent_window ... ok
+test oplog::tests::db_row_stays_tiny_for_huge_output ... ok
+test loadsample::tests::table_face_reads_latest_per_host ... ok
+test queue::tests::aging_moves_a_two_hour_waited_pri4_ahead_of_fresh_pri3 ... ok
+test queue::tests::concurrent_claim_takes_each_job_exactly_once ... ok
+test queue::tests::archive_moves_terminal_rows_and_stats_sums_both_tables ... ok
+test queue::tests::done_requires_evidence_and_owner ... ok
+test queue::tests::fail_only_by_owner_or_dispatcher ... ok
+test queue::tests::heartbeat_keeps_claim_alive ... ok
+test queue::tests::list_filters_by_status ... ok
+test queue::tests::legacy_row_without_brief_falls_back_to_the_file ... ok
+test oplog::tests::list_filters_by_host_and_kind ... ok
+test oplog::tests::read_log_missing_is_none_not_error ... ok
+test queue::tests::release_waiting_keeps_the_job_queued_without_attempt_penalty ... ok
+test queue::tests::reclaim_returns_stale_claim_then_dead_letters ... ok
+test queue::tests::requeue_after_dispatch_failure_dead_letters_at_cap ... ok
+test queue::tests::review_fail_rejects_a_done_attempt ... ok
+test resources::tests::claim_missing_device_fails ... ok
+test resources::tests::claim_only_when_online_and_free ... ok
+test resources::tests::kind_roundtrip ... ok
+test queue::tests::self_check_task_lands_done_directly ... ok
+test resources::tests::query_by_caps_needs_full_coverage ... ok
+test resources::tests::register_upserts_caps_without_touching_occupancy ... ok
+test queue::tests::skipped_is_terminal_and_excluded_from_active_counts ... ok
+test queue::tests::submit_always_succeeds_and_clamps_priority ... ok
+test resources::tests::release_is_idempotent ... ok
+test resources::tests::set_caps_updates_only_that_cell ... ok
+test resources::tests::summarize_renders_one_line_facts ... ok
+test resources::tests::upsert_and_query ... ok
+test resources::tests::upsert_overwrites_detail ... ok
+test queue::tests::running_and_active_counts_track_slots ... ok
+test queue::tests::submit_inlines_the_body_and_dedup_collapses_in_flight ... ok
+test queue::tests::submit_parses_requires_header_into_the_row ... ok
+test queue_snapshot::tests::interrupted_dump_leaves_previous_snapshot_complete ... ok
+test oplog::tests::record_then_list_roundtrip ... ok
+test queue_snapshot::tests::snapshot_roundtrips_rows_and_inline_briefs ... ok
+test queue_snapshot::tests::snapshot_tick_gates_on_time_and_writes ... ok
+test watch::tests::ensure_is_idempotent_and_preserves_counters ... ok
+test watch::tests::observe_head_resets_stall_and_state ... ok
+test watch::tests::get_missing_is_none_and_delete_cleans ... ok
+test queue_snapshot::tests::deep_corruption_renames_aside_and_rebuilds ... ok
+test oplog::tests::unparseable_note_degrades_without_panicking ... ok
+test queue_snapshot::tests::corrupt_main_recovers_from_snapshot ... ok
+
+test result: ok. 103 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.68s
+
+rc=0
+### run 17 22:40:32
+warning: unused import: `AgentKind`
+ --> crates/core/src/dispatcher.rs:8:31
+  |
+8 | use crate::agent::{agent_for, AgentKind, Delivery};
+  |                               ^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `serde::Serialize`
+ --> crates/core/src/verdict.rs:5:5
+  |
+5 | use serde::Serialize;
+  |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Context`
+  --> crates/core/src/workdir.rs:10:14
+   |
+10 | use anyhow::{Context, Result};
+   |              ^^^^^^^
+
+warning: variable `timed_out` is assigned to, but never used
+   --> crates/core/src/hostexec.rs:309:9
+    |
+309 |     let mut timed_out = false;
+    |         ^^^^^^^^^^^^^
+    |
+    = note: consider using `_timed_out` instead
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `timed_out` is never read
+   --> crates/core/src/hostexec.rs:327:21
+    |
+327 |                     timed_out = true;
+    |                     ^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `attempt`
+  --> crates/core/src/singleinstance.rs:18:9
+   |
+18 |     for attempt in 0..2 {
+   |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_attempt`
+
+warning: `fleetd-core` (lib) generated 6 warnings (run `cargo fix --lib -p fleetd-core` to apply 4 suggestions)
+warning: unused import: `self`
+ --> crates/store/src/dispatch_io.rs:5:26
+  |
+5 | use fleetd_core::agent::{self, agent_for};
+  |                          ^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `task_text`
+ --> crates/store/src/dispatch_io.rs:6:60
+  |
+6 | use fleetd_core::dispatcher::{decide, execute, gates_pass, task_text, Decision};
+  |                                                            ^^^^^^^^^
+
+warning: unused variable: `s`
+   --> crates/store/src/queue.rs:740:14
+    |
+740 |         Some(s) => (
+    |              ^ help: if this is intentional, prefix it with an underscore: `_s`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `store` (lib test) generated 3 warnings (run `cargo fix --lib -p store --tests` to apply 3 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.31s
+     Running unittests src/lib.rs (target/debug/build/store/518427c0d482c43d/out/store-518427c0d482c43d)
+
+running 103 tests
+test dispatch_io::tests::tmux_routes_through ... ok
+test dispatch_io::tests::unimplemented_environments_fail_with_explicit_error ... ok
+test dispatch_io::tests::unknown_executor_names_are_rejected ... ok
+test kb::tests::init_never_overwrites_an_existing_kb ... ok
+test kb::tests::init_seeds_five_mandatory_sections_from_readme ... ok
+test kb::tests::read_is_none_when_kb_absent_and_search_is_quiet ... ok
+test ledger::tests::advanced_dirty_is_partial ... ok
+test kb::tests::lesson_and_decision_append_and_search_finds_them ... ok
+test ledger::tests::case_sensitive_head_compare ... ok
+test ledger::tests::advanced_clean_is_completed ... ok
+test ledger::migration_tests::failed_migration_rolls_back_version_and_ddl ... ok
+test ledger::tests::completed_adversarial_enters_review_with_pending_event ... ok
+test ledger::tests::bounced_dispatch_reclassifies_on_next_verdict ... ok
+test ledger::tests::completed_self_check_lands_done_without_review ... ok
+test ledger::tests::completed_user_verify_enters_review_and_flags_it ... ok
+test ledger::tests::executor_defaults_to_tmux_for_unregistered_seats ... ok
+test ledger::tests::dashboard_lists_newest_first_and_capped ... ok
+test ledger::tests::ingest_completes_inflight ... ok
+test ledger::tests::ingest_without_dispatch_is_untracked_but_recorded ... ok
+test ledger::tests::memory_delete_reports_whether_row_existed ... ok
+test ledger::tests::memory_list_filters_by_seat_and_tag ... ok
+test ledger::tests::memory_put_get_roundtrip ... ok
+test ledger::tests::memory_list_orders_by_updated_desc_and_limits ... ok
+test ledger::tests::memory_put_upsert_overwrites_and_keeps_created_at ... ok
+test ledger::tests::memory_seat_counts_aggregate_per_seat ... ok
+test ledger::tests::dispatch_payload_columns_carry_declared_trio_and_null_for_legacy ... ok
+test ledger::tests::no_baseline_is_untracked ... ok
+test ledger::tests::observational_event_does_not_close_dispatch ... ok
+test ledger::tests::pane_died_event_is_observational ... ok
+test ledger::migration_tests::legacy_metaless_db_migrates_without_duplicate_column_errors ... ok
+test ledger::tests::presence_upsert_and_filter_roundtrip ... ok
+test ledger::tests::progress_counts_by_outcome ... ok
+test ledger::tests::review_faces_reject_non_review_states ... ok
+test ledger::tests::review_fail_bounces_reopens_and_records_reason ... ok
+test iroh::tests::gate_and_host_lookup_by_endpoint_id ... ok
+test ledger::tests::review_fail_twice_escalates_to_orchestrator ... ok
+test iroh::tests::pin_get_list_roundtrip ... ok
+test iroh::tests::heartbeat_only_refreshes_an_exact_pinned_match ... ok
+test ledger::tests::review_pass_records_evidence_and_done ... ok
+test ledger::tests::review_list_and_counts_surface_the_backlog ... ok
+test ledger::migration_tests::migrate_is_idempotent ... ok
+test ledger::migration_tests::history_records_every_migration ... ok
+test ledger::tests::review_pass_without_evidence_is_refused ... ok
+test ledger::tests::unchanged_clean_is_no_progress ... ok
+test ledger::tests::unchanged_dirty_is_stalled ... ok
+test loadsample::tests::gate_config_defaults_flow_through_decide ... ok
+test notify::tests::body_falls_back_to_epoch_when_ts_is_out_of_range ... ok
+test ledger::tests::review_stale_alerts_fire_once_per_dispatch ... ok
+test notify::tests::body_names_the_host_and_wall_clock ... ok
+test notify::tests::push_args_carry_title_body_and_url ... ok
+test ledger::tests::set_executor_rejects_unknown_environment_names ... ok
+test ledger::tests::set_executor_roundtrip_creates_and_updates_rows ... ok
+test ledger::migration_tests::downgrade_is_refused ... ok
+test ledger::migration_tests::legacy_baseline_db_gains_missing_columns_and_backfills ... ok
+test iroh::tests::legacy_unpinned_rows_are_not_trust ... ok
+test ledger::migration_tests::fresh_db_reaches_latest_version ... ok
+test ledger::tests::migration_v13_marks_heartbeat_written_rows_unpinned ... ok
+test ledger::tests::migration_v10_adds_queue_requires_column ... ok
+test ledger::tests::migration_v9_adds_payload_columns ... ok
+test queue::tests::archive_moves_terminal_rows_and_stats_sums_both_tables ... ok
+test loadsample::tests::table_face_reads_latest_per_host ... ok
+test loadsample::tests::retention_purges_old_raw_and_rollup_stays ... ok
+test queue::tests::concurrent_claim_takes_each_job_exactly_once ... ok
+test loadsample::tests::record_keeps_latest_gate_and_recent_window ... ok
+test oplog::tests::db_row_stays_tiny_for_huge_output ... ok
+test queue::tests::aging_moves_a_two_hour_waited_pri4_ahead_of_fresh_pri3 ... ok
+test queue::tests::done_requires_evidence_and_owner ... ok
+test queue::tests::fail_only_by_owner_or_dispatcher ... ok
+test queue::tests::heartbeat_keeps_claim_alive ... ok
+test queue::tests::legacy_row_without_brief_falls_back_to_the_file ... ok
+test queue::tests::reclaim_returns_stale_claim_then_dead_letters ... ok
+test queue::tests::release_waiting_keeps_the_job_queued_without_attempt_penalty ... ok
+test queue::tests::list_filters_by_status ... ok
+test queue::tests::requeue_after_dispatch_failure_dead_letters_at_cap ... ok
+test queue::tests::review_fail_rejects_a_done_attempt ... ok
+test queue::tests::self_check_task_lands_done_directly ... ok
+test oplog::tests::list_filters_by_host_and_kind ... ok
+test oplog::tests::read_log_missing_is_none_not_error ... ok
+test queue::tests::running_and_active_counts_track_slots ... ok
+test resources::tests::kind_roundtrip ... ok
+test resources::tests::claim_missing_device_fails ... ok
+test resources::tests::claim_only_when_online_and_free ... ok
+test resources::tests::release_is_idempotent ... ok
+test resources::tests::query_by_caps_needs_full_coverage ... ok
+test resources::tests::register_upserts_caps_without_touching_occupancy ... ok
+test resources::tests::set_caps_updates_only_that_cell ... ok
+test resources::tests::summarize_renders_one_line_facts ... ok
+test queue::tests::skipped_is_terminal_and_excluded_from_active_counts ... ok
+test resources::tests::upsert_overwrites_detail ... ok
+test resources::tests::upsert_and_query ... ok
+test queue::tests::submit_always_succeeds_and_clamps_priority ... ok
+test queue::tests::submit_inlines_the_body_and_dedup_collapses_in_flight ... ok
+test queue::tests::submit_parses_requires_header_into_the_row ... ok
+test queue_snapshot::tests::snapshot_roundtrips_rows_and_inline_briefs ... ok
+test queue_snapshot::tests::interrupted_dump_leaves_previous_snapshot_complete ... ok
+test watch::tests::get_missing_is_none_and_delete_cleans ... ok
+test oplog::tests::record_then_list_roundtrip ... ok
+test watch::tests::observe_head_resets_stall_and_state ... ok
+test watch::tests::ensure_is_idempotent_and_preserves_counters ... ok
+test queue_snapshot::tests::snapshot_tick_gates_on_time_and_writes ... ok
+test oplog::tests::unparseable_note_degrades_without_panicking ... ok
+test queue_snapshot::tests::deep_corruption_renames_aside_and_rebuilds ... ok
+test queue_snapshot::tests::corrupt_main_recovers_from_snapshot ... ok
+
+test result: ok. 103 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.69s
+
+rc=0
+### run 18 22:40:33
+warning: unused import: `AgentKind`
+ --> crates/core/src/dispatcher.rs:8:31
+  |
+8 | use crate::agent::{agent_for, AgentKind, Delivery};
+  |                               ^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `serde::Serialize`
+ --> crates/core/src/verdict.rs:5:5
+  |
+5 | use serde::Serialize;
+  |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Context`
+  --> crates/core/src/workdir.rs:10:14
+   |
+10 | use anyhow::{Context, Result};
+   |              ^^^^^^^
+
+warning: variable `timed_out` is assigned to, but never used
+   --> crates/core/src/hostexec.rs:309:9
+    |
+309 |     let mut timed_out = false;
+    |         ^^^^^^^^^^^^^
+    |
+    = note: consider using `_timed_out` instead
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `timed_out` is never read
+   --> crates/core/src/hostexec.rs:327:21
+    |
+327 |                     timed_out = true;
+    |                     ^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `attempt`
+  --> crates/core/src/singleinstance.rs:18:9
+   |
+18 |     for attempt in 0..2 {
+   |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_attempt`
+
+warning: `fleetd-core` (lib) generated 6 warnings (run `cargo fix --lib -p fleetd-core` to apply 4 suggestions)
+warning: unused import: `self`
+ --> crates/store/src/dispatch_io.rs:5:26
+  |
+5 | use fleetd_core::agent::{self, agent_for};
+  |                          ^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `task_text`
+ --> crates/store/src/dispatch_io.rs:6:60
+  |
+6 | use fleetd_core::dispatcher::{decide, execute, gates_pass, task_text, Decision};
+  |                                                            ^^^^^^^^^
+
+warning: unused variable: `s`
+   --> crates/store/src/queue.rs:740:14
+    |
+740 |         Some(s) => (
+    |              ^ help: if this is intentional, prefix it with an underscore: `_s`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `store` (lib test) generated 3 warnings (run `cargo fix --lib -p store --tests` to apply 3 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.35s
+     Running unittests src/lib.rs (target/debug/build/store/518427c0d482c43d/out/store-518427c0d482c43d)
+
+running 103 tests
+test kb::tests::init_seeds_five_mandatory_sections_from_readme ... ok
+test dispatch_io::tests::unimplemented_environments_fail_with_explicit_error ... ok
+test dispatch_io::tests::unknown_executor_names_are_rejected ... ok
+test kb::tests::read_is_none_when_kb_absent_and_search_is_quiet ... ok
+test kb::tests::init_never_overwrites_an_existing_kb ... ok
+test dispatch_io::tests::tmux_routes_through ... ok
+test ledger::tests::advanced_clean_is_completed ... ok
+test kb::tests::lesson_and_decision_append_and_search_finds_them ... ok
+test ledger::tests::case_sensitive_head_compare ... ok
+test ledger::tests::advanced_dirty_is_partial ... ok
+test ledger::migration_tests::failed_migration_rolls_back_version_and_ddl ... ok
+test ledger::tests::completed_self_check_lands_done_without_review ... ok
+test ledger::tests::completed_adversarial_enters_review_with_pending_event ... ok
+test ledger::tests::bounced_dispatch_reclassifies_on_next_verdict ... ok
+test ledger::tests::executor_defaults_to_tmux_for_unregistered_seats ... ok
+test ledger::tests::completed_user_verify_enters_review_and_flags_it ... ok
+test ledger::tests::dashboard_lists_newest_first_and_capped ... ok
+test ledger::tests::ingest_completes_inflight ... ok
+test ledger::tests::ingest_without_dispatch_is_untracked_but_recorded ... ok
+test ledger::tests::memory_delete_reports_whether_row_existed ... ok
+test ledger::tests::memory_list_filters_by_seat_and_tag ... ok
+test ledger::tests::memory_list_orders_by_updated_desc_and_limits ... ok
+test ledger::tests::dispatch_payload_columns_carry_declared_trio_and_null_for_legacy ... ok
+test ledger::tests::memory_put_upsert_overwrites_and_keeps_created_at ... ok
+test ledger::tests::memory_put_get_roundtrip ... ok
+test ledger::tests::memory_seat_counts_aggregate_per_seat ... ok
+test ledger::tests::no_baseline_is_untracked ... ok
+test ledger::tests::observational_event_does_not_close_dispatch ... ok
+test ledger::tests::pane_died_event_is_observational ... ok
+test ledger::tests::presence_upsert_and_filter_roundtrip ... ok
+test ledger::migration_tests::legacy_metaless_db_migrates_without_duplicate_column_errors ... ok
+test ledger::tests::progress_counts_by_outcome ... ok
+test ledger::tests::review_faces_reject_non_review_states ... ok
+test ledger::tests::review_fail_twice_escalates_to_orchestrator ... ok
+test ledger::tests::review_fail_bounces_reopens_and_records_reason ... ok
+test ledger::migration_tests::legacy_baseline_db_gains_missing_columns_and_backfills ... ok
+test ledger::migration_tests::fresh_db_reaches_latest_version ... ok
+test iroh::tests::heartbeat_only_refreshes_an_exact_pinned_match ... ok
+test iroh::tests::gate_and_host_lookup_by_endpoint_id ... ok
+test ledger::tests::set_executor_rejects_unknown_environment_names ... ok
+test ledger::tests::unchanged_clean_is_no_progress ... ok
+test ledger::tests::unchanged_dirty_is_stalled ... ok
+test loadsample::tests::gate_config_defaults_flow_through_decide ... ok
+test ledger::tests::review_list_and_counts_surface_the_backlog ... ok
+test ledger::tests::review_pass_records_evidence_and_done ... ok
+test ledger::tests::set_executor_roundtrip_creates_and_updates_rows ... ok
+test notify::tests::body_falls_back_to_epoch_when_ts_is_out_of_range ... ok
+test notify::tests::body_names_the_host_and_wall_clock ... ok
+test notify::tests::push_args_carry_title_body_and_url ... ok
+test ledger::tests::review_stale_alerts_fire_once_per_dispatch ... ok
+test ledger::tests::review_pass_without_evidence_is_refused ... ok
+test ledger::migration_tests::migrate_is_idempotent ... ok
+test ledger::migration_tests::downgrade_is_refused ... ok
+test ledger::migration_tests::history_records_every_migration ... ok
+test iroh::tests::pin_get_list_roundtrip ... ok
+test iroh::tests::legacy_unpinned_rows_are_not_trust ... ok
+test ledger::tests::migration_v13_marks_heartbeat_written_rows_unpinned ... ok
+test ledger::tests::migration_v10_adds_queue_requires_column ... ok
+test loadsample::tests::retention_purges_old_raw_and_rollup_stays ... ok
+test ledger::tests::migration_v9_adds_payload_columns ... ok
+test loadsample::tests::record_keeps_latest_gate_and_recent_window ... ok
+test oplog::tests::db_row_stays_tiny_for_huge_output ... ok
+test queue::tests::archive_moves_terminal_rows_and_stats_sums_both_tables ... ok
+test loadsample::tests::table_face_reads_latest_per_host ... ok
+test queue::tests::concurrent_claim_takes_each_job_exactly_once ... ok
+test queue::tests::aging_moves_a_two_hour_waited_pri4_ahead_of_fresh_pri3 ... ok
+test queue::tests::fail_only_by_owner_or_dispatcher ... ok
+test queue::tests::done_requires_evidence_and_owner ... ok
+test queue::tests::legacy_row_without_brief_falls_back_to_the_file ... ok
+test queue::tests::heartbeat_keeps_claim_alive ... ok
+test queue::tests::list_filters_by_status ... ok
+test queue::tests::reclaim_returns_stale_claim_then_dead_letters ... ok
+test queue::tests::release_waiting_keeps_the_job_queued_without_attempt_penalty ... ok
+test oplog::tests::list_filters_by_host_and_kind ... ok
+test oplog::tests::read_log_missing_is_none_not_error ... ok
+test queue::tests::review_fail_rejects_a_done_attempt ... ok
+test queue::tests::self_check_task_lands_done_directly ... ok
+test queue::tests::running_and_active_counts_track_slots ... ok
+test resources::tests::claim_missing_device_fails ... ok
+test resources::tests::kind_roundtrip ... ok
+test resources::tests::claim_only_when_online_and_free ... ok
+test queue::tests::requeue_after_dispatch_failure_dead_letters_at_cap ... ok
+test resources::tests::query_by_caps_needs_full_coverage ... ok
+test resources::tests::register_upserts_caps_without_touching_occupancy ... ok
+test resources::tests::release_is_idempotent ... ok
+test queue::tests::skipped_is_terminal_and_excluded_from_active_counts ... ok
+test resources::tests::set_caps_updates_only_that_cell ... ok
+test resources::tests::summarize_renders_one_line_facts ... ok
+test resources::tests::upsert_and_query ... ok
+test resources::tests::upsert_overwrites_detail ... ok
+test queue::tests::submit_always_succeeds_and_clamps_priority ... ok
+test queue::tests::submit_parses_requires_header_into_the_row ... ok
+test queue::tests::submit_inlines_the_body_and_dedup_collapses_in_flight ... ok
+test queue_snapshot::tests::interrupted_dump_leaves_previous_snapshot_complete ... ok
+test oplog::tests::record_then_list_roundtrip ... ok
+test watch::tests::get_missing_is_none_and_delete_cleans ... ok
+test queue_snapshot::tests::snapshot_tick_gates_on_time_and_writes ... ok
+test queue_snapshot::tests::snapshot_roundtrips_rows_and_inline_briefs ... ok
+test watch::tests::observe_head_resets_stall_and_state ... ok
+test watch::tests::ensure_is_idempotent_and_preserves_counters ... ok
+test queue_snapshot::tests::corrupt_main_recovers_from_snapshot ... ok
+test queue_snapshot::tests::deep_corruption_renames_aside_and_rebuilds ... ok
+test oplog::tests::unparseable_note_degrades_without_panicking ... ok
+
+test result: ok. 103 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.75s
+
+rc=0
+### run 19 22:40:35
+warning: unused import: `AgentKind`
+ --> crates/core/src/dispatcher.rs:8:31
+  |
+8 | use crate::agent::{agent_for, AgentKind, Delivery};
+  |                               ^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `serde::Serialize`
+ --> crates/core/src/verdict.rs:5:5
+  |
+5 | use serde::Serialize;
+  |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Context`
+  --> crates/core/src/workdir.rs:10:14
+   |
+10 | use anyhow::{Context, Result};
+   |              ^^^^^^^
+
+warning: variable `timed_out` is assigned to, but never used
+   --> crates/core/src/hostexec.rs:309:9
+    |
+309 |     let mut timed_out = false;
+    |         ^^^^^^^^^^^^^
+    |
+    = note: consider using `_timed_out` instead
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `timed_out` is never read
+   --> crates/core/src/hostexec.rs:327:21
+    |
+327 |                     timed_out = true;
+    |                     ^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `attempt`
+  --> crates/core/src/singleinstance.rs:18:9
+   |
+18 |     for attempt in 0..2 {
+   |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_attempt`
+
+warning: `fleetd-core` (lib) generated 6 warnings (run `cargo fix --lib -p fleetd-core` to apply 4 suggestions)
+warning: unused import: `self`
+ --> crates/store/src/dispatch_io.rs:5:26
+  |
+5 | use fleetd_core::agent::{self, agent_for};
+  |                          ^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `task_text`
+ --> crates/store/src/dispatch_io.rs:6:60
+  |
+6 | use fleetd_core::dispatcher::{decide, execute, gates_pass, task_text, Decision};
+  |                                                            ^^^^^^^^^
+
+warning: unused variable: `s`
+   --> crates/store/src/queue.rs:740:14
+    |
+740 |         Some(s) => (
+    |              ^ help: if this is intentional, prefix it with an underscore: `_s`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `store` (lib test) generated 3 warnings (run `cargo fix --lib -p store --tests` to apply 3 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.37s
+     Running unittests src/lib.rs (target/debug/build/store/518427c0d482c43d/out/store-518427c0d482c43d)
+
+running 103 tests
+test dispatch_io::tests::tmux_routes_through ... ok
+test dispatch_io::tests::unimplemented_environments_fail_with_explicit_error ... ok
+test dispatch_io::tests::unknown_executor_names_are_rejected ... ok
+test kb::tests::init_never_overwrites_an_existing_kb ... ok
+test kb::tests::read_is_none_when_kb_absent_and_search_is_quiet ... ok
+test ledger::tests::advanced_clean_is_completed ... ok
+test kb::tests::init_seeds_five_mandatory_sections_from_readme ... ok
+test ledger::tests::advanced_dirty_is_partial ... ok
+test kb::tests::lesson_and_decision_append_and_search_finds_them ... ok
+test ledger::tests::case_sensitive_head_compare ... ok
+test ledger::migration_tests::failed_migration_rolls_back_version_and_ddl ... ok
+test ledger::tests::completed_self_check_lands_done_without_review ... ok
+test ledger::tests::completed_adversarial_enters_review_with_pending_event ... ok
+test ledger::tests::completed_user_verify_enters_review_and_flags_it ... ok
+test ledger::tests::dashboard_lists_newest_first_and_capped ... ok
+test ledger::tests::bounced_dispatch_reclassifies_on_next_verdict ... ok
+test ledger::tests::ingest_without_dispatch_is_untracked_but_recorded ... ok
+test ledger::tests::ingest_completes_inflight ... ok
+test ledger::tests::executor_defaults_to_tmux_for_unregistered_seats ... ok
+test ledger::tests::memory_list_filters_by_seat_and_tag ... ok
+test ledger::tests::memory_list_orders_by_updated_desc_and_limits ... ok
+test ledger::tests::memory_delete_reports_whether_row_existed ... ok
+test ledger::tests::memory_put_get_roundtrip ... ok
+test ledger::tests::dispatch_payload_columns_carry_declared_trio_and_null_for_legacy ... ok
+test ledger::tests::memory_seat_counts_aggregate_per_seat ... ok
+test ledger::tests::memory_put_upsert_overwrites_and_keeps_created_at ... ok
+test ledger::tests::no_baseline_is_untracked ... ok
+test ledger::tests::observational_event_does_not_close_dispatch ... ok
+test ledger::migration_tests::legacy_metaless_db_migrates_without_duplicate_column_errors ... ok
+test ledger::tests::pane_died_event_is_observational ... ok
+test ledger::tests::presence_upsert_and_filter_roundtrip ... ok
+test ledger::tests::review_faces_reject_non_review_states ... ok
+test ledger::tests::progress_counts_by_outcome ... ok
+test ledger::tests::review_fail_bounces_reopens_and_records_reason ... ok
+test ledger::tests::review_fail_twice_escalates_to_orchestrator ... ok
+test ledger::tests::review_list_and_counts_surface_the_backlog ... ok
+test ledger::tests::review_pass_records_evidence_and_done ... ok
+test ledger::tests::review_pass_without_evidence_is_refused ... ok
+test ledger::tests::review_stale_alerts_fire_once_per_dispatch ... ok
+test iroh::tests::gate_and_host_lookup_by_endpoint_id ... ok
+test ledger::tests::unchanged_clean_is_no_progress ... ok
+test ledger::tests::set_executor_rejects_unknown_environment_names ... ok
+test ledger::tests::unchanged_dirty_is_stalled ... ok
+test loadsample::tests::gate_config_defaults_flow_through_decide ... ok
+test ledger::tests::set_executor_roundtrip_creates_and_updates_rows ... ok
+test iroh::tests::legacy_unpinned_rows_are_not_trust ... ok
+test ledger::migration_tests::migrate_is_idempotent ... ok
+test notify::tests::body_names_the_host_and_wall_clock ... ok
+test notify::tests::body_falls_back_to_epoch_when_ts_is_out_of_range ... ok
+test notify::tests::push_args_carry_title_body_and_url ... ok
+test iroh::tests::pin_get_list_roundtrip ... ok
+test ledger::migration_tests::fresh_db_reaches_latest_version ... ok
+test ledger::migration_tests::downgrade_is_refused ... ok
+test iroh::tests::heartbeat_only_refreshes_an_exact_pinned_match ... ok
+test ledger::migration_tests::legacy_baseline_db_gains_missing_columns_and_backfills ... ok
+test ledger::migration_tests::history_records_every_migration ... ok
+test ledger::tests::migration_v13_marks_heartbeat_written_rows_unpinned ... ok
+test ledger::tests::migration_v10_adds_queue_requires_column ... ok
+test ledger::tests::migration_v9_adds_payload_columns ... ok
+test queue::tests::aging_moves_a_two_hour_waited_pri4_ahead_of_fresh_pri3 ... ok
+test loadsample::tests::retention_purges_old_raw_and_rollup_stays ... ok
+test loadsample::tests::table_face_reads_latest_per_host ... ok
+test oplog::tests::db_row_stays_tiny_for_huge_output ... ok
+test loadsample::tests::record_keeps_latest_gate_and_recent_window ... ok
+test queue::tests::legacy_row_without_brief_falls_back_to_the_file ... ok
+test queue::tests::concurrent_claim_takes_each_job_exactly_once ... ok
+test queue::tests::archive_moves_terminal_rows_and_stats_sums_both_tables ... ok
+test queue::tests::done_requires_evidence_and_owner ... ok
+test queue::tests::heartbeat_keeps_claim_alive ... ok
+test queue::tests::list_filters_by_status ... ok
+test queue::tests::fail_only_by_owner_or_dispatcher ... ok
+test queue::tests::running_and_active_counts_track_slots ... ok
+test queue::tests::requeue_after_dispatch_failure_dead_letters_at_cap ... ok
+test oplog::tests::list_filters_by_host_and_kind ... ok
+test oplog::tests::read_log_missing_is_none_not_error ... ok
+test queue::tests::review_fail_rejects_a_done_attempt ... ok
+test queue::tests::self_check_task_lands_done_directly ... ok
+test queue::tests::release_waiting_keeps_the_job_queued_without_attempt_penalty ... ok
+test queue::tests::reclaim_returns_stale_claim_then_dead_letters ... ok
+test resources::tests::kind_roundtrip ... ok
+test resources::tests::query_by_caps_needs_full_coverage ... ok
+test resources::tests::claim_missing_device_fails ... ok
+test resources::tests::claim_only_when_online_and_free ... ok
+test queue::tests::skipped_is_terminal_and_excluded_from_active_counts ... ok
+test resources::tests::register_upserts_caps_without_touching_occupancy ... ok
+test resources::tests::release_is_idempotent ... ok
+test resources::tests::upsert_and_query ... ok
+test resources::tests::set_caps_updates_only_that_cell ... ok
+test resources::tests::summarize_renders_one_line_facts ... ok
+test resources::tests::upsert_overwrites_detail ... ok
+test queue::tests::submit_always_succeeds_and_clamps_priority ... ok
+test queue::tests::submit_inlines_the_body_and_dedup_collapses_in_flight ... ok
+test queue::tests::submit_parses_requires_header_into_the_row ... ok
+test queue_snapshot::tests::interrupted_dump_leaves_previous_snapshot_complete ... ok
+test oplog::tests::record_then_list_roundtrip ... ok
+test queue_snapshot::tests::snapshot_roundtrips_rows_and_inline_briefs ... ok
+test queue_snapshot::tests::snapshot_tick_gates_on_time_and_writes ... ok
+test watch::tests::ensure_is_idempotent_and_preserves_counters ... ok
+test watch::tests::observe_head_resets_stall_and_state ... ok
+test watch::tests::get_missing_is_none_and_delete_cleans ... ok
+test queue_snapshot::tests::deep_corruption_renames_aside_and_rebuilds ... ok
+test queue_snapshot::tests::corrupt_main_recovers_from_snapshot ... ok
+test oplog::tests::unparseable_note_degrades_without_panicking ... ok
+
+test result: ok. 103 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.77s
+
+rc=0
+### run 20 22:40:36
+warning: unused import: `AgentKind`
+ --> crates/core/src/dispatcher.rs:8:31
+  |
+8 | use crate::agent::{agent_for, AgentKind, Delivery};
+  |                               ^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `serde::Serialize`
+ --> crates/core/src/verdict.rs:5:5
+  |
+5 | use serde::Serialize;
+  |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Context`
+  --> crates/core/src/workdir.rs:10:14
+   |
+10 | use anyhow::{Context, Result};
+   |              ^^^^^^^
+
+warning: variable `timed_out` is assigned to, but never used
+   --> crates/core/src/hostexec.rs:309:9
+    |
+309 |     let mut timed_out = false;
+    |         ^^^^^^^^^^^^^
+    |
+    = note: consider using `_timed_out` instead
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `timed_out` is never read
+   --> crates/core/src/hostexec.rs:327:21
+    |
+327 |                     timed_out = true;
+    |                     ^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `attempt`
+  --> crates/core/src/singleinstance.rs:18:9
+   |
+18 |     for attempt in 0..2 {
+   |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_attempt`
+
+warning: `fleetd-core` (lib) generated 6 warnings (run `cargo fix --lib -p fleetd-core` to apply 4 suggestions)
+warning: unused import: `self`
+ --> crates/store/src/dispatch_io.rs:5:26
+  |
+5 | use fleetd_core::agent::{self, agent_for};
+  |                          ^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `task_text`
+ --> crates/store/src/dispatch_io.rs:6:60
+  |
+6 | use fleetd_core::dispatcher::{decide, execute, gates_pass, task_text, Decision};
+  |                                                            ^^^^^^^^^
+
+warning: unused variable: `s`
+   --> crates/store/src/queue.rs:740:14
+    |
+740 |         Some(s) => (
+    |              ^ help: if this is intentional, prefix it with an underscore: `_s`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `store` (lib test) generated 3 warnings (run `cargo fix --lib -p store --tests` to apply 3 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.37s
+     Running unittests src/lib.rs (target/debug/build/store/518427c0d482c43d/out/store-518427c0d482c43d)
+
+running 103 tests
+test kb::tests::lesson_and_decision_append_and_search_finds_them ... ok
+test kb::tests::init_seeds_five_mandatory_sections_from_readme ... ok
+test dispatch_io::tests::tmux_routes_through ... ok
+test dispatch_io::tests::unimplemented_environments_fail_with_explicit_error ... ok
+test kb::tests::init_never_overwrites_an_existing_kb ... ok
+test kb::tests::read_is_none_when_kb_absent_and_search_is_quiet ... ok
+test ledger::tests::advanced_clean_is_completed ... ok
+test dispatch_io::tests::unknown_executor_names_are_rejected ... ok
+test ledger::tests::advanced_dirty_is_partial ... ok
+test ledger::tests::case_sensitive_head_compare ... ok
+test ledger::migration_tests::failed_migration_rolls_back_version_and_ddl ... ok
+test ledger::tests::completed_adversarial_enters_review_with_pending_event ... ok
+test ledger::tests::bounced_dispatch_reclassifies_on_next_verdict ... ok
+test ledger::tests::completed_self_check_lands_done_without_review ... ok
+test ledger::tests::completed_user_verify_enters_review_and_flags_it ... ok
+test ledger::tests::dashboard_lists_newest_first_and_capped ... ok
+test ledger::tests::executor_defaults_to_tmux_for_unregistered_seats ... ok
+test ledger::tests::ingest_completes_inflight ... ok
+test ledger::tests::memory_list_filters_by_seat_and_tag ... ok
+test ledger::tests::memory_list_orders_by_updated_desc_and_limits ... ok
+test ledger::tests::ingest_without_dispatch_is_untracked_but_recorded ... ok
+test ledger::tests::memory_delete_reports_whether_row_existed ... ok
+test ledger::tests::memory_put_get_roundtrip ... ok
+test ledger::tests::memory_seat_counts_aggregate_per_seat ... ok
+test ledger::tests::memory_put_upsert_overwrites_and_keeps_created_at ... ok
+test ledger::tests::dispatch_payload_columns_carry_declared_trio_and_null_for_legacy ... ok
+test ledger::tests::no_baseline_is_untracked ... ok
+test ledger::tests::observational_event_does_not_close_dispatch ... ok
+test ledger::tests::pane_died_event_is_observational ... ok
+test ledger::tests::presence_upsert_and_filter_roundtrip ... ok
+test ledger::tests::progress_counts_by_outcome ... ok
+test iroh::tests::heartbeat_only_refreshes_an_exact_pinned_match ... ok
+test ledger::tests::review_fail_bounces_reopens_and_records_reason ... ok
+test ledger::migration_tests::history_records_every_migration ... ok
+test ledger::migration_tests::legacy_metaless_db_migrates_without_duplicate_column_errors ... ok
+test ledger::tests::review_faces_reject_non_review_states ... ok
+test ledger::tests::review_fail_twice_escalates_to_orchestrator ... ok
+test ledger::migration_tests::downgrade_is_refused ... ok
+test ledger::tests::review_list_and_counts_surface_the_backlog ... ok
+test ledger::tests::review_stale_alerts_fire_once_per_dispatch ... ok
+test ledger::tests::review_pass_without_evidence_is_refused ... ok
+test ledger::tests::unchanged_clean_is_no_progress ... ok
+test ledger::tests::review_pass_records_evidence_and_done ... ok
+test iroh::tests::legacy_unpinned_rows_are_not_trust ... ok
+test ledger::migration_tests::legacy_baseline_db_gains_missing_columns_and_backfills ... ok
+test ledger::tests::set_executor_rejects_unknown_environment_names ... ok
+test loadsample::tests::gate_config_defaults_flow_through_decide ... ok
+test ledger::tests::unchanged_dirty_is_stalled ... ok
+test notify::tests::body_falls_back_to_epoch_when_ts_is_out_of_range ... ok
+test notify::tests::body_names_the_host_and_wall_clock ... ok
+test notify::tests::push_args_carry_title_body_and_url ... ok
+test ledger::tests::set_executor_roundtrip_creates_and_updates_rows ... ok
+test iroh::tests::pin_get_list_roundtrip ... ok
+test ledger::migration_tests::fresh_db_reaches_latest_version ... ok
+test ledger::migration_tests::migrate_is_idempotent ... ok
+test iroh::tests::gate_and_host_lookup_by_endpoint_id ... ok
+test ledger::tests::migration_v13_marks_heartbeat_written_rows_unpinned ... ok
+test ledger::tests::migration_v9_adds_payload_columns ... ok
+test ledger::tests::migration_v10_adds_queue_requires_column ... ok
+test oplog::tests::db_row_stays_tiny_for_huge_output ... ok
+test loadsample::tests::table_face_reads_latest_per_host ... ok
+test loadsample::tests::retention_purges_old_raw_and_rollup_stays ... ok
+test loadsample::tests::record_keeps_latest_gate_and_recent_window ... ok
+test queue::tests::aging_moves_a_two_hour_waited_pri4_ahead_of_fresh_pri3 ... ok
+test queue::tests::heartbeat_keeps_claim_alive ... ok
+test queue::tests::concurrent_claim_takes_each_job_exactly_once ... ok
+test queue::tests::done_requires_evidence_and_owner ... ok
+test queue::tests::archive_moves_terminal_rows_and_stats_sums_both_tables ... ok
+test queue::tests::fail_only_by_owner_or_dispatcher ... ok
+test queue::tests::legacy_row_without_brief_falls_back_to_the_file ... ok
+test queue::tests::list_filters_by_status ... ok
+test oplog::tests::list_filters_by_host_and_kind ... ok
+test oplog::tests::read_log_missing_is_none_not_error ... ok
+test queue::tests::reclaim_returns_stale_claim_then_dead_letters ... ok
+test queue::tests::release_waiting_keeps_the_job_queued_without_attempt_penalty ... ok
+test queue::tests::review_fail_rejects_a_done_attempt ... ok
+test queue::tests::requeue_after_dispatch_failure_dead_letters_at_cap ... ok
+test resources::tests::claim_missing_device_fails ... ok
+test queue::tests::self_check_task_lands_done_directly ... ok
+test resources::tests::kind_roundtrip ... ok
+test resources::tests::claim_only_when_online_and_free ... ok
+test resources::tests::query_by_caps_needs_full_coverage ... ok
+test resources::tests::register_upserts_caps_without_touching_occupancy ... ok
+test resources::tests::release_is_idempotent ... ok
+test queue::tests::running_and_active_counts_track_slots ... ok
+test resources::tests::upsert_and_query ... ok
+test resources::tests::summarize_renders_one_line_facts ... ok
+test resources::tests::set_caps_updates_only_that_cell ... ok
+test resources::tests::upsert_overwrites_detail ... ok
+test queue::tests::skipped_is_terminal_and_excluded_from_active_counts ... ok
+test queue::tests::submit_always_succeeds_and_clamps_priority ... ok
+test queue::tests::submit_inlines_the_body_and_dedup_collapses_in_flight ... ok
+test queue::tests::submit_parses_requires_header_into_the_row ... ok
+test queue_snapshot::tests::snapshot_roundtrips_rows_and_inline_briefs ... ok
+test queue_snapshot::tests::interrupted_dump_leaves_previous_snapshot_complete ... ok
+test oplog::tests::record_then_list_roundtrip ... ok
+test queue_snapshot::tests::snapshot_tick_gates_on_time_and_writes ... ok
+test watch::tests::ensure_is_idempotent_and_preserves_counters ... ok
+test watch::tests::observe_head_resets_stall_and_state ... ok
+test watch::tests::get_missing_is_none_and_delete_cleans ... ok
+test oplog::tests::unparseable_note_degrades_without_panicking ... ok
+test queue_snapshot::tests::deep_corruption_renames_aside_and_rebuilds ... ok
+test queue_snapshot::tests::corrupt_main_recovers_from_snapshot ... ok
+
+test result: ok. 103 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.76s
+
+rc=0
+DONE

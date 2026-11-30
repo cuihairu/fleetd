@@ -1,0 +1,20 @@
+== pre-state on work-runner 2026-11-30T22:47:38Z
+active_file: fleetd 0.1.0+g72a3fd0
+bak_file_before_this_update: fleetd 0.1.0+gec2010e
+MainPID=221591
+service_exe: fleetd 0.1.0+g72a3fd0
+NRestarts=0 active=active
+serve_count=1
+ 17:47:39 up 11:05,  2 users,  load average: 1.98, 4.04, 6.04
+--- the probe as shipped (timeout before the assignment):
+rc=127
+--- assignment before timeout:
+timeout: failed to run command ‘LD_LIBRARY_PATH=/home/cui/.fleetd/runtime/lib’: No such file or directory
+rc=127
+--- env form:
+timeout: failed to run command ‘.fleetd/fleetd.bak’: No such file or directory
+rc=127
+env: ‘.fleetd/fleetd.bak’: No such file or directory
+-rwxrwxr-x 1 cui cui 34703728 Nov 30 17:47 fleetd
+-rwxrwxr-x 1 cui cui 34699600 Nov 30 17:48 fleetd.bak
+/usr/bin/timeout

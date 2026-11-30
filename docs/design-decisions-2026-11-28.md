@@ -220,6 +220,10 @@ kill -9 → ~3s 复活；imac 停服→infra_down→修复→infra_up 全链落 
 - 安全闸：活面 guard——/v1/machines 跑动负载 running+queued>0 且无 `--restart` 就拒绝
   弹面；每个被换二进制留恰好一份 `.bak`；`update --rollback [--host]` 用 .bak 还原。
 - 记账：update_applied（from→to）/update_rollback 落 events 表。
+  - 2026-12-01 UPDATE-FACE-LABEL 修订：from→to 的 X 原是 CLI 自身 BUILD_HASH（跑 update 的
+    二进制通常已重建过，远端旧版本看不到），改为 note 记 `pushed <p>, remote <before> -> <after>`，
+    before/after 读目标机上 `.bak --version` / `fleetd --version`；CLI 同格式，`before:` 行删除
+    （证据 docs/evidence/p3-batch-a/）。
 - host 形态分流：`update [--host local|work-runner|imac]`，清单复用 infra-watch 三机
   常量；fleet.toml `[update]` 配置段未落（内置清单够用，如实登记不写假配置——对账令）。
 - 凭据走本机 ssh config（VAULT-001 交付后接 cred_ref，spec 原文如此安排）。

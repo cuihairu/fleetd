@@ -1,0 +1,34 @@
+== live update on work-runner 2026-11-30T22:47:43Z
+cli: fleetd 0.1.0+gbb41d79
+cmd: fleetd update --host work-runner --restart
+update on work-runner: pushed bb41d79, remote ? -> bb41d79 (restarted)
+
+real	0m19.656s
+user	0m0.390s
+sys	0m0.508s
+rc=0
+
+== post-state after run 1 2026-11-30T22:49:16Z (the ? case: .bak was runnable all along)
+bak_file: fleetd 0.1.0+g72a3fd0
+MainPID=286097
+service_exe: fleetd 0.1.0+gbb41d79
+NRestarts=0 active=active
+serve_count=1
+
+== live update run 2 (probe fixed) 2026-11-30T22:49:21Z
+cli: fleetd 0.1.0+ga7ace00
+cmd: fleetd update --host work-runner --restart
+update on work-runner: pushed a7ace00, remote bb41d79 -> a7ace00 (restarted)
+rc=0
+
+== post-state after run 2 2026-11-30T22:49:48Z
+bak_file: fleetd 0.1.0+gbb41d79
+MainPID=286549
+service_exe: fleetd 0.1.0+ga7ace00
+NRestarts=0 active=active
+serve_count=1
+
+== ledger notes (flagship ~/.fleetd/ledger.db events, update_applied)
+1141|2026-11-30 22:49:48|update_applied|work-runner pushed a7ace00, remote bb41d79 -> a7ace00 restart=true
+1140|2026-11-30 22:48:03|update_applied|work-runner pushed bb41d79, remote ? -> bb41d79 restart=true
+1088|2026-11-30 19:52:50|update_applied|work-runner 72a3fd0->72a3fd0 restart=true
