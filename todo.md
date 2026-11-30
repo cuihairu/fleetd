@@ -4,10 +4,12 @@
 
 ## 传输层续篇（IROH-001 已落 1b216f1，接着做）
 
-- [ ] IROH-002 [P1] 把 exec.req/exec.res 业务面跑在 ALPN fleetd/exec/1 上（设计 docs/design/remote-exec-frame.md + remote-exec-route.md），复用 spawn_accept_face / 4 字节帧帽 / route::resolve：验收=flagship→work-runner 经 iroh 跑一条 host run 等价命令并回结构化结果，local 席 via 输出 local
+- [x] IROH-002 [P1] 把 exec.req/exec.res 业务面跑在 ALPN fleetd/exec/1 上（设计 docs/design/remote-exec-frame.md + remote-exec-route.md），复用 spawn_accept_face / 4 字节帧帽 / route::resolve：验收=flagship→work-runner 经 iroh 跑一条 host run 等价命令并回结构化结果，local 席 via 输出 local（b55b656…1286c00，证据 docs/evidence/iroh-002/）
 - [ ] IROH-003 [P2] 在 dev 机部署 iroh-relay（docs/relay-design.md），hb-send 不再传 --addr：验收=work-runner 仅凭 EndpointId dial 成功，relay_mode Disabled→Custom，ZT 仅作 underlay 的现状解除
 - [ ] IROH-004 [P2] 持久化 route 迟滞状态（last_route/last_flip 冷启动为 None 是 iroh-001 已知限制）：验收=重启 serve 后 300s 内 direct↔relay 不翻转，单测覆盖
 - [ ] IROH-005 [P2] 看板加 via 展示（任务/机器视图，数据源 /v1/fleet 已带）：验收=1280px 截图 + 与 `fleetd iroh status` 一致
+- [ ] IROH-006 [P3] exec 大载荷：stdout/stderr 二进制安全（base64）+ 超 256 KiB 分片/gzip 而非截断（设计 remote-exec-frame.md §mtu/frag）：验收=10 MB 输出跨机完整回传、256 KiB 内不截断
+- [ ] IROH-007 [P1] hb host 声明白名单：accept 侧把对端自报的 host 原样写进 iroh_endpoints（1286c00 只挡了自名），任何能连 hb 口的对端都能把 `exec <host>` 重定向到自己的 EndpointId；known-peer 门只看存在性不看 last_seen 新鲜度。验收=未在 fleet.toml hosts 配置的名字不登记+events 记一条 iroh.unknown_host_claim，过期登记（>24h）exec 拒绝
 
 ## 对抗检查闸续篇（GATE-001 已落 dad1317）
 

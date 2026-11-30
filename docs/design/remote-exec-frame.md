@@ -4,6 +4,11 @@
 > 本文的自研帧协议/加密协商（Envelope/分片/HMAC/AEAD 协商）**不再实施**——由 iroh 的 QUIC+TLS 承担；
 > 路由决策（§3 决策表）与任务语义（exec.req/res）仍有效，落点改到 iroh 连接上的应用层。
 > 本文保留作为决策过程记录。
+>
+> **【2026-12-01 实装对账，IROH-002】** exec.req/exec.res 已跑在 ALPN `fleetd/exec/1` 上（`fleetd_core::iroh_proto`，
+> 4 字节 BE 帧帽 + JSON，单帧上限 256 KiB）：stdout/stderr 为 JSON 字符串而非 `stdout_b64`；超限**截断**
+> （`truncated=true`）而非分片，不分片、不 gzip——大载荷分片/压缩列 todo IROH-006。只收已 hb 登记的
+> EndpointId（known-peer 门），relay 仍 Disabled，dial 靠 `--addr` 提示。证据见 `docs/evidence/iroh-002/`。
 
 状态：设计待审（2026-11-30，用户令「数据帧需要设计下，最好针对协议路由设备优化」）。
 先回答你的问题：**是的，存在且应该存在一个路由模块**——现在的路由逻辑是散的（`machine.rs Pool.route` 管 caps→least-load 选机、`config.rs channel` 字段管通道声明、`relay` 管心跳协议），没有一个统一的「按协议/按设备能力选路径」的模块。本节把它定型。
