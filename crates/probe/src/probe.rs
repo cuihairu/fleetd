@@ -17,7 +17,8 @@
 //! `classify_carrier_windows`, `pve_verdict`, `normalize_runtime`.
 
 use anyhow::Result;
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::device_caps;
 use store::resources::{set_caps, upsert, DeviceState, ResourceKind};
@@ -63,20 +64,57 @@ pub fn registry_hosts() -> Vec<String> {
     v
 }
 
-/// Run a probe command locally or over ssh. Returns stdout (trimmed) or None.
+/// How long one probe command may run before it is killed
+/// (PROBE-ADB-TIMEOUT). A wedged emulator makes `adb shell getprop` block
+/// forever; `output()` would wait with it and take the sweep — and `cargo
+/// test` — down for as long as the emulator stays wedged (42 minutes once).
+/// ssh's ConnectTimeout is 8 s, so the default leaves room for the remote
+/// command. `FLEETD_PROBE_TIMEOUT_SECS` overrides it.
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The deadline a probe uses: the env override when it parses to a positive
+/// number of seconds, the default otherwise.
+pub fn probe_timeout() -> Duration {
+    timeout_from(std::env::var("FLEETD_PROBE_TIMEOUT_SECS").ok().as_deref())
+}
+
+/// `probe_timeout`'s parsing, kept off the environment so the tests cover
+/// it without set_var (which races in parallel tests).
+fn timeout_from(secs: Option<&str>) -> Duration {
+    secs.and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|secs| *secs > 0)
+        .map(Duration::from_secs)
+        .unwrap_or(PROBE_TIMEOUT)
+}
+
+/// Run a probe command locally or over ssh under the default deadline.
+/// Returns stdout (trimmed) or None — on failure, empty output, or timeout.
 fn probe(host: &str, remote_cmd: &str) -> Option<String> {
-    let out = if host == "local" {
-        Command::new("bash")
-            .arg("-c")
-            .arg(remote_cmd)
-            .output()
-            .ok()?
+    probe_with(host, remote_cmd, probe_timeout())
+}
+
+/// `probe` with an explicit deadline (tests and the adb face pass their own).
+fn probe_with(host: &str, remote_cmd: &str, deadline: Duration) -> Option<String> {
+    let mut cmd = if host == "local" {
+        let mut c = Command::new("bash");
+        c.arg("-c").arg(remote_cmd);
+        c
     } else {
-        Command::new("ssh")
-            .args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", host])
-            .arg(remote_cmd)
-            .output()
-            .ok()?
+        let mut c = Command::new("ssh");
+        c.args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", host])
+            .arg(remote_cmd);
+        c
+    };
+    let out = match run_with_deadline(&mut cmd, deadline) {
+        Ok(out) => out,
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+            eprintln!(
+                "fleetd probe: {host}: `{remote_cmd}` timed out after {}s, killed",
+                deadline.as_secs()
+            );
+            return None;
+        }
+        Err(_) => return None,
     };
     if !out.status.success() {
         return None;
@@ -87,6 +125,91 @@ fn probe(host: &str, remote_cmd: &str) -> Option<String> {
     } else {
         Some(s)
     }
+}
+
+/// `Command::output()` under a deadline. Same shape as the exec face's
+/// runner (`fleetd_core::hostexec`, kept in step by hand rather than by a
+/// dependency — the probe crate stays free of the mesh transport): the
+/// child gets its own process group, stdout/stderr are drained on pump
+/// threads while it runs so a chatty child cannot block on a full pipe,
+/// exit is polled, and on the deadline the whole group is killed — `bash -c`
+/// forks its command, and killing only the shell leaves the grandchild
+/// holding the pipes. A timeout is `ErrorKind::TimedOut`.
+pub fn run_with_deadline(cmd: &mut Command, deadline: Duration) -> std::io::Result<Output> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = cmd.spawn()?;
+    fn drain<R: std::io::Read + Send + 'static>(
+        pipe: Option<R>,
+    ) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut r) = pipe {
+                let _ = r.read_to_end(&mut buf);
+            }
+            buf
+        })
+    }
+    let pumps = [drain(child.stdout.take()), drain(child.stderr.take())];
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) => {
+                kill_group(&mut child);
+                // Killing closes the pipes, so the pumps reach EOF; join
+                // them so no thread outlives the call.
+                for p in pumps {
+                    let _ = p.join();
+                }
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!("timed out after {} ms", deadline.as_millis()),
+                ));
+            }
+            Err(e) => {
+                kill_group(&mut child);
+                for p in pumps {
+                    let _ = p.join();
+                }
+                return Err(e);
+            }
+        }
+    };
+    let mut buffers = pumps.into_iter().map(|p| p.join().unwrap_or_default());
+    let stdout = buffers.next().unwrap_or_default();
+    let stderr = buffers.next().unwrap_or_default();
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// Kill the child's whole process group (it was spawned as leader), then
+/// the child itself and reap it. Best effort on every platform.
+fn kill_group(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        let pgid = format!("-{}", child.id());
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &pgid])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// Runtime name normalization over the user-ratified enum (2026-11-28):
@@ -631,10 +754,25 @@ fn props_from_getprop(props: &[(String, String)]) -> device_caps::DeviceProps {
 /// / android-<arch>); offline devices keep their previous profile with the
 /// status flipped to offline (spec: offline devices keep their old profile).
 pub fn probe_adb_devices(c: &rusqlite::Connection, host: &str) -> Result<usize> {
-    let mut found = 0;
     let adb = adb_bin(host);
+    probe_adb_devices_with(c, host, &adb, probe_timeout())
+}
+
+/// `probe_adb_devices` with the adb binary and the per-command deadline
+/// passed in: tests drive it with a fake adb and a short deadline instead
+/// of touching FLEETD_ADB / the timeout env (set_var races in parallel
+/// tests). Every adb call runs under `deadline`, so a wedged emulator's
+/// `shell getprop` costs `deadline`, not the sweep.
+pub fn probe_adb_devices_with(
+    c: &rusqlite::Connection,
+    host: &str,
+    adb_bin: &str,
+    deadline: Duration,
+) -> Result<usize> {
+    let mut found = 0;
+    let adb = adb_bin;
     // adb devices -l output: serial device product:model:... device:...
-    if let Some(out) = probe(host, &format!("{adb} devices -l 2>/dev/null")) {
+    if let Some(out) = probe_with(host, &format!("{adb} devices -l 2>/dev/null"), deadline) {
         for line in out.lines().skip(1) {
             let parts: Vec<&str> = line.split_whitespace().collect();
             if parts.len() < 2 {
@@ -662,16 +800,17 @@ pub fn probe_adb_devices(c: &rusqlite::Connection, host: &str) -> Result<usize> 
             let detail: String = if state == DeviceState::Online {
                 // One full getprop dump per device: the profile is the
                 // detail (structured, spec-shaped JSON), caps ride along.
-                match probe(host, &format!("{adb} -s {serial} shell getprop 2>/dev/null")) {
+                match probe_with(host, &format!("{adb} -s {serial} shell getprop 2>/dev/null"), deadline) {
                     Some(dump) => {
                         let mut profile = device_caps::profile_from(
                             &props_from_getprop(&parse_getprop(&dump)),
                             serial,
                         );
                         // RES-DISCOVER-001 1a3: top third-party packages.
-                        if let Some(pkgs) = probe(
+                        if let Some(pkgs) = probe_with(
                             host,
                             &format!("{adb} -s {serial} shell pm list packages -3 2>/dev/null | head -20"),
+                            deadline,
                         ) {
                             profile.apps = pkgs
                                 .lines()
@@ -823,6 +962,8 @@ pub fn probe_fleet(c: &rusqlite::Connection, hosts: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::os::unix::process::CommandExt;
 
     // ---- runtime normalization (user-ratified enum) ----
 
@@ -1071,5 +1212,170 @@ mod tests {
             )
             .unwrap();
         assert_eq!(n, 1, "one and only one caps column");
+    }
+
+    // ---- probe deadline (PROBE-ADB-TIMEOUT) ----
+
+    /// pids whose whole command line is exactly `argv` (regex
+    /// metacharacters escaped, anchored): `pgrep -f` alone also hits any
+    /// process that merely mentions the text.
+    fn pgrep_exact(argv: &str) -> String {
+        let escaped: String = argv
+            .chars()
+            .map(|c| {
+                if ".^$*+?()[]{}|\\".contains(c) {
+                    format!("\\{c}")
+                } else {
+                    c.to_string()
+                }
+            })
+            .collect();
+        let pattern = format!("^{}$", escaped);
+        let out = Command::new("pgrep").args(["-f", &pattern]).output().unwrap();
+        assert!(
+            out.status.code() == Some(0) || out.status.code() == Some(1),
+            "pgrep failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    // bash + pgrep + the process-group kill are unix semantics; on
+    // windows the runner falls back to killing the child alone.
+    #[cfg(unix)]
+    #[test]
+    fn deadline_kills_a_wedged_command_and_its_children() {
+        // Two commands force bash to fork `sleep`: killing only the shell
+        // would leave the grandchild alive (the hostexec lesson).
+        let marker = "sleep 31.416";
+        // Positive control: the detector sees a live marker process, so an
+        // empty result below means "dead", not "pattern never matched".
+        let mut control = Command::new("bash");
+        control.arg("-c").arg(format!("{marker}; echo late"));
+        control.process_group(0);
+        let mut control = control.spawn().unwrap();
+        let mut seen = String::new();
+        for _ in 0..100 {
+            seen = pgrep_exact(marker);
+            if !seen.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!seen.is_empty(), "detector must see the live control");
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &format!("-{}", control.id())])
+            .status();
+        let _ = control.kill();
+        let _ = control.wait();
+        assert!(pgrep_exact(marker).is_empty(), "control not cleaned up");
+
+        let mut cmd = Command::new("bash");
+        cmd.arg("-c").arg(format!("{marker}; echo late"));
+        let started = Instant::now();
+        let err = run_with_deadline(&mut cmd, Duration::from_millis(300)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err}");
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(2), "returned after {took:?}");
+        // The whole group died: the forked sleep is gone too.
+        let left = pgrep_exact(marker);
+        assert!(left.is_empty(), "orphan left behind: {left}");
+    }
+
+    // bash + pgrep + the process-group kill are unix semantics; on
+    // windows the runner falls back to killing the child alone.
+    #[cfg(unix)]
+    #[test]
+    fn deadline_runner_drains_large_output_without_deadlock() {
+        // 300 KB on stdout and 200 KB on stderr, both far past the 64 KB
+        // pipe buffer a plain wait-then-read would block on.
+        let mut cmd = Command::new("bash");
+        cmd.arg("-c").arg(
+            "head -c 300000 /dev/zero | tr '\\0' x; head -c 200000 /dev/zero | tr '\\0' y >&2; echo tail",
+        );
+        let out = run_with_deadline(&mut cmd, Duration::from_secs(20)).unwrap();
+        assert!(out.status.success());
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(stdout.len(), 300000 + 5, "300000 x's plus `tail\n`");
+        assert!(stdout.starts_with(&"x".repeat(300000)));
+        assert!(stdout.ends_with("tail\n"));
+        assert_eq!(stderr.len(), 200000);
+        assert!(stderr.chars().all(|c| c == 'y'));
+    }
+
+    #[test]
+    fn probe_timeout_override_needs_a_positive_integer() {
+        assert_eq!(timeout_from(None), PROBE_TIMEOUT);
+        assert_eq!(timeout_from(Some("7")), Duration::from_secs(7));
+        assert_eq!(timeout_from(Some(" 7 ")), Duration::from_secs(7));
+        assert_eq!(timeout_from(Some("0")), PROBE_TIMEOUT, "zero is not a deadline");
+        assert_eq!(timeout_from(Some("-3")), PROBE_TIMEOUT);
+        assert_eq!(timeout_from(Some("soon")), PROBE_TIMEOUT);
+        assert_eq!(timeout_from(Some("")), PROBE_TIMEOUT);
+        assert_eq!(PROBE_TIMEOUT, Duration::from_secs(15));
+    }
+
+    // bash + pgrep + the process-group kill are unix semantics; on
+    // windows the runner falls back to killing the child alone.
+    #[cfg(unix)]
+    #[test]
+    fn wedged_adb_getprop_costs_the_deadline_not_the_sweep() {
+        // A fake adb: `devices -l` reports one online device, `shell
+        // getprop` wedges like an emulator with a dead adbd. Nothing here
+        // touches FLEETD_ADB or the timeout env.
+        let dir = std::env::temp_dir().join(format!("fleetd-probe-fake-adb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let adb = dir.join("adb");
+        std::fs::write(
+            &adb,
+            "#!/bin/sh\n             case \"$1\" in\n               devices) printf 'List of devices attached\\nemulator-5554\\tdevice product:p model:m device:emu64xa transport_id:1\\n' ;;\n               -s) exec sleep 31.417 ;;\n             esac\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // Positive control for the detector: the fake adb's getprop path
+        // does put a `sleep 31.417` on the box.
+        let mut control = Command::new(adb.to_str().unwrap());
+        control.args(["-s", "emulator-5554", "shell", "getprop"]);
+        control.process_group(0);
+        let mut control = control.spawn().unwrap();
+        let mut seen = String::new();
+        for _ in 0..100 {
+            seen = pgrep_exact("sleep 31.417");
+            if !seen.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!seen.is_empty(), "fake adb must wedge into the marked sleep");
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &format!("-{}", control.id())])
+            .status();
+        let _ = control.kill();
+        let _ = control.wait();
+
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        store::resources::init(&c).unwrap();
+        let started = Instant::now();
+        let n = probe_adb_devices_with(&c, "local", adb.to_str().unwrap(), Duration::from_secs(1)).unwrap();
+        let took = started.elapsed();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(n, 1, "the device is still recorded");
+        assert!(took < Duration::from_secs(10), "returned after {took:?}");
+        let (detail, state): (String, String) = c
+            .query_row(
+                "SELECT detail, state FROM resources WHERE kind='device' AND host='local' AND name='emulator-5554'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(detail, "android (device, getprop failed)");
+        assert_eq!(state, "online");
+        let left = pgrep_exact("sleep 31.417");
+        assert!(left.is_empty(), "getprop left sleeping: {left}");
     }
 }
