@@ -10,12 +10,15 @@ store = { path = "../store" }
 probe = { path = "../probe" }
 fleetd-core = { path = "../core" }
 register = { path = "../register" }
+# iroh_exec tool (IROH-002): the exec channel's dial face lives in scheduler::iroh_face
+scheduler = { path = "../scheduler" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
 rmcp = { version = "3.8", features = ["server", "transport-io", "macros"] }
-tokio = { version = "1", features = ["io-std", "io-util", "rt", "macros"] }
+tokio = { version = "1", features = ["io-std", "io-util", "rt", "macros", "time"] }
+iroh.workspace = true
 rusqlite.workspace = true
 schemars.workspace = true
 toml.workspace = true

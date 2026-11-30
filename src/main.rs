@@ -173,13 +173,14 @@ fn detect_os(h: &Host) -> Result<String> {
 /// Show fleet status: per host running/max, and the pick result. The LOAD
 /// column shows the LOADGUARD-001 gate word (numeric load lives in
 /// `fleetd load`).
-/// Start the flagship-side iroh accept face (IROH-001). The endpoint and
-/// its accept loop live on a dedicated thread with its own tokio runtime;
-/// on each hb envelope we register the sender's EndpointId in the ledger
-/// and feed the event body through the same ingest used by the HTTP
-/// fallback — one ledger path, two transports. Exporting the endpoint
-/// handle for `close()` is deferred to serve shutdown (the process owns
-/// the thread's lifetime today).
+/// Start the flagship-side iroh accept face (IROH-001 hb, IROH-002 exec).
+/// The endpoint and its accept loop live on a dedicated thread with its
+/// own tokio runtime; on each hb envelope we register the sender's
+/// EndpointId in the ledger and feed the event body through the same ingest
+/// used by the HTTP fallback — one ledger path, two transports. Exec
+/// requests from registered peers run locally through the default policy.
+/// Exporting the endpoint handle for `close()` is deferred to serve
+/// shutdown (the process owns the thread's lifetime today).
 fn start_iroh_face() {
     let secret = match scheduler::iroh_face::load_or_create_secret(
         &scheduler::iroh_face::secret_file_path(),
@@ -216,7 +217,14 @@ fn start_iroh_face() {
             }
         },
     );
-    let face = scheduler::iroh_face::spawn_accept_face(secret, on_hb);
+    // Exec policy for fleetd/exec/1 connections: known-peer gate + local
+    // run + audit (IROH-002). Serve is the only caller enabling it; the
+    // hb-only spawn_accept_face refuses every exec.
+    let face = scheduler::iroh_face::spawn_accept_face_with(
+        secret,
+        on_hb,
+        scheduler::iroh_face::default_exec_handler(),
+    );
     match face.endpoint.recv_timeout(std::time::Duration::from_secs(10)) {
         Ok(Ok(ep)) => {
             // Bound sockets in the log: without a relay or lookup service a
@@ -275,9 +283,9 @@ fn via_for(c: &Connection, host: &str, self_host: &str, cfg: &FleetConfig) -> St
     fleetd_core::route::resolve(&input).as_str().into()
 }
 
-/// `fleetd iroh …` — identity, peer map, heartbeat PoC dialer, route view
-/// (IROH-001). Every command works without fleet.toml; the peer/route faces
-/// use the ledger when present.
+/// `fleetd iroh …` — identity, peer map, heartbeat PoC dialer, exec dialer
+/// (IROH-002), route view (IROH-001). Every command works without
+/// fleet.toml; the peer/route faces use the ledger when present.
 fn iroh_cli(args: &[String], cfg: Option<&FleetConfig>) -> Result<()> {
     use fleetd_core::iroh_proto::HbEnvelope;
     let sub = args.get(2).map(String::as_str).unwrap_or("id");
@@ -351,6 +359,111 @@ fn iroh_cli(args: &[String], cfg: Option<&FleetConfig>) -> Result<()> {
                 }
             }
         }
+        "exec" => {
+            use fleetd_core::iroh_proto::{ExecRequest, ExecResult};
+            let usage = "usage: fleetd iroh exec <endpoint-id|host|--local> <cmd> \
+                          [--addr ip:port] [--timeout-ms N] [--workdir dir] [--json]";
+            let target = args.get(3).with_context(|| usage.to_string())?;
+            let cmd = args.get(4).with_context(|| usage.to_string())?;
+            if cmd.starts_with("--") {
+                anyhow::bail!("missing <cmd>\n{usage}");
+            }
+            let timeout_ms = match flag("--timeout-ms") {
+                Some(v) => Some(
+                    v.parse::<u64>()
+                        .context("invalid --timeout-ms (want integer)")?,
+                ),
+                None => None,
+            };
+            let req = ExecRequest {
+                cmd: cmd.clone(),
+                timeout_ms,
+                workdir: flag("--workdir").map(str::to_string),
+            };
+            let json_out = args.iter().any(|a| a == "--json");
+            let secret = scheduler::iroh_face::load_or_create_secret(
+                &scheduler::iroh_face::secret_file_path(),
+            )?;
+            let self_id = secret.public();
+            // route::resolve → Local: the target is this very endpoint (or
+            // the operator said --local). No connection is built; the run
+            // and audit faces are the same as for a remote exec.
+            let (id, via) = if target == "--local" {
+                (self_id, "local")
+            } else {
+                let id: iroh::EndpointId = match target.parse() {
+                    Ok(id) => id,
+                    Err(_) => {
+                        // Not an id: a fleet host name, through the ledger.
+                        let c = ledger::open().context("ledger required to resolve a host name")?;
+                        let id = store::iroh::endpoint_get(&c, target)?.with_context(|| {
+                            format!(
+                                "unknown host {target:?}: no EndpointId registered (hb-send first)"
+                            )
+                        })?;
+                        id.parse().context("ledger holds a malformed endpoint id")?
+                    }
+                };
+                if id == self_id {
+                    (id, "local")
+                } else {
+                    (id, "direct")
+                }
+            };
+            let res: ExecResult = if via == "local" {
+                scheduler::iroh_face::exec_local(&req)
+            } else {
+                let hint: Option<std::net::SocketAddr> = match flag("--addr") {
+                    Some(a) => Some(a.parse().context("invalid --addr (want ip:port)")?),
+                    None => None,
+                };
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?;
+                // Dial bounded: a peer that never answers must come back as
+                // "unreachable", not hang the CLI.
+                let dial = async {
+                    let ep = scheduler::iroh_face::build_endpoint(&secret).await?;
+                    ep.connect(
+                        scheduler::iroh_face::dial_addr(id, hint),
+                        fleetd_core::iroh_proto::ALPN_EXEC,
+                    )
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{e:#}"))
+                };
+                let conn = match rt.block_on(async {
+                    tokio::time::timeout(std::time::Duration::from_secs(10), dial).await
+                }) {
+                    Ok(Ok(c)) => c,
+                    Ok(Err(e)) => anyhow::bail!("unreachable: {id}: {e:#}"),
+                    Err(_) => anyhow::bail!("unreachable: {id}: dial timed out after 10s (no --addr hint, relay disabled)"),
+                };
+                rt.block_on(async { scheduler::iroh_face::exec_roundtrip(&conn, &req).await })?
+            };
+            if json_out {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else {
+                println!(
+                    "exit={} elapsed_ms={} via={via} truncated={}",
+                    res.exit, res.elapsed_ms, res.truncated
+                );
+                print!("{}", res.stdout);
+                if !res.stderr.is_empty() {
+                    eprint!("{}", res.stderr);
+                    if !res.stderr.ends_with('\n') {
+                        eprintln!();
+                    }
+                }
+                if let Some(e) = &res.error {
+                    eprintln!("error: {e}");
+                }
+            }
+            // The remote exit code is the CLI's: a failed or refused exec
+            // must not look like success to a script.
+            if res.exit != 0 {
+                std::process::exit(res.exit);
+            }
+        }
         "status" => {
             let cfg = cfg.context("config required for route status")?;
             let c = ledger::open()?;
@@ -366,7 +479,7 @@ fn iroh_cli(args: &[String], cfg: Option<&FleetConfig>) -> Result<()> {
                 );
             }
         }
-        other => anyhow::bail!("unknown iroh subcommand `{other}` (id|peers|hb-send|status)"),
+        other => anyhow::bail!("unknown iroh subcommand `{other}` (id|peers|hb-send|exec|status)"),
     }
     Ok(())
 }

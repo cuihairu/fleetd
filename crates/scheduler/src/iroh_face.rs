@@ -1,19 +1,23 @@
-//! iroh Endpoint IO face (IROH-001).
+//! iroh Endpoint IO face (IROH-001 hb channel, IROH-002 exec channel).
 //!
 //! Owns everything with sockets in the iroh transport: secret-key file
 //! persistence, endpoint construction, the flagship-side accept loop (hb
-//! echo + ledger ingest) and the dial/echo face used by the PoC and the CLI.
+//! echo + ledger ingest; exec request → local run → result) and the dial
+//! face used by the CLI and the PoC.
 //!
-//! Design anchors (docs/design/iroh-transport.md):
+//! Design anchors (docs/design/iroh-transport.md, remote-exec-route.md §4):
 //! - Node identity = `EndpointId` (the public half of the local secret key).
 //! - `presets::Minimal` + `RelayMode::Disabled` for this ticket: outbound
 //!   fallback must not ride a third-party relay, and the LAN PoC has no
 //!   relay yet (dev relay deployment is a later ticket).
 //! - fleetd keeps the routing brain; iroh only carries bytes (end-to-end
 //!   encrypted by QUIC/TLS, no home-grown crypto).
+//! - Exec runs only for known peers: an EndpointId no heartbeat ever
+//!   registered gets a refusal row, never a shell (see
+//!   [`default_exec_handler`]).
 //!
 //! The sync serve process reaches this async face through
-//! [`spawn_accept_thread`]: a dedicated OS thread running its own tokio
+//! [`spawn_accept_face_with`]: a dedicated OS thread running its own tokio
 //! current-thread runtime, so the HTTP fallback world and the iroh world
 //! never share an executor.
 
@@ -21,11 +25,12 @@ use std::{net::SocketAddr, path::Path, sync::Arc};
 
 use anyhow::{Context, Result};
 use iroh::{
-    endpoint::{presets, Connection},
+    endpoint::{presets, Connection, RecvStream, SendStream},
     Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr,
 };
+use rusqlite::Connection as Db;
 
-use fleetd_core::iroh_proto::{self, HbEnvelope};
+use fleetd_core::iroh_proto::{self, ExecRequest, ExecResult, HbEnvelope};
 
 /// A heartbeat seen by the accept side is proof the agent is alive: rows
 /// older than this window count as unseen by the route face.
@@ -120,24 +125,46 @@ pub enum EchoOutcome {
     Mismatch,
 }
 
+/// Read one length-prefixed frame off a stream: 4-byte header, then exactly
+/// the announced payload. Oversized or short frames are errors; the caller
+/// decides whether that ends the stream or just skips it.
+async fn read_frame(recv: &mut RecvStream) -> Result<Vec<u8>> {
+    let mut header = [0u8; 4];
+    recv.read_exact(&mut header)
+        .await
+        .context("read frame header")?;
+    let declared = u32::from_be_bytes(header);
+    if declared > iroh_proto::MAX_FRAME_LEN {
+        anyhow::bail!("frame length {declared} exceeds cap");
+    }
+    let mut payload = vec![0u8; declared as usize];
+    recv.read_exact(&mut payload)
+        .await
+        .context("read frame payload")?;
+    Ok(payload)
+}
+
+/// Write one already-encoded frame and finish the send side (sync finish
+/// signals "frame complete" without closing the connection).
+async fn write_frame_bytes(send: &mut SendStream, frame: &[u8]) -> Result<()> {
+    send.write_all(frame).await.context("write frame")?;
+    send.finish().context("finish send side")
+}
+
+/// Encode `payload` and write it as one frame.
+async fn write_frame(send: &mut SendStream, payload: &[u8]) -> Result<()> {
+    write_frame_bytes(send, &iroh_proto::encode_frame(payload)).await
+}
+
 /// One heartbeat roundtrip over the hb channel: send the envelope as a
 /// single frame on a fresh bidirectional stream, wait for the flagship's
 /// echo, compare bytes. Returns the outcome (not an error) on a mismatch so
 /// the caller can report the channel as up-but-wrong.
 pub async fn hb_roundtrip(conn: &Connection, env: &HbEnvelope) -> Result<EchoOutcome> {
     let payload = serde_json::to_vec(env).context("encode hb envelope")?;
-    let frame = iroh_proto::encode_frame(&payload);
-    let (mut send, mut recv) = conn
-        .open_bi()
-        .await
-        .context("open hb stream")?;
-    send.write_all(&frame).await.context("send hb frame")?;
-    // Sync finish: signals the accept side "frame complete" without
-    // closing the connection (more streams may follow).
-    send.finish().context("finish hb send")?;
-    let mut echo = vec![0u8; frame.len()];
-    recv.read_exact(&mut echo).await.context("read hb echo")?;
-    let echoed = iroh_proto::decode_frame(&echo).context("decode hb echo")?;
+    let (mut send, mut recv) = conn.open_bi().await.context("open hb stream")?;
+    write_frame(&mut send, &payload).await?;
+    let echoed = read_frame(&mut recv).await.context("read hb echo")?;
     Ok(if echoed == payload {
         EchoOutcome::Matched
     } else {
@@ -145,19 +172,144 @@ pub async fn hb_roundtrip(conn: &Connection, env: &HbEnvelope) -> Result<EchoOut
     })
 }
 
-/// Flagship accept loop: for every incoming connection, handle hb streams
-/// until the peer hangs up. Each stream carries exactly one frame; the echo
-/// goes back first (the PoC's roundtrip proof), then the envelope lands in
-/// `on_hb` (ledger ingest). Stream-level errors are logged and skipped — a
-/// bad frame from one peer must not take the accept loop down.
+/// One exec roundtrip on the exec channel: send the request frame, read the
+/// result frame. A peer that answers with garbage is an error (the dialer
+/// must not report success); a peer that *refused* is a normal result with
+/// `exit=126`/`error` set — the channel worked, the policy said no.
+pub async fn exec_roundtrip(conn: &Connection, req: &ExecRequest) -> Result<ExecResult> {
+    let payload = serde_json::to_vec(req).context("encode exec request")?;
+    let (mut send, mut recv) = conn.open_bi().await.context("open exec stream")?;
+    write_frame(&mut send, &payload).await?;
+    let raw = read_frame(&mut recv).await.context("read exec result")?;
+    serde_json::from_slice(&raw).context("decode exec result")
+}
+
+/// Executes one exec request on this machine. Synchronous and blocking (up
+/// to the request's deadline); the accept face runs it on a blocking thread
+/// so other streams on the same runtime keep moving.
+pub type ExecHandler = dyn Fn(EndpointId, ExecRequest) -> ExecResult + Send + Sync;
+
+/// Opens the ledger for the exec policy (gate lookup, audit row). Shared so
+/// the handler and the local path can be handed the same opener.
+pub type LedgerOpener = Arc<dyn Fn() -> Result<Db> + Send + Sync>;
+
+/// Op name used for the audit row: events `kind = "op.host.iroh_exec"`.
+pub const EXEC_OP: &str = "iroh_exec";
+
+/// The accept side's exec policy:
+///
+/// 1. Known-peer gate — the EndpointId must be in `iroh_endpoints` (a
+///    heartbeat registered it). Strangers get [`EXEC_EXIT_REFUSED`], nothing
+///    runs. Identity here is TLS-verified by the handshake, not claimed.
+/// 2. Run locally through the HOSTRUN local face (`sh -c`, own process
+///    group, deadline kill), honoring `workdir`.
+/// 3. Audit: events row + oplog file with the source peer in the output
+///    header. Refusals are audited too — "who asked and was told no" is
+///    exactly what an operator wants to see after an incident.
+///
+/// `open_ledger` is called per request (gate lookup, then audit) so no
+/// connection is held across the run; tests pass a temp-ledger opener.
+pub fn default_exec_handler_with(open_ledger: LedgerOpener) -> Arc<ExecHandler> {
+    Arc::new(move |remote: EndpointId, req: ExecRequest| {
+        let peer = remote.to_string();
+        let c = match (open_ledger.as_ref())() {
+            Ok(c) => c,
+            Err(e) => return ExecResult::refused(format!("ledger unavailable: {e:#}")),
+        };
+        let known = store::iroh::endpoint_known(&c, &peer).unwrap_or(false);
+        if !known {
+            let msg = "unknown peer: endpoint id not registered by any heartbeat";
+            audit(
+                &c,
+                &peer,
+                &req.cmd,
+                msg,
+                iroh_proto::EXEC_EXIT_REFUSED as i64,
+                0,
+            );
+            return ExecResult::refused(msg);
+        }
+        exec_local_with(&req, &peer, &open_ledger)
+    })
+}
+
+/// [`default_exec_handler_with`] against the default ledger path.
+pub fn default_exec_handler() -> Arc<ExecHandler> {
+    default_exec_handler_with(std::sync::Arc::new(store::ledger::open))
+}
+
+/// The local path of `fleetd iroh exec --local` (route::resolve → Local):
+/// run on this machine through the same run + audit faces, without the
+/// peer gate — the caller is the operator at the keyboard, not a remote
+/// endpoint. `peer` names the audit subject ("local", or the EndpointId
+/// the remote handler already vetted).
+pub fn exec_local_with(req: &ExecRequest, peer: &str, open_ledger: &LedgerOpener) -> ExecResult {
+    let c = match (open_ledger.as_ref())() {
+        Ok(c) => c,
+        Err(e) => return ExecResult::refused(format!("ledger unavailable: {e:#}")),
+    };
+    let res = match fleetd_core::hostexec::run_dur_in(
+        &fleetd_core::hostexec::local_host(),
+        &req.cmd,
+        req.timeout(),
+        req.workdir.as_deref(),
+    ) {
+        Ok(out) => ExecResult::from_outcome(&out),
+        Err(e) => {
+            let mut r = ExecResult::refused(format!("spawn failed: {e:#}"));
+            r.exit = 1;
+            r
+        }
+    };
+    audit(
+        &c,
+        peer,
+        &req.cmd,
+        &describe(&res),
+        res.exit as i64,
+        res.elapsed_ms as i64,
+    );
+    res
+}
+
+/// [`exec_local_with`] against the default ledger path, audited as `local`.
+pub fn exec_local(req: &ExecRequest) -> ExecResult {
+    let opener: LedgerOpener = std::sync::Arc::new(store::ledger::open);
+    exec_local_with(req, "local", &opener)
+}
+
+/// Text the audit file keeps for one exec: the result fields plus both
+/// streams (the oplog file is the only place the full text lives).
+fn describe(res: &ExecResult) -> String {
+    format!(
+        "exit={} elapsed_ms={} truncated={} error={:?}\n--- stdout ---\n{}\n--- stderr ---\n{}",
+        res.exit, res.elapsed_ms, res.truncated, res.error, res.stdout, res.stderr
+    )
+}
+
+/// One audit row: events `kind=op.host.iroh_exec` + full text in the oplog
+/// dir (store::oplog). Capture failure is a warning on stderr, never a
+/// reason to fail or undo the exec.
+fn audit(c: &Db, peer: &str, cmd: &str, output: &str, exit: i64, ms: i64) {
+    let cmd = format!("[peer {peer}] {cmd}");
+    if let Err(e) = store::oplog::record(c, "local", EXEC_OP, &cmd, output, exit, ms) {
+        eprintln!("iroh exec: audit row failed: {e:#}");
+    }
+}
+
+/// Flagship accept loop: for every incoming connection, dispatch by ALPN —
+/// `fleetd/hb/1` echoes and ingests heartbeats, `fleetd/exec/1` runs
+/// requests through `on_exec` — until the peer hangs up. Stream-level
+/// errors are logged and skipped; a bad frame from one peer must not take
+/// the accept loop down.
 ///
 /// Returns when the endpoint closes (`Endpoint::close`), so callers control
 /// shutdown; this function never kills the process from a library thread.
-pub async fn accept_loop<F>(ep: Endpoint, on_hb: F)
-where
-    F: Fn(HbEnvelope, EndpointId) + Send + Sync + 'static,
-{
-    let on_hb = std::sync::Arc::new(on_hb);
+pub async fn accept_loop_with(
+    ep: Endpoint,
+    on_hb: Arc<dyn Fn(HbEnvelope, EndpointId) + Send + Sync>,
+    on_exec: Arc<ExecHandler>,
+) {
     loop {
         let Some(incoming) = ep.accept().await else {
             // Endpoint closed (serve shutting down or test teardown).
@@ -167,10 +319,9 @@ where
         let Ok(accepting) = incoming.accept() else {
             continue;
         };
-        let ep2 = ep.clone();
-        let handler = std::sync::Arc::clone(&on_hb);
+        let on_hb = Arc::clone(&on_hb);
+        let on_exec = Arc::clone(&on_exec);
         // One task per connection keeps a slow peer from stalling others.
-        // `on_hb` is shared behind an Arc (F itself is not Clone).
         let _ = tokio::spawn(async move {
             let conn = match accepting.await {
                 Ok(c) => c,
@@ -180,51 +331,79 @@ where
                 }
             };
             let remote = conn.remote_id();
-            handle_conn(&ep2, &conn, remote, handler.as_ref()).await;
+            if conn.alpn() == iroh_proto::ALPN_EXEC {
+                handle_exec_conn(&conn, remote, &on_exec).await;
+            } else {
+                handle_hb_conn(&conn, remote, on_hb.as_ref()).await;
+            }
         });
     }
 }
 
-/// Serve one connection: echo hb frames back, hand envelopes to `on_hb`,
+/// Serve one hb connection: echo frames back, hand envelopes to `on_hb`,
 /// stop at the first unrecoverable stream error.
-async fn handle_conn<F>(
-    _ep: &Endpoint,
+async fn handle_hb_conn(
     conn: &Connection,
     remote: EndpointId,
-    on_hb: &F,
-) where
-    F: Fn(HbEnvelope, EndpointId) + Send + Sync + 'static,
-{
+    on_hb: &(dyn Fn(HbEnvelope, EndpointId) + Send + Sync),
+) {
     loop {
         let Ok((mut send, mut recv)) = conn.accept_bi().await else {
             break; // peer closed the connection: done, not an error
         };
-        // Frame arrives as: 4-byte header, then payload. Read exactly that.
-        let mut header = [0u8; 4];
-        if recv.read_exact(&mut header).await.is_err() {
-            break;
-        }
-        let declared = u32::from_be_bytes(header);
-        if declared as usize > iroh_proto::MAX_FRAME_LEN as usize {
-            eprintln!("iroh: {remote} sent oversized frame ({declared} B), dropping stream");
-            continue;
-        }
-        let mut payload = vec![0u8; declared as usize];
-        if recv.read_exact(&mut payload).await.is_err() {
-            break;
-        }
+        let payload = match read_frame(&mut recv).await {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("iroh: {remote} bad hb frame: {e:#}, dropping stream");
+                continue;
+            }
+        };
         // Echo first: the PoC's roundtrip proof is byte-exact.
-        let mut frame = Vec::with_capacity(4 + payload.len());
-        frame.extend_from_slice(&header);
-        frame.extend_from_slice(&payload);
-        if send.write_all(&frame).await.is_err() {
+        if write_frame(&mut send, &payload).await.is_err() {
             continue;
         }
-        let _ = send.finish();
         // Then ingest: same ledger path as the HTTP fallback body.
         match serde_json::from_slice::<HbEnvelope>(&payload) {
             Ok(env) => on_hb(env, remote),
             Err(e) => eprintln!("iroh: hb envelope from {remote} not parseable: {e}"),
+        }
+    }
+}
+
+/// Serve one exec connection: one request frame per stream, each answered
+/// with a result frame. A request that does not parse still gets a refusal
+/// frame so the dialer sees an explicit answer instead of a dead stream.
+async fn handle_exec_conn(conn: &Connection, remote: EndpointId, on_exec: &Arc<ExecHandler>) {
+    loop {
+        let Ok((mut send, mut recv)) = conn.accept_bi().await else {
+            break; // peer closed the connection: done, not an error
+        };
+        let req: std::result::Result<ExecRequest, String> = match read_frame(&mut recv).await {
+            Ok(payload) => {
+                serde_json::from_slice::<ExecRequest>(&payload).map_err(|e| e.to_string())
+            }
+            Err(e) => Err(format!("{e:#}")),
+        };
+        let res = match req {
+            Ok(req) => {
+                let h = Arc::clone(on_exec);
+                // The handler blocks for up to the deadline: keep it off the
+                // runtime thread the accept loop lives on.
+                tokio::task::spawn_blocking(move || h(remote, req))
+                    .await
+                    .unwrap_or_else(|e| ExecResult::refused(format!("exec worker failed: {e}")))
+            }
+            Err(e) => {
+                eprintln!("iroh exec: {remote} sent an unusable request: {e:#}");
+                ExecResult::refused(format!("bad request: {e}"))
+            }
+        };
+        // to_frame (not a raw to_vec): the streams may exceed the frame cap
+        // and must arrive cut + flagged, never dropped by the dialer.
+        let frame = res.to_frame();
+        if write_frame_bytes(&mut send, &frame).await.is_err() {
+            eprintln!("iroh exec: {remote} went away before the result landed");
+            break;
         }
     }
 }
@@ -246,10 +425,13 @@ pub struct AcceptFaceHandle {
 /// no actor ever reads it — learned the hard way, see the loopback test.)
 ///
 /// Serve keeps its sync HTTP world; the two faces share nothing but the
-/// ledger.
-pub fn spawn_accept_face(
+/// ledger. `on_exec` is the exec policy for `fleetd/exec/1` connections —
+/// serve passes [`default_exec_handler`]; callers that only want the hb
+/// channel keep [`spawn_accept_face`], which refuses every exec.
+pub fn spawn_accept_face_with(
     secret: SecretKey,
     on_hb: Arc<dyn Fn(HbEnvelope, EndpointId) + Send + Sync>,
+    on_exec: Arc<ExecHandler>,
 ) -> AcceptFaceHandle {
     let (tx, rx) = std::sync::mpsc::channel();
     let join = std::thread::Builder::new()
@@ -274,7 +456,7 @@ pub fn spawn_accept_face(
                     }
                 };
                 let _ = tx.send(Ok(ep.clone()));
-                accept_loop(ep, move |env, id| on_hb(env, id)).await;
+                accept_loop_with(ep, on_hb, on_exec).await;
             });
             // Reached when the endpoint was closed by the owning process.
         })
@@ -282,10 +464,24 @@ pub fn spawn_accept_face(
     AcceptFaceHandle { endpoint: rx, join }
 }
 
+/// [`spawn_accept_face_with`] with exec disabled: every `fleetd/exec/1`
+/// connection is answered with a refusal, nothing runs.
+pub fn spawn_accept_face(
+    secret: SecretKey,
+    on_hb: Arc<dyn Fn(HbEnvelope, EndpointId) + Send + Sync>,
+) -> AcceptFaceHandle {
+    spawn_accept_face_with(
+        secret,
+        on_hb,
+        Arc::new(|_, _| ExecResult::refused("exec face not enabled")),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use std::time::Duration;
 
     fn tmp_key(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("fleetd-iroh-face-test-{tag}"));
@@ -411,5 +607,316 @@ mod tests {
         let _ = face.join.join();
         let _ = std::fs::remove_dir_all(tmp_key("echo-server").parent().unwrap());
         let _ = std::fs::remove_dir_all(tmp_key("echo-client").parent().unwrap());
+    }
+
+    // --- exec channel (IROH-002) ---
+
+    /// A temp ledger for the exec policy tests. `FLEETD_OPLOG_DIR` is
+    /// pointed at a temp dir as store::oplog demands: the audit rows get
+    /// ids from a fresh db (1, 2, ...) and would otherwise overwrite the
+    /// real oplog files of the same name.
+    fn tmp_ledger(tag: &str) -> (PathBuf, LedgerOpener) {
+        let dir = std::env::temp_dir().join(format!("fleetd-iroh-exec-test-{tag}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("FLEETD_OPLOG_DIR", dir.join("oplog"));
+        let opener: LedgerOpener = Arc::new({
+            let path = dir.join("ledger.db");
+            move || {
+                let c = Db::open(&path)?;
+                c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")?;
+                store::ledger::migrate(&c)?;
+                Ok(c)
+            }
+        });
+        opener().unwrap();
+        (dir, opener)
+    }
+
+    fn register(opener: &LedgerOpener, id: EndpointId) {
+        let c = opener().unwrap();
+        store::iroh::endpoint_upsert(&c, "work-runner", &id.to_string(), 1).unwrap();
+    }
+
+    /// (exit, audit subject) per exec audit row, oldest first.
+    fn audit_rows(opener: &LedgerOpener) -> Vec<(i64, String)> {
+        let c = opener().unwrap();
+        let mut st = c
+            .prepare(
+                "SELECT json_extract(note, '$.exit'), json_extract(note, '$.host')
+                 FROM events WHERE kind = 'op.host.iroh_exec' ORDER BY id",
+            )
+            .unwrap();
+        st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap()
+    }
+
+    fn exec_count(opener: &LedgerOpener) -> i64 {
+        let c = opener().unwrap();
+        c.query_row(
+            "SELECT count(*) FROM events WHERE kind = 'op.host.iroh_exec'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    /// Server face + client dial through the same shapes the CLI uses:
+    /// endpoint built and driven on its own thread, client connects on the
+    /// exec ALPN with the bound-socket hint, one request in, one result out.
+    async fn server_hint(face: &AcceptFaceHandle) -> (Endpoint, std::net::SocketAddr) {
+        let ep = face
+            .endpoint
+            .recv_timeout(Duration::from_secs(10))
+            .expect("face thread alive")
+            .expect("server endpoint binds");
+        let hint = ep
+            .bound_sockets()
+            .iter()
+            .find(|sa| sa.is_ipv4())
+            .copied()
+            .expect("ipv4 bound socket");
+        (ep, hint)
+    }
+
+    fn shutdown(face: AcceptFaceHandle, server_ep: Endpoint) {
+        let closer = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        closer.block_on(async move { server_ep.close().await });
+        let _ = face.join.join();
+    }
+
+    #[test]
+    fn exec_roundtrip_over_loopback() {
+        let (dir, opener) = tmp_ledger("roundtrip");
+        let server_key = load_or_create_secret(&tmp_key("exec-server")).unwrap();
+        let client_key = load_or_create_secret(&tmp_key("exec-client")).unwrap();
+        let client_id = client_key.public();
+        register(&opener, client_id);
+
+        let face = spawn_accept_face_with(
+            server_key,
+            Arc::new(|_, _| {}),
+            default_exec_handler_with(opener.clone()),
+        );
+        let client_rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (res, server_ep) = client_rt.block_on(async {
+            let (server_ep, hint) = server_hint(&face).await;
+            let ep = build_endpoint(&client_key).await.unwrap();
+            let conn = ep
+                .connect(dial_addr(server_ep.id(), Some(hint)), iroh_proto::ALPN_EXEC)
+                .await
+                .unwrap();
+            let req = ExecRequest {
+                cmd: "echo hello-iroh".into(),
+                timeout_ms: None,
+                workdir: None,
+            };
+            (exec_roundtrip(&conn, &req).await.unwrap(), server_ep)
+        });
+        shutdown(face, server_ep);
+        client_rt.shutdown_background();
+
+        assert_eq!(res.exit, 0, "{:?}", res.error);
+        // hostexec's clean_text trims the trailing newline, as for `host run`.
+        assert_eq!(res.stdout, "hello-iroh");
+        assert!(!res.truncated);
+        // Audit: one row, the vetted peer as the subject.
+        let rows = audit_rows(&opener);
+        assert_eq!(rows, vec![(0, "local".to_string())]);
+        let c = opener().unwrap();
+        let cmd: String = c
+            .query_row(
+                "SELECT json_extract(note, '$.cmd') FROM events WHERE kind = 'op.host.iroh_exec'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            cmd.starts_with(&format!("[peer {client_id}] echo hello-iroh")),
+            "{cmd}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(tmp_key("exec-server").parent().unwrap());
+        let _ = std::fs::remove_dir_all(tmp_key("exec-client").parent().unwrap());
+    }
+
+    #[test]
+    fn unknown_peer_is_refused_without_running() {
+        let (dir, opener) = tmp_ledger("unknown");
+        let marker = dir.join("must-not-exist");
+        let server_key = load_or_create_secret(&tmp_key("refuse-server")).unwrap();
+        let client_key = load_or_create_secret(&tmp_key("refuse-client")).unwrap();
+        // Deliberately NOT registered: the client is a stranger.
+
+        let face = spawn_accept_face_with(
+            server_key,
+            Arc::new(|_, _| {}),
+            default_exec_handler_with(opener.clone()),
+        );
+        let client_rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (res, server_ep) = client_rt.block_on(async {
+            let (server_ep, hint) = server_hint(&face).await;
+            let ep = build_endpoint(&client_key).await.unwrap();
+            let conn = ep
+                .connect(dial_addr(server_ep.id(), Some(hint)), iroh_proto::ALPN_EXEC)
+                .await
+                .unwrap();
+            let req = ExecRequest {
+                cmd: format!("touch {}", marker.display()),
+                timeout_ms: None,
+                workdir: None,
+            };
+            (exec_roundtrip(&conn, &req).await.unwrap(), server_ep)
+        });
+        shutdown(face, server_ep);
+        client_rt.shutdown_background();
+
+        assert_eq!(res.exit, iroh_proto::EXEC_EXIT_REFUSED);
+        assert!(res.error.as_deref().unwrap().contains("unknown peer"));
+        assert!(!marker.exists(), "a stranger's command must never run");
+        // The refusal itself is audited with the stranger's id as subject.
+        let rows = audit_rows(&opener);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, iroh_proto::EXEC_EXIT_REFUSED as i64);
+        let c = opener().unwrap();
+        let cmd: String = c
+            .query_row("SELECT json_extract(note, '$.cmd') FROM events", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(
+            cmd.starts_with(&format!("[peer {}] touch", client_key.public())),
+            "{cmd}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(tmp_key("refuse-server").parent().unwrap());
+        let _ = std::fs::remove_dir_all(tmp_key("refuse-client").parent().unwrap());
+    }
+
+    #[test]
+    fn exec_deadline_kills_the_child() {
+        let (dir, opener) = tmp_ledger("timeout");
+        let server_key = load_or_create_secret(&tmp_key("kill-server")).unwrap();
+        let client_key = load_or_create_secret(&tmp_key("kill-client")).unwrap();
+        register(&opener, client_key.public());
+
+        let face = spawn_accept_face_with(
+            server_key,
+            Arc::new(|_, _| {}),
+            default_exec_handler_with(opener.clone()),
+        );
+        let client_rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (res, server_ep) = client_rt.block_on(async {
+            let (server_ep, hint) = server_hint(&face).await;
+            let ep = build_endpoint(&client_key).await.unwrap();
+            let conn = ep
+                .connect(dial_addr(server_ep.id(), Some(hint)), iroh_proto::ALPN_EXEC)
+                .await
+                .unwrap();
+            let req = ExecRequest {
+                cmd: "sleep 5".into(),
+                timeout_ms: Some(300),
+                workdir: None,
+            };
+            (exec_roundtrip(&conn, &req).await.unwrap(), server_ep)
+        });
+        shutdown(face, server_ep);
+        client_rt.shutdown_background();
+
+        assert_eq!(res.exit, iroh_proto::EXEC_EXIT_TIMEOUT);
+        assert_eq!(res.error.as_deref(), Some("timeout"));
+        assert!(
+            res.elapsed_ms >= 300 && res.elapsed_ms < 2_000,
+            "elapsed {}",
+            res.elapsed_ms
+        );
+        assert!(res.stderr.contains("TIMEOUT after 300ms"), "{}", res.stderr);
+        // The elapsed bound above is the kill proof (a survivor would hold
+        // the stream open for the full 5 s); the row carries the 124.
+        let rows = audit_rows(&opener);
+        assert_eq!(rows[0].0, iroh_proto::EXEC_EXIT_TIMEOUT as i64);
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(tmp_key("kill-server").parent().unwrap());
+        let _ = std::fs::remove_dir_all(tmp_key("kill-client").parent().unwrap());
+    }
+
+    /// route::resolve → Local: no connection is built, the run + audit
+    /// faces are the same as for a remote exec, the gate is skipped.
+    #[test]
+    fn local_path_runs_and_audits_without_a_connection() {
+        let (dir, opener) = tmp_ledger("local-path");
+        let res = exec_local_with(
+            &ExecRequest {
+                cmd: "hostname".into(),
+                timeout_ms: None,
+                workdir: None,
+            },
+            "local",
+            &opener,
+        );
+        assert_eq!(res.exit, 0, "{:?}", res.error);
+        let expected = fleetd_core::hostexec::run_dur(
+            &fleetd_core::hostexec::local_host(),
+            "hostname",
+            Duration::from_secs(10),
+        )
+        .unwrap()
+        .stdout;
+        assert_eq!(res.stdout, expected);
+        let rows = audit_rows(&opener);
+        assert_eq!(rows, vec![(0, "local".to_string())]);
+        let c = opener().unwrap();
+        let cmd: String = c
+            .query_row("SELECT json_extract(note, '$.cmd') FROM events", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        // Same row shape as a remote exec: the source names the subject.
+        assert_eq!(cmd, "[peer local] hostname");
+
+        // workdir is honored; a missing one fails the spawn explicitly.
+        let tmp = std::env::temp_dir();
+        let res = exec_local_with(
+            &ExecRequest {
+                cmd: "pwd".into(),
+                timeout_ms: None,
+                workdir: Some(tmp.display().to_string()),
+            },
+            "local",
+            &opener,
+        );
+        assert_eq!(res.exit, 0);
+        assert_eq!(res.stdout.trim(), tmp.display().to_string());
+        let res = exec_local_with(
+            &ExecRequest {
+                cmd: "pwd".into(),
+                timeout_ms: None,
+                workdir: Some(dir.join("no-such-dir").display().to_string()),
+            },
+            "local",
+            &opener,
+        );
+        assert_eq!(res.exit, 1);
+        assert!(
+            res.error.as_deref().unwrap().starts_with("spawn failed"),
+            "{:?}",
+            res.error
+        );
+        assert_eq!(exec_count(&opener), 3);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

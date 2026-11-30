@@ -201,6 +201,41 @@ fn ssh_base(host: &Host) -> Vec<String> {
 /// `capture` selects piped output; callers that only want the exit use it
 /// to keep large outputs out of memory.
 pub fn run(host: &Host, cmd: &str, timeout_secs: u64) -> Result<RunOutcome> {
+    run_dur(host, cmd, Duration::from_secs(timeout_secs))
+}
+
+/// The local machine as a [`Host`]: what the iroh exec face executes on
+/// (IROH-002). Same shape as the `hosts` entry named "local".
+pub fn local_host() -> Host {
+    Host {
+        name: "local".into(),
+        ssh: "local".into(),
+        max_concurrent: 1,
+        os: std::env::consts::OS.into(),
+        workdir: String::new(),
+        scratch: String::new(),
+        cleanup_hours: 0,
+        jump: String::new(),
+    }
+}
+
+/// Like [`run`] with a millisecond-precise deadline (IROH-002 exec
+/// requests carry `timeout_ms`; whole-second rounding would turn a 300 ms
+/// request into a 1 s one).
+pub fn run_dur(host: &Host, cmd: &str, timeout: Duration) -> Result<RunOutcome> {
+    run_dur_in(host, cmd, timeout, None)
+}
+
+/// Like [`run_dur`] with an explicit working directory for the local face
+/// (`ssh == "local"` only; an ssh host lands in its own home regardless).
+/// A missing directory fails the spawn with the OS error — callers report
+/// it, they do not fall back to some other directory.
+pub fn run_dur_in(
+    host: &Host,
+    cmd: &str,
+    timeout: Duration,
+    cwd: Option<&str>,
+) -> Result<RunOutcome> {
     let started = Instant::now();
     let mut command = if host.ssh == "local" {
         // Shell -c so quoting works exactly like the remote face.
@@ -229,6 +264,9 @@ pub fn run(host: &Host, cmd: &str, timeout_secs: u64) -> Result<RunOutcome> {
         c.arg(cmd);
         c
     };
+    if let (Some(dir), "local") = (cwd, host.ssh.as_str()) {
+        command.current_dir(dir);
+    }
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -264,7 +302,7 @@ pub fn run(host: &Host, cmd: &str, timeout_secs: u64) -> Result<RunOutcome> {
     let se_t = drain(child.stderr.take());
 
     // Poll for exit; the pumps keep the pipes clear meanwhile.
-    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    let deadline = Instant::now() + timeout;
     let mut timed_out = false;
     loop {
         match child.try_wait()? {
@@ -289,10 +327,25 @@ pub fn run(host: &Host, cmd: &str, timeout_secs: u64) -> Result<RunOutcome> {
             }
         }
     }
-    // Timeout: kill the child. With our own process group the ssh client
-    // dies immediately; the remote session is torn down by sshd on
-    // connection loss. Killing closes the pipes, so the pumps unblock;
-    // join them so no thread outlives the call.
+    // Timeout: kill the whole process group, not just the child. `sh -c`
+    // forks its command (dash does), so killing the shell alone leaves the
+    // grandchild alive holding the pipe write ends — the pumps see no EOF
+    // and the join below blocks until the orphan finishes on its own
+    // (`sleep 5` at a 300 ms deadline reported 5006 ms, IROH-002). With our
+    // own group a negative pid reaches every descendant; the remote session
+    // of an ssh host is torn down by sshd on connection loss. Killing
+    // closes the pipes, so the pumps unblock; join them so no thread
+    // outlives the call.
+    #[cfg(unix)]
+    {
+        let pgid = format!("-{}", child.id());
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &pgid])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
     let _ = child.kill();
     let _ = child.wait();
     let _ = so_t.join();
@@ -301,7 +354,7 @@ pub fn run(host: &Host, cmd: &str, timeout_secs: u64) -> Result<RunOutcome> {
         exit_code: None,
         timed_out: true,
         stdout: String::new(),
-        stderr: format!("TIMEOUT after {}s: {}", timeout_secs, cmd),
+        stderr: format!("TIMEOUT after {}ms: {}", timeout.as_millis(), cmd),
         duration_ms: started.elapsed().as_millis(),
     })
 }
@@ -701,6 +754,38 @@ mod tests {
         assert!(!out.timed_out, "large output must not hit the timeout");
         assert_eq!(out.exit_code, Some(0));
         assert_eq!(out.stdout.len(), 131072);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deadline_kills_the_forked_grandchild_too() {
+        // Regression (IROH-002): `sh -c` forks its command, so killing the
+        // shell alone left `sleep` alive holding the pipes — the pumps saw
+        // no EOF and a 300 ms deadline took the full 5 s to return.
+        let out = run_dur(&local_host(), "sleep 5", Duration::from_millis(300)).expect("run");
+        assert!(out.timed_out);
+        assert!(out.duration_ms < 2_000, "elapsed {} ms", out.duration_ms);
+        assert!(out.stderr.contains("TIMEOUT after 300ms"));
+    }
+
+    #[test]
+    fn run_dur_in_honors_workdir_for_local() {
+        let tmp = std::env::temp_dir();
+        let out = run_dur_in(
+            &local_host(),
+            "pwd",
+            Duration::from_secs(10),
+            Some(tmp.to_str().unwrap()),
+        )
+        .expect("run");
+        assert_eq!(out.exit_code, Some(0));
+        assert_eq!(out.stdout, tmp.display().to_string());
+        // No directory given: the caller's cwd, as before.
+        let out = run_dur_in(&local_host(), "pwd", Duration::from_secs(10), None).expect("run");
+        assert_eq!(
+            out.stdout,
+            std::env::current_dir().unwrap().display().to_string()
+        );
     }
 
     #[test]

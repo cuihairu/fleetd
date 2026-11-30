@@ -1,9 +1,9 @@
 //! Wire format for the fleetd iroh ALPN channels (IROH-001).
 //!
 //! Channel plan (docs/design/iroh-transport.md §3): `fleetd/hb/1` carries
-//! heartbeat envelopes, `fleetd/exec/1` is reserved for the exec face
-//! (IROH-002). Frames are length-prefixed so each side reads exactly one
-//! frame per bidirectional stream without guessing boundaries:
+//! heartbeat envelopes, `fleetd/exec/1` carries [`ExecRequest`] /
+//! [`ExecResult`] (IROH-002). Frames are length-prefixed so each side reads
+//! exactly one frame per bidirectional stream without guessing boundaries:
 //!
 //! ```text
 //! +-------------+-------------------+
@@ -18,11 +18,13 @@ use serde::{Deserialize, Serialize};
 
 /// Heartbeat channel ALPN (this ticket: echo PoC + heartbeat migration).
 pub const ALPN_HB: &[u8] = b"fleetd/hb/1";
-/// Exec channel ALPN (reserved; IROH-002 wires the request/response face).
+/// Exec channel ALPN: one [`ExecRequest`] frame in, one [`ExecResult`] frame
+/// back on the same stream.
 pub const ALPN_EXEC: &[u8] = b"fleetd/exec/1";
 
-/// Frame cap: heartbeats are small JSON documents; anything larger is a bug
-/// or an attack — refuse before allocating.
+/// Frame cap: heartbeats are small JSON documents and exec streams are cut
+/// to fit ([`ExecResult::to_frame`]); anything larger is a bug or an attack
+/// — refuse before allocating.
 pub const MAX_FRAME_LEN: u32 = 256 * 1024;
 
 /// Frame validation failures. Cheap `Copy` errors: the accept loop logs and
@@ -113,6 +115,116 @@ pub struct HbEnvelope {
     pub host: String,
     /// The heartbeat body, verbatim `SeatEvent` semantics.
     pub event: crate::verdict::SeatEvent,
+}
+
+/// Deadline applied when an exec request names none (IROH-002).
+pub const EXEC_DEFAULT_TIMEOUT_MS: u64 = 60_000;
+/// Exit code reported for a timed-out exec — same convention as the
+/// `fleetd host run` CLI (124 = coreutils timeout).
+pub const EXEC_EXIT_TIMEOUT: i32 = 124;
+/// Exit code for a request refused before execution (unknown peer, bad
+/// frame) — 126 = shell "found but cannot execute".
+pub const EXEC_EXIT_REFUSED: i32 = 126;
+
+/// One remote execution request on the exec channel (IROH-002). Plain
+/// strings inside the length-prefixed JSON frame: the frame is already
+/// binary-safe, so base64 would only inflate output by a third.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecRequest {
+    /// Shell command line, run via `sh -c` / `cmd /c` on the target.
+    pub cmd: String,
+    /// Deadline in milliseconds; `None` = [`EXEC_DEFAULT_TIMEOUT_MS`].
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    /// Optional working directory on the target.
+    #[serde(default)]
+    pub workdir: Option<String>,
+}
+
+impl ExecRequest {
+    /// Effective deadline.
+    pub fn timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.timeout_ms.unwrap_or(EXEC_DEFAULT_TIMEOUT_MS))
+    }
+}
+
+/// Execution result sent back on the same stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecResult {
+    pub exit: i32,
+    pub stdout: String,
+    pub stderr: String,
+    pub elapsed_ms: u64,
+    /// True when the streams were cut so the frame fits [`MAX_FRAME_LEN`].
+    pub truncated: bool,
+    /// Set when the request did not run to a normal exit: refused before
+    /// execution, or killed by the deadline.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+impl ExecResult {
+    /// A request that was refused before anything ran.
+    pub fn refused(msg: impl Into<String>) -> Self {
+        Self {
+            exit: EXEC_EXIT_REFUSED,
+            stdout: String::new(),
+            stderr: String::new(),
+            elapsed_ms: 0,
+            truncated: false,
+            error: Some(msg.into()),
+        }
+    }
+
+    /// Map a finished [`crate::hostexec::RunOutcome`] onto the wire shape.
+    pub fn from_outcome(out: &crate::hostexec::RunOutcome) -> Self {
+        if out.timed_out {
+            return Self {
+                exit: EXEC_EXIT_TIMEOUT,
+                stdout: String::new(),
+                stderr: out.stderr.clone(),
+                elapsed_ms: out.duration_ms as u64,
+                truncated: false,
+                error: Some("timeout".into()),
+            };
+        }
+        Self {
+            exit: out.exit_code.unwrap_or(1),
+            stdout: out.stdout.clone(),
+            stderr: out.stderr.clone(),
+            elapsed_ms: out.duration_ms as u64,
+            truncated: false,
+            error: None,
+        }
+    }
+
+    /// Serialize into a frame no larger than [`MAX_FRAME_LEN`]. Oversized
+    /// streams are halved (on char boundaries) until the JSON fits; the
+    /// result is marked `truncated`. Fragmentation is a later ticket — a
+    /// cut with an honest flag beats a frame the peer must drop.
+    pub fn to_frame(&self) -> Vec<u8> {
+        let mut r = self.clone();
+        for _ in 0..32 {
+            let json = serde_json::to_vec(&r).expect("ExecResult serializes");
+            if json.len() <= MAX_FRAME_LEN as usize {
+                return encode_frame(&json);
+            }
+            r.truncated = true;
+            r.stdout = halve(&r.stdout);
+            r.stderr = halve(&r.stderr);
+        }
+        // Unreachable in practice (error text alone is tiny); keep the
+        // contract anyway: empty streams always fit.
+        r.stdout.clear();
+        r.stderr.clear();
+        r.truncated = true;
+        encode_frame(&serde_json::to_vec(&r).expect("ExecResult serializes"))
+    }
+}
+
+fn halve(s: &str) -> String {
+    let n = s.chars().count();
+    s.chars().take(n / 2).collect()
 }
 
 #[cfg(test)]
@@ -209,5 +321,126 @@ mod tests {
         let payload = decode_frame(&frame).unwrap();
         let back: HbEnvelope = serde_json::from_slice(payload).unwrap();
         assert_eq!(serde_json::to_value(&back).unwrap(), serde_json::to_value(&env).unwrap());
+    }
+
+    #[test]
+    fn exec_request_defaults_timeout_and_workdir() {
+        let req: ExecRequest = serde_json::from_str(r#"{"cmd":"hostname"}"#).unwrap();
+        assert_eq!(req.cmd, "hostname");
+        assert_eq!(req.timeout_ms, None);
+        assert_eq!(req.workdir, None);
+        assert_eq!(
+            req.timeout(),
+            std::time::Duration::from_millis(EXEC_DEFAULT_TIMEOUT_MS)
+        );
+
+        let req: ExecRequest =
+            serde_json::from_str(r#"{"cmd":"ls","timeout_ms":500,"workdir":"/tmp"}"#).unwrap();
+        assert_eq!(req.timeout(), std::time::Duration::from_millis(500));
+        assert_eq!(req.workdir.as_deref(), Some("/tmp"));
+    }
+
+    #[test]
+    fn exec_result_from_outcome_maps_exit_and_timeout() {
+        use crate::hostexec::RunOutcome;
+        let ok = ExecResult::from_outcome(&RunOutcome {
+            exit_code: Some(0),
+            timed_out: false,
+            stdout: "flagship\n".into(),
+            stderr: String::new(),
+            duration_ms: 12,
+        });
+        assert_eq!(ok.exit, 0);
+        assert_eq!(ok.stdout, "flagship\n");
+        assert_eq!(ok.elapsed_ms, 12);
+        assert!(!ok.truncated);
+        assert_eq!(ok.error, None);
+
+        let killed = ExecResult::from_outcome(&RunOutcome {
+            exit_code: None,
+            timed_out: true,
+            stdout: String::new(),
+            stderr: "TIMEOUT after 500ms: sleep 5".into(),
+            duration_ms: 517,
+        });
+        assert_eq!(killed.exit, EXEC_EXIT_TIMEOUT);
+        assert_eq!(killed.elapsed_ms, 517);
+        assert_eq!(killed.error.as_deref(), Some("timeout"));
+
+        // No exit code without a timeout is a spawn failure: report 1, not 0.
+        let failed = ExecResult::from_outcome(&RunOutcome {
+            exit_code: None,
+            timed_out: false,
+            stdout: String::new(),
+            stderr: "No such file".into(),
+            duration_ms: 1,
+        });
+        assert_eq!(failed.exit, 1);
+        assert_eq!(failed.error, None);
+    }
+
+    #[test]
+    fn exec_frame_roundtrip_keeps_small_streams_intact() {
+        let res = ExecResult::from_outcome(&crate::hostexec::RunOutcome {
+            exit_code: Some(3),
+            timed_out: false,
+            stdout: "x".repeat(1000),
+            stderr: "boom".into(),
+            duration_ms: 7,
+        });
+        let frame = res.to_frame();
+        assert!(frame.len() <= 4 + MAX_FRAME_LEN as usize);
+        let back: ExecResult = serde_json::from_slice(decode_frame(&frame).unwrap()).unwrap();
+        assert_eq!(back, res);
+    }
+
+    #[test]
+    fn exec_frame_truncates_huge_streams_to_fit() {
+        let res = ExecResult::from_outcome(&crate::hostexec::RunOutcome {
+            exit_code: Some(0),
+            timed_out: false,
+            stdout: "y".repeat(4 * 1024 * 1024),
+            stderr: "z".repeat(1024 * 1024),
+            duration_ms: 30,
+        });
+        let frame = res.to_frame();
+        assert!(
+            frame.len() <= 4 + MAX_FRAME_LEN as usize,
+            "frame is {} bytes",
+            frame.len()
+        );
+        let back: ExecResult = serde_json::from_slice(decode_frame(&frame).unwrap()).unwrap();
+        assert!(back.truncated);
+        assert_eq!(back.exit, 0);
+        assert!(back.stdout.starts_with("yyyy"));
+        assert!(back.stderr.starts_with("zzzz"));
+    }
+
+    #[test]
+    fn exec_frame_truncation_stays_on_char_boundaries() {
+        let res = ExecResult::from_outcome(&crate::hostexec::RunOutcome {
+            exit_code: Some(0),
+            timed_out: false,
+            stdout: "汉字".repeat(300_000),
+            stderr: String::new(),
+            duration_ms: 1,
+        });
+        let frame = res.to_frame();
+        assert!(frame.len() <= 4 + MAX_FRAME_LEN as usize);
+        let back: ExecResult = serde_json::from_slice(decode_frame(&frame).unwrap()).unwrap();
+        assert!(back.truncated);
+        // Every char survived whole: no replacement chars from a mid-code-point cut.
+        assert!(back.stdout.chars().all(|c| c == '汉' || c == '字'));
+    }
+
+    #[test]
+    fn refused_result_is_explicit() {
+        let res = ExecResult::refused("unknown peer");
+        assert_eq!(res.exit, EXEC_EXIT_REFUSED);
+        assert_eq!(res.error.as_deref(), Some("unknown peer"));
+        assert!(res.stdout.is_empty() && res.stderr.is_empty());
+        let back: ExecResult =
+            serde_json::from_slice(decode_frame(&res.to_frame()).unwrap()).unwrap();
+        assert_eq!(back, res);
     }
 }

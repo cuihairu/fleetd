@@ -58,6 +58,23 @@ pub fn endpoint_list(c: &Connection) -> Result<Vec<(String, String, i64)>> {
     Ok(rows)
 }
 
+/// Known-peer gate for the exec face (IROH-002): has this EndpointId ever
+/// been registered (via heartbeat ingest) by any fleet host?
+pub fn endpoint_known(c: &Connection, endpoint_id: &str) -> Result<bool> {
+    let mut st = c.prepare("SELECT 1 FROM iroh_endpoints WHERE endpoint_id = ?1 LIMIT 1")?;
+    Ok(st.exists(rusqlite::params![endpoint_id])?)
+}
+
+/// Reverse lookup: which fleet host registered this EndpointId.
+pub fn endpoint_host(c: &Connection, endpoint_id: &str) -> Result<Option<String>> {
+    let mut st = c.prepare("SELECT host FROM iroh_endpoints WHERE endpoint_id = ?1 LIMIT 1")?;
+    let mut rows = st.query([endpoint_id])?;
+    match rows.next()? {
+        Some(r) => Ok(Some(r.get(0)?)),
+        None => Ok(None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -85,5 +102,20 @@ mod tests {
         assert_eq!(wr.2, 2000);
         // Host ordering is stable.
         assert_eq!(all[0].0, "flagship");
+    }
+
+    #[test]
+    fn known_and_host_lookup_by_endpoint_id() {
+        let c = mem();
+        assert!(!endpoint_known(&c, "abc123").unwrap());
+        assert_eq!(endpoint_host(&c, "abc123").unwrap(), None);
+        endpoint_upsert(&c, "work-runner", "abc123", 1000).unwrap();
+        assert!(endpoint_known(&c, "abc123").unwrap());
+        assert_eq!(
+            endpoint_host(&c, "abc123").unwrap().as_deref(),
+            Some("work-runner")
+        );
+        // Exact match only: a prefix is a stranger.
+        assert!(!endpoint_known(&c, "abc12").unwrap());
     }
 }

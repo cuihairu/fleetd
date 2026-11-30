@@ -826,6 +826,82 @@ impl FleetMcp {
             Ok(out.display().to_string())
         })
     }
+
+    /// Remote execution over the iroh exec channel (IROH-002): ALPN
+    /// `fleetd/exec/1`, one request frame in, one structured result frame
+    /// back. Same run + audit faces as `host_run` on the target; the
+    /// target refuses strangers (an EndpointId no heartbeat registered), so
+    /// the host must have sent at least one heartbeat first. `local` takes
+    /// the local path (no connection). Returns the result JSON plus `via`.
+    #[tool(
+        name = "iroh_exec",
+        description = "Run one command on a fleet host over the iroh exec channel (no ssh). host = fleet host name with a registered EndpointId, or 'local'. Returns JSON {exit, stdout, stderr, elapsed_ms, truncated, error, via}; exit 124 = killed by timeout_ms, 126 = refused (unknown peer)."
+    )]
+    pub async fn iroh_exec(&self, Parameters(q): Parameters<IrohExecQuery>) -> String {
+        exec_face_text(move || {
+            let secret = scheduler::iroh_face::load_or_create_secret(
+                &scheduler::iroh_face::secret_file_path(),
+            )?;
+            let self_id = secret.public();
+            let req = fleetd_core::iroh_proto::ExecRequest {
+                cmd: q.command.clone(),
+                timeout_ms: q.timeout_ms,
+                workdir: q.workdir.clone(),
+            };
+            let (id, via) = if q.host == "local" {
+                (self_id, "local")
+            } else {
+                let c = store::ledger::open()?;
+                let id: iroh::EndpointId = store::iroh::endpoint_get(&c, &q.host)?
+                    .with_context(|| {
+                        format!(
+                            "host {:?} has no registered EndpointId (needs a heartbeat first)",
+                            q.host
+                        )
+                    })?
+                    .parse()
+                    .context("ledger holds a malformed endpoint id")?;
+                if id == self_id {
+                    (id, "local")
+                } else {
+                    (id, "direct")
+                }
+            };
+            let res = if via == "local" {
+                scheduler::iroh_face::exec_local(&req)
+            } else {
+                let hint: Option<std::net::SocketAddr> = match q.addr.as_deref() {
+                    Some(a) if !a.is_empty() => {
+                        Some(a.parse().context("invalid addr (want ip:port)")?)
+                    }
+                    _ => None,
+                };
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?;
+                let dial = async {
+                    let ep = scheduler::iroh_face::build_endpoint(&secret).await?;
+                    ep.connect(
+                        scheduler::iroh_face::dial_addr(id, hint),
+                        fleetd_core::iroh_proto::ALPN_EXEC,
+                    )
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{e:#}"))
+                };
+                let conn = match rt.block_on(async {
+                    tokio::time::timeout(std::time::Duration::from_secs(10), dial).await
+                }) {
+                    Ok(Ok(c)) => c,
+                    Ok(Err(e)) => anyhow::bail!("unreachable: {id}: {e:#}"),
+                    Err(_) => anyhow::bail!("unreachable: {id}: dial timed out after 10s"),
+                };
+                rt.block_on(async { scheduler::iroh_face::exec_roundtrip(&conn, &req).await })?
+            };
+            let mut v = serde_json::to_value(&res)?;
+            v["via"] = serde_json::Value::String(via.into());
+            Ok(v.to_string())
+        })
+    }
 }
 
 /// Argument structs for the host execution tools.
@@ -849,6 +925,23 @@ pub struct HostPs1Query {
     /// Timeout in seconds (default 60).
     #[serde(default)]
     pub timeout_secs: Option<u64>,
+}
+
+#[derive(Deserialize, serde::Serialize, rmcp::schemars::JsonSchema)]
+pub struct IrohExecQuery {
+    /// Fleet host name with a registered EndpointId (fleetd iroh peers), or "local".
+    pub host: String,
+    /// Command line to run (single string).
+    pub command: String,
+    /// Direct ip:port hint for the dial (no relay yet; fleetd iroh status / serve log shows it).
+    #[serde(default)]
+    pub addr: Option<String>,
+    /// Deadline in milliseconds (default 60000); the deadline kills the process (exit 124).
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    /// Working directory on the target.
+    #[serde(default)]
+    pub workdir: Option<String>,
 }
 
 #[derive(Deserialize, serde::Serialize, rmcp::schemars::JsonSchema)]
