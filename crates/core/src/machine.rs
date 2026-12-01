@@ -29,6 +29,7 @@ use async_trait::async_trait;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, Notify, Semaphore};
@@ -475,25 +476,30 @@ impl HeadlessExecutor {
         };
 
         if self.host == "local" {
+            // The prompt is read before anything is created: a launch that
+            // cannot happen must not leave a seat dir behind.
+            let text = crate::launch::task_text(Path::new(&task_file))
+                .map_err(|e| format!("task file: {e:#}"))?;
             let _ = std::fs::create_dir_all(&scratch);
             let _ = std::fs::create_dir_all(&workdir);
-            let cmd = format!(
-                "cd '{}' && nohup claude -p --dangerously-skip-permissions --permission-mode bypassPermissions \"$(cat '{}')\" > '{}/fleetd-{}.log' 2>&1 &",
-                workdir,
-                task_file,
-                scratch,
-                job.seat
-            );
-            let ok = Command::new("bash")
-                .arg("-c")
-                .arg(&cmd)
-                .status()
-                .map_err(|e| format!("local launch: {e}"))?
-                .success();
-            if !ok {
-                return Err("local launch failed".into());
-            }
-            return Ok(format!("launched headless on local (workdir {workdir})"));
+            // Started in the foreground of this process (DISPATCH-SPAWN-001):
+            // the binary is located and spawned by us, not by a backgrounded
+            // sub-shell whose 127 nobody hears; a failed start is an Err, so
+            // the job never reads as delivered.
+            let log = PathBuf::from(format!("{}/fleetd-{}.log", scratch, job.seat));
+            let started = crate::launch::start(
+                "claude",
+                &crate::launch::headless_args(&text),
+                Path::new(&workdir),
+                &log,
+                crate::launch::DEFAULT_GRACE,
+            )
+            .map_err(|e| format!("local launch: {e:#}"))?;
+            return Ok(format!(
+                "launched headless on local ({} {}; workdir {workdir})",
+                started.binary.display(),
+                started.describe()
+            ));
         }
 
         // Ensure scratch + workdir exist before scp (prevents "dest open").
@@ -565,19 +571,21 @@ impl HeadlessExecutor {
                 launcher_remote
             )
         } else {
-            format!(
-                "cd '{}' && nohup claude -p --dangerously-skip-permissions --permission-mode bypassPermissions \"$(cat '{}')\" > '{}/fleetd-{}.log' 2>&1 &",
-                workdir, remote_path, scratch, job.seat
-            )
+            // The agent is looked up in the foreground of the remote shell
+            // (PATH, then ~/.local/bin): a missing binary comes back as
+            // the ssh exit status instead of a backgrounded 127.
+            crate::launch::remote_launch_cmd(&workdir, &remote_path, &scratch, &job.seat, "claude")
         };
-        let ok = Command::new("ssh")
+        let status = Command::new("ssh")
             .args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", &self.host])
             .arg(&remote_cmd)
             .status()
-            .map_err(|e| format!("remote launch: {e}"))?
-            .success();
-        if !ok {
-            return Err(format!("remote launch on {} failed", self.host));
+            .map_err(|e| format!("remote launch: {e}"))?;
+        if !status.success() {
+            return Err(format!(
+                "remote launch on {} failed ({status}; claude must be on the host's PATH or in ~/.local/bin)",
+                self.host
+            ));
         }
         Ok(format!(
             "launched headless on {} (workdir {workdir})",
@@ -1228,6 +1236,42 @@ mod tests {
         assert!(err.contains("workspaces root"), "hint present: {err}");
         // nothing was spawned or created for the seat
         assert!(!std::path::Path::new("/home/cui/workspaces/workdir-refuse-seat").exists());
+    }
+
+    /// DISPATCH-SPAWN-001: a local headless delivery whose task file cannot
+    /// be read is an Err before any spawn — and before any mkdir: the seat
+    /// dir and the scratch log do not appear.
+    #[test]
+    fn headless_deliver_refuses_an_unreadable_task_before_creating_anything() {
+        let root = std::env::temp_dir().join(format!(
+            "fleetd-headless-task-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ex = HeadlessExecutor {
+            host: "local".into(),
+            os: "linux".into(),
+            workdir: root.join("workspaces").display().to_string(),
+            scratch: root.join("scratch").display().to_string(),
+        };
+        let missing = root.join("missing.md");
+        let job = Job {
+            id: "spawn-refuse".into(),
+            seat: "spawn-refuse-seat".into(),
+            tag: String::new(),
+            text: String::new(),
+            task_file: missing.display().to_string(),
+            requires: Default::default(),
+        };
+        let err = ex.deliver_blocking(&job).unwrap_err();
+        assert!(err.contains("task file"), "err={err}");
+        assert!(err.contains("missing.md"), "err={err}");
+        assert!(!root.join("workspaces/spawn-refuse-seat").exists());
+        assert!(!root.join("scratch").exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Mock executor: records deliveries and stops; `hold` makes deliver

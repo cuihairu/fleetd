@@ -1,0 +1,15 @@
+# B: fixed tree, PATH=/usr/bin:/bin (no claude), scratch ~/.local/bin/claude -> /home/cui/.local/share/claude/versions/2.1.282 (machine route)
+# env -i HOME=… PATH=/usr/bin:/bin FLEETD_DB=… CLAUDE_CONFIG_DIR=/tmp/dsp001/home/.claude ANTHROPIC_* (auth, redacted) fleetd dispatch-file /tmp/dsp001/task-a.md probe --config /tmp/dsp001/fleet.toml
+rc=0
+## stdout
+DISPATCH repo=probe -> machine=local (running 0/64 load 0.02 os=linux workdir=/tmp/dsp001/workspaces/probe)
+LEDGER id=1796158708-probe host=local state=dispatched
+## stderr
+[config] /tmp/dsp001/fleet.toml
+fleetd: flagship socket unavailable; dashboard running count will not include job j1796158706
+## ledger.db tasks
+1796158708-probe|local|probe|dispatched
+## scratch/fleetd-probe.log (agent output, 25 s later; model-catalog notice lines dropped)
+OK
+## agent processes left
+(none)

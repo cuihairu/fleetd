@@ -353,3 +353,23 @@ GATE-001 边界里的「下一单」：review 态的单由检查席自动跑。�
   生产账本；实弹链用 scratch 账本 + 真 fleetd job 过。TASKWATCH-001（声明测试命令自动跑探针）由本单覆盖：探针跑在
   review 态而不是 Completed 之前，红即打回，比原口径多留一条 review 记录。
 
+
+## 2026-12-02 增补（DISPATCH-SPAWN-001 启动失败不回写台账）
+
+2026-12-02 03:57 实测：local 派单 `bash -c "cd … && nohup claude … &"`，claude 不在 PATH 时 127 发生在后台子 shell，前台退 0，
+`tasks` 照记 dispatched；machine 路线 `HeadlessExecutor::deliver_blocking` 同款命令、mailbox 照报 Delivered。
+落地件 `core::launch`（新）：`locate`（PATH → `~/.local/bin` 兜底）、`task_text`（= 原来的 `"$(cat file)"`）、`spawn_detached`
+（调用方直接 spawn，自有进程组，无 shell）、`start`（2 s 宽限窗内死亡 = Err 带日志尾；活过窗口 = pid + 收尸线程）、
+`remote_launch_cmd`（unix 船：查 binary 与守卫在前台，只有 nohup 后台）。`dispatch_legacy` local 分支与 `deliver_blocking` local/远端 unix
+分支都改走它；失败在 `INSERT INTO tasks` 之前就出函数（machine 路线是 `JobState::Failed` → `dispatch_via_machines` 写行前 bail）。
+Windows PS1 launcher 分支不动（`Get-Command claude.exe -ErrorAction Stop` 本就在前台查）。证据 docs/evidence/dispatch-spawn-001/
+（生产二进制复现 + 本树五格实弹矩阵 + 13 项单测）。
+
+已代决：
+- 失败不写行，而不是回写 `failed`：`tasks` 行的语义是「有 agent 在跑」；失败时没有进程，留 failed 行只会让容量视图和 stop 归类
+  多出一张幽灵在飞单。错误走 stderr + 非零退出码。
+- 宽限窗 2 s、兜底只认 `~/.local/bin`：覆盖「缺 binary / 起来即死」两类；要更久才失败的启动归 Stop hook / GATE-001。PATH 命中时
+  行为与原先一致（`claude` 在时代码路径只多一行 `LAUNCH`）。
+- `fleetd dispatch-file --headless`（`scheduler::headless` 流式通道）与 legacy 路线仍写 `~/.fleetd/fleetd.db` 的分裂脑（CONFIG-PATH-MIGRATE
+  的「行在哪就还读哪」口径 vs 其余面读 ledger.db；兄弟席 8a1bb15 只统一了 machine 路线）都不在本单改：登记 todo HEADLESS-SPAWN-001、
+  DISPATCH-LEDGER-001，后者牵涉 hermes 侧脚本仍可能写旧文件，待拍板。

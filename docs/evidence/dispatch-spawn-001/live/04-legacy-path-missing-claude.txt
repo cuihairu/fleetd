@@ -1,0 +1,17 @@
+# A2: fixed tree, fallback symlink removed, task-b.md (legacy path)
+rc=1
+## stdout
+DISPATCH repo=probe2 -> host=local (running 30/64 load 0.47 os=linux workdir=/tmp/dsp001/workspaces/probe2)
+## stderr
+[config] /tmp/dsp001/fleet.toml
+fleetd: machine route unavailable (no machine accepted the job (all backpressured or unreachable)); legacy path
+Error: local launch for probe2 in /tmp/dsp001/workspaces/probe2
+
+Caused by:
+    claude not found on PATH or in ~/.local/bin
+## ledger.db tasks
+1796158708-probe|local|probe|dispatched
+## fleetd.db tasks (no new row)
+1796158752-probe2|local|probe2|dispatched
+## scratch/fleetd-probe2.log untouched (still the B2 output)
+probe agent: refusing to start (exit 3)

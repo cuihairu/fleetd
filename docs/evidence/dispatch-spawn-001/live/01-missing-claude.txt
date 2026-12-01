@@ -1,0 +1,19 @@
+# A: fixed tree (target/release/fleetd, worktree fleetd-gw), claude on neither PATH nor scratch ~/.local/bin
+# env -i HOME=/tmp/dsp001/home PATH=/usr/bin:/bin FLEETD_DB=/tmp/dsp001/home/.fleetd/ledger.db FLEETD_OPLOG_DIR=/tmp/dsp001/oplog fleetd dispatch-file /tmp/dsp001/task-a.md probe --config /tmp/dsp001/fleet.toml
+rc=1
+## stdout
+DISPATCH repo=probe -> machine=local (running 0/64 load 0.02 os=linux workdir=/tmp/dsp001/workspaces/probe)
+DISPATCH repo=probe -> host=local (running 30/64 load 0.47 os=linux workdir=/tmp/dsp001/workspaces/probe)
+## stderr
+[config] /tmp/dsp001/fleet.toml
+fleetd: machine route unavailable (machine launch failed: local launch: claude not found on PATH or in ~/.local/bin); legacy path
+Error: local launch for probe in /tmp/dsp001/workspaces/probe
+
+Caused by:
+    claude not found on PATH or in ~/.local/bin
+## ledger.db tasks (count)
+0
+## ~/.fleetd/fleetd.db
+(not created)
+## scratch dir
+(empty: no log file)

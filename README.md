@@ -10,7 +10,9 @@ observes every machine it owns.
 
 - **Dispatch**: send atomic tasks (task `.md` files) to seats — tmux sessions
   running claude/codex/opencode — on any registered machine (local, ssh, or
-  agent-connected).
+  agent-connected). A headless launch that cannot start (agent binary missing
+  from PATH and `~/.local/bin`, or it dies at once) fails the dispatch with
+  the log tail and writes no `dispatched` row.
 - **Seat lifecycle**: `seat fire / send / stop / disable / enable / list /
   gate-check` — full control over seat processes and their dispatch gates.
 - **Adversarial review gate (GATE-001)**: a dispatch cannot be marked done

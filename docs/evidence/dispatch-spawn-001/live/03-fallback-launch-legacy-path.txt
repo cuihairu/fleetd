@@ -1,0 +1,17 @@
+# B2: fixed tree, same env, task-b.md declares [requires: dsp001-no-such-cap] so the machine route refuses and the LEGACY path launches
+rc=0
+## stdout
+DISPATCH repo=probe2 -> host=local (running 30/64 load 0.47 os=linux workdir=/tmp/dsp001/workspaces/probe2)
+LAUNCH /tmp/dsp001/home/.local/bin/claude pid 3663175 (log /tmp/dsp001/scratch/fleetd-probe2.log)
+LEDGER id=1796158752-probe2 host=local state=dispatched
+## stderr
+[config] /tmp/dsp001/fleet.toml
+fleetd: machine route unavailable (no machine accepted the job (all backpressured or unreachable)); legacy path
+## ~/.fleetd/ledger.db tasks
+1796158708-probe|local|probe|dispatched
+## ~/.fleetd/fleetd.db tasks (legacy path still writes the pre-move ledger: follow-up DISPATCH-LEDGER-001)
+1796158752-probe2|local|probe2|dispatched
+## scratch/fleetd-probe2.log (agent output)
+probe agent: refusing to start (exit 3)
+## agent processes left
+(none)

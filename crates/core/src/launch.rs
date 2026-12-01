@@ -1,0 +1,591 @@
+//! launch: starting a headless agent so that "it did not start" reaches
+//! the caller (DISPATCH-SPAWN-001, 2026-12-02).
+//!
+//! The local launch used to be `bash -c "cd … && nohup claude -p … &"`:
+//! the backgrounded sub-shell looked the binary up, so a `claude` missing
+//! from PATH exited 127 where nobody was waiting, while the foreground
+//! `bash -c` returned 0 — and the ledger recorded a dispatch that never
+//! ran (2026-12-02 03:57: `/tmp/fleetd/fleetd-fleetd.log` line 1 was
+//! `nohup: failed to run command 'claude'`, `tasks` row `1796155047-fleetd`
+//! said `dispatched`).
+//!
+//! The rule: locate the binary and start it as a child of the caller, keep
+//! the child until it has provably started (or died), and only then let the
+//! caller write the ledger. No shell in between — a shell that backgrounds
+//! cannot report what the background did. The ssh (unix ship) variant keeps
+//! its shell but moves the lookup into the foreground of the remote command,
+//! so a missing agent comes back as the ssh exit status.
+
+use anyhow::{bail, Context, Result};
+use std::ffi::OsStr;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// How long the caller holds the child before trusting the launch: a binary
+/// that is missing, not executable or broken dies inside this window.
+pub const DEFAULT_GRACE: Duration = Duration::from_secs(2);
+/// One argument is capped at 128 KiB on Linux (MAX_ARG_STRLEN); a task file
+/// is a few KiB, so anything near this is a mistake worth refusing.
+const MAX_TASK_BYTES: usize = 64 * 1024;
+/// Log tail quoted when the agent dies at once.
+const TAIL_BYTES: u64 = 1024;
+
+/// Find `binary` the way a shell would (`command -v`), then where the
+/// user-level installers put it: `PATH` first, `~/.local/bin/<binary>`
+/// second — the systemd and non-interactive-ssh PATH often lack it.
+pub fn locate(binary: &str) -> Option<PathBuf> {
+    locate_in(
+        binary,
+        std::env::var_os("PATH").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )
+}
+
+/// `locate` with the environment passed in (tests must not race on env).
+pub fn locate_in(binary: &str, path: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    if binary.contains('/') {
+        return is_executable(Path::new(binary)).then(|| PathBuf::from(binary));
+    }
+    if let Some(path) = path {
+        for dir in std::env::split_paths(path) {
+            let cand = dir.join(binary);
+            if is_executable(&cand) {
+                return Some(cand);
+            }
+        }
+    }
+    let cand = PathBuf::from(home?).join(".local/bin").join(binary);
+    is_executable(&cand).then_some(cand)
+}
+
+fn is_executable(p: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(p) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    let executable = {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    };
+    #[cfg(not(unix))]
+    let executable = true;
+    executable
+}
+
+/// The task text the shell's `"$(cat file)"` used to expand: the file
+/// minus its trailing newlines, as ONE argument. Empty and oversized files
+/// are refused — an agent handed an empty prompt looks busy and does
+/// nothing.
+pub fn task_text(path: &Path) -> Result<String> {
+    let raw =
+        std::fs::read_to_string(path).with_context(|| format!("read task {}", path.display()))?;
+    let text = raw.trim_end_matches(['\n', '\r']).to_string();
+    if text.is_empty() {
+        bail!("task file {} is empty", path.display());
+    }
+    if text.len() > MAX_TASK_BYTES {
+        bail!(
+            "task {} is {} bytes; one argument carries at most {}",
+            path.display(),
+            text.len(),
+            MAX_TASK_BYTES
+        );
+    }
+    Ok(text)
+}
+
+/// The headless agent invocation: `claude -p <flags> <task text>`.
+pub fn headless_args(text: &str) -> Vec<String> {
+    [
+        "-p",
+        "--dangerously-skip-permissions",
+        "--permission-mode",
+        "bypassPermissions",
+        text,
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+/// The ssh (unix ship) launch as one command line. The binary is located
+/// in the FOREGROUND of the remote shell — `command -v <binary>`, then
+/// `~/.local/bin` — so a missing agent exits 127 through ssh and the
+/// caller hears it; only the nohup part backgrounds.
+pub fn remote_launch_cmd(
+    workdir: &str,
+    task_file: &str,
+    scratch: &str,
+    repo: &str,
+    binary: &str,
+) -> String {
+    format!(
+        "cd '{workdir}' || exit 1; bin=$(command -v {binary} || echo \"$HOME/.local/bin/{binary}\"); \
+         [ -x \"$bin\" ] || {{ echo '{binary} not found on PATH or in ~/.local/bin' >&2; exit 127; }}; \
+         nohup \"$bin\" -p --dangerously-skip-permissions --permission-mode bypassPermissions \
+         \"$(cat '{task_file}')\" > '{scratch}/fleetd-{repo}.log' 2>&1 &",
+        workdir = workdir,
+        binary = binary,
+        task_file = task_file,
+        scratch = scratch,
+        repo = repo,
+    )
+}
+
+/// Start `binary` detached from the caller's terminal: its own process
+/// group (unix), stdin closed, stdout and stderr in `log` (truncated, as
+/// the shell's `>` did), running in `cwd`.
+pub fn spawn_detached(binary: &Path, args: &[String], cwd: &Path, log: &Path) -> Result<Child> {
+    if let Some(dir) = log.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("mkdir {}", dir.display()))?;
+    }
+    let out =
+        std::fs::File::create(log).with_context(|| format!("create log {}", log.display()))?;
+    let err = out.try_clone().context("clone log handle")?;
+    let mut command = Command::new(binary);
+    command
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(out))
+        .stderr(Stdio::from(err));
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    command
+        .spawn()
+        .with_context(|| format!("spawn {} in {}", binary.display(), cwd.display()))
+}
+
+/// What the grace window saw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Started {
+    /// The binary that was started (which PATH entry or fallback won).
+    pub binary: PathBuf,
+    /// The agent's pid; None when it already exited 0 inside the grace.
+    pub pid: Option<u32>,
+}
+
+impl Started {
+    pub fn describe(&self) -> String {
+        match self.pid {
+            Some(pid) => format!("pid {pid}"),
+            None => "exited 0 inside the grace window".to_string(),
+        }
+    }
+}
+
+/// Locate `binary`, start it detached, and hold it for `grace`: a death
+/// inside the window is an error carrying the log tail; survival (or a
+/// clean exit 0) is a launch. The child is reaped on a helper thread, so a
+/// long-lived caller (serve) never stacks zombies.
+pub fn start(
+    binary: &str,
+    args: &[String],
+    cwd: &Path,
+    log: &Path,
+    grace: Duration,
+) -> Result<Started> {
+    let bin =
+        locate(binary).with_context(|| format!("{binary} not found on PATH or in ~/.local/bin"))?;
+    let mut child = spawn_detached(&bin, args, cwd, log)?;
+    let began = Instant::now();
+    loop {
+        match child.try_wait().context("wait for the launched agent")? {
+            Some(status) if status.success() => {
+                return Ok(Started {
+                    binary: bin,
+                    pid: None,
+                })
+            }
+            Some(status) => bail!(
+                "{} exited {status} {} ms after launch — {}",
+                bin.display(),
+                began.elapsed().as_millis(),
+                tail(log)
+            ),
+            None if began.elapsed() >= grace => break,
+            None => std::thread::sleep(Duration::from_millis(25)),
+        }
+    }
+    let pid = child.id();
+    // Best effort: a launch that already started is not undone by a
+    // thread the runtime cannot spare.
+    let _ = std::thread::Builder::new()
+        .name("fleetd-reap".into())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+    Ok(Started {
+        binary: bin,
+        pid: Some(pid),
+    })
+}
+
+/// Last `TAIL_BYTES` of the log as one line (the error an early death
+/// wrote is at the end: `nohup: failed to run command`, a node stack, …).
+fn tail(log: &Path) -> String {
+    let Ok(mut f) = std::fs::File::open(log) else {
+        return format!("log {} (unreadable)", log.display());
+    };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let start = len.saturating_sub(TAIL_BYTES);
+    if f.seek(SeekFrom::Start(start)).is_err() {
+        return format!("log {} (unreadable)", log.display());
+    }
+    let mut buf = Vec::new();
+    if f.read_to_end(&mut buf).is_err() {
+        return format!("log {} (unreadable)", log.display());
+    }
+    let text: String = String::from_utf8_lossy(&buf)
+        .trim()
+        .chars()
+        .rev()
+        .take(400)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if text.is_empty() {
+        return format!("log {} is empty", log.display());
+    }
+    format!("log {} tail: {}", log.display(), text.replace('\n', " | "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "fleetd-launch-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[cfg(unix)]
+    fn chmod(p: impl AsRef<Path>, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    // --- locate_in ---
+
+    #[test]
+    fn path_entry_wins_and_must_be_executable() {
+        let dir = temp("locate");
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("fleetd-agent-x"), "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        chmod(bin.join("fleetd-agent-x"), 0o644);
+        // Present but not executable: skipped, falls through to the fallback.
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join(".local/bin")).unwrap();
+        std::fs::write(home.join(".local/bin/fleetd-agent-x"), "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        chmod(home.join(".local/bin/fleetd-agent-x"), 0o755);
+        let path = std::env::join_paths([&bin, Path::new("/nonexistent")]).unwrap();
+        let found = locate_in(
+            "fleetd-agent-x",
+            Some(path.as_os_str()),
+            Some(home.as_os_str()),
+        );
+        #[cfg(unix)]
+        assert_eq!(found, Some(home.join(".local/bin/fleetd-agent-x")));
+        #[cfg(not(unix))]
+        assert_eq!(found, Some(bin.join("fleetd-agent-x")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn path_lookup_beats_the_home_fallback() {
+        let dir = temp("locate2");
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("agent-x"), "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        chmod(bin.join("agent-x"), 0o755);
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join(".local/bin")).unwrap();
+        std::fs::write(home.join(".local/bin/agent-x"), "#!/bin/sh\n").unwrap();
+        let path = std::env::join_paths([&bin, Path::new("/nonexistent")]).unwrap();
+        assert_eq!(
+            locate_in("agent-x", Some(path.as_os_str()), Some(home.as_os_str())),
+            Some(bin.join("agent-x"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_everywhere_is_none_and_a_slashed_name_is_taken_as_is() {
+        let dir = temp("locate3");
+        let path = std::env::join_paths([dir.join("empty")]).unwrap();
+        std::fs::create_dir_all(dir.join("empty")).unwrap();
+        assert_eq!(
+            locate_in(
+                "no-such-agent",
+                Some(path.as_os_str()),
+                Some(dir.as_os_str())
+            ),
+            None
+        );
+        assert_eq!(locate_in("no-such-agent", None, None), None);
+        #[cfg(unix)]
+        assert_eq!(
+            locate_in("/bin/sh", Some(path.as_os_str()), None),
+            Some(PathBuf::from("/bin/sh"))
+        );
+        assert_eq!(locate_in("/no/such/sh", None, None), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // --- task_text / headless_args ---
+
+    #[test]
+    fn task_text_is_the_shell_substitution_without_trailing_newlines() {
+        let dir = temp("task");
+        let p = dir.join("task.md");
+        std::fs::write(&p, "# task\n\nfix the thing\n\n").unwrap();
+        assert_eq!(task_text(&p).unwrap(), "# task\n\nfix the thing");
+        std::fs::write(&p, "\n\r\n").unwrap();
+        assert!(task_text(&p).unwrap_err().to_string().contains("empty"));
+        let big = "x".repeat(MAX_TASK_BYTES + 1);
+        std::fs::write(&p, &big).unwrap();
+        assert!(task_text(&p)
+            .unwrap_err()
+            .to_string()
+            .contains("one argument carries at most"));
+        assert!(task_text(&dir.join("missing.md")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn headless_args_put_the_text_last_as_one_argument() {
+        let args = headless_args("do it\nnow");
+        assert_eq!(args[0], "-p");
+        assert_eq!(args[1], "--dangerously-skip-permissions");
+        assert_eq!(args[2], "--permission-mode");
+        assert_eq!(args[3], "bypassPermissions");
+        assert_eq!(args[4], "do it\nnow");
+        assert_eq!(args.len(), 5);
+    }
+
+    // --- remote command shape ---
+
+    #[test]
+    fn remote_cmd_looks_up_in_the_foreground_and_backgrounds_only_nohup() {
+        let cmd = remote_launch_cmd(
+            "/home/x/workspaces/kode",
+            "/tmp/fleetd/t.md",
+            "/tmp/fleetd",
+            "kode",
+            "claude",
+        );
+        assert!(cmd.starts_with("cd '/home/x/workspaces/kode' || exit 1; "));
+        let lookup = cmd
+            .find("bin=$(command -v claude || echo \"$HOME/.local/bin/claude\")")
+            .expect("lookup");
+        let guard = cmd
+            .find("[ -x \"$bin\" ] || { echo 'claude not found on PATH or in ~/.local/bin' >&2; exit 127; }")
+            .expect("guard");
+        let nohup = cmd
+            .find("nohup \"$bin\" -p --dangerously-skip-permissions --permission-mode bypassPermissions")
+            .expect("nohup");
+        assert!(lookup < guard && guard < nohup, "{cmd}");
+        assert!(
+            cmd.contains("\"$(cat '/tmp/fleetd/t.md')\" > '/tmp/fleetd/fleetd-kode.log' 2>&1 &")
+        );
+        // Only the nohup job is backgrounded: the guards stay in the foreground.
+        assert_eq!(cmd.matches(" &").count(), 1, "{cmd}");
+        assert!(cmd.ends_with('&'));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_cmd_exits_127_when_the_agent_is_missing_and_zero_when_found() {
+        use std::process::Stdio;
+        let dir = temp("remote");
+        let task = dir.join("t.md");
+        std::fs::write(&task, "say hi\n").unwrap();
+        let log = dir.join("fleetd-kode.log");
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join(".local/bin")).unwrap();
+        let run = |binary: &str| {
+            Command::new("bash")
+                .arg("-c")
+                .arg(remote_launch_cmd(
+                    &dir.display().to_string(),
+                    &task.display().to_string(),
+                    &dir.display().to_string(),
+                    "kode",
+                    binary,
+                ))
+                .env("HOME", &home)
+                .stdin(Stdio::null())
+                .output()
+                .unwrap()
+        };
+        // Nothing on PATH, nothing in the fallback: the guard speaks and exits 127.
+        let out = run("fleetd-missing-agent-x");
+        assert_eq!(out.status.code(), Some(127));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("fleetd-missing-agent-x not found"));
+        assert!(!log.exists());
+        // The ~/.local/bin fallback: a script that records its arguments.
+        let fake = home.join(".local/bin/fleetd-fake-agent-x");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\nprintf 'argc=%s\\n' \"$#\"\nprintf 'arg=%s\\n' \"$@\"\n",
+        )
+        .unwrap();
+        chmod(&fake, 0o755);
+        let out = run("fleetd-fake-agent-x");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        for _ in 0..50 {
+            if log.exists()
+                && std::fs::read_to_string(&log)
+                    .map(|s| s.contains("argc="))
+                    .unwrap_or(false)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let logged = std::fs::read_to_string(&log).unwrap();
+        assert!(logged.contains("argc=5"), "{logged}");
+        assert!(logged.contains("arg=say hi"), "{logged}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // --- start (unix: sh as the agent) ---
+
+    #[cfg(unix)]
+    #[test]
+    fn start_reports_a_binary_missing_everywhere() {
+        let dir = temp("start-missing");
+        let err = start(
+            "fleetd-no-such-agent-x",
+            &[],
+            &dir,
+            &dir.join("x.log"),
+            Duration::from_millis(100),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("fleetd-no-such-agent-x not found on PATH or in ~/.local/bin"),
+            "{err}"
+        );
+        assert!(!dir.join("x.log").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn start_turns_an_early_death_into_an_error_with_the_log_tail() {
+        let dir = temp("start-dies");
+        let log = dir.join("x.log");
+        let err = start(
+            "sh",
+            &["-c".into(), "echo boom; exit 3".into()],
+            &dir,
+            &log,
+            Duration::from_millis(500),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("exited"), "{err}");
+        assert!(err.contains("status: 3"), "{err}");
+        assert!(err.contains("log"), "{err}");
+        assert!(err.contains("boom"), "{err}");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "boom\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn start_passes_a_clean_quick_exit_as_finished() {
+        let dir = temp("start-finish");
+        let log = dir.join("x.log");
+        let started = start(
+            "sh",
+            &["-c".into(), "cat; echo done".into()],
+            &dir,
+            &log,
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert_eq!(started.pid, None);
+        assert!(started.describe().contains("exited 0"));
+        // stdin is closed (cat returned at once) and the log captured stdout.
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "done\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn start_returns_the_pid_of_a_running_agent_and_runs_in_the_cwd() {
+        let dir = temp("start-running");
+        let log = dir.join("x.log");
+        let started = start(
+            "sh",
+            &["-c".into(), "pwd; exec sleep 30".into()],
+            &dir,
+            &log,
+            Duration::from_millis(300),
+        )
+        .unwrap();
+        let pid = started.pid.expect("still running");
+        assert!(started.describe().contains(&pid.to_string()));
+        std::thread::sleep(Duration::from_millis(100));
+        let logged = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            logged.lines().next(),
+            Some(dir.canonicalize().unwrap().display().to_string().as_str())
+        );
+        // Own process group: not the test's.
+        assert!(Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .unwrap()
+            .success());
+        let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_workdir_is_a_spawn_error_not_a_launch() {
+        let dir = temp("start-nodir");
+        let err = start(
+            "sh",
+            &["-c".into(), "true".into()],
+            &dir.join("nope"),
+            &dir.join("x.log"),
+            Duration::from_millis(100),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("spawn"), "{err}");
+        assert!(err.contains("nope"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

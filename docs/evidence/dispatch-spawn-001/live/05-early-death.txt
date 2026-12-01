@@ -1,0 +1,28 @@
+# C: fixed tree, scratch ~/.local/bin/claude is a script that prints one line and exits 3 (both routes)
+# task-a.md (machine route -> legacy)
+rc=1
+## stdout
+DISPATCH repo=probe2 -> machine=local (running 0/64 load 0.02 os=linux workdir=/tmp/dsp001/workspaces/probe2)
+DISPATCH repo=probe2 -> host=local (running 30/64 load 0.47 os=linux workdir=/tmp/dsp001/workspaces/probe2)
+## stderr
+[config] /tmp/dsp001/fleet.toml
+fleetd: machine route unavailable (machine launch failed: local launch: /tmp/dsp001/home/.local/bin/claude exited exit status: 3 25 ms after launch — log /tmp/dsp001/scratch/fleetd-probe2.log tail: probe agent: refusing to start (exit 3)); legacy path
+Error: local launch for probe2 in /tmp/dsp001/workspaces/probe2
+
+Caused by:
+    /tmp/dsp001/home/.local/bin/claude exited exit status: 3 25 ms after launch — log /tmp/dsp001/scratch/fleetd-probe2.log tail: probe agent: refusing to start (exit 3)
+# task-b.md (legacy path)
+rc=1
+## stdout
+DISPATCH repo=probe2 -> host=local (running 30/64 load 0.47 os=linux workdir=/tmp/dsp001/workspaces/probe2)
+## stderr
+[config] /tmp/dsp001/fleet.toml
+fleetd: machine route unavailable (no machine accepted the job (all backpressured or unreachable)); legacy path
+Error: local launch for probe2 in /tmp/dsp001/workspaces/probe2
+
+Caused by:
+    /tmp/dsp001/home/.local/bin/claude exited exit status: 3 25 ms after launch — log /tmp/dsp001/scratch/fleetd-probe2.log tail: probe agent: refusing to start (exit 3)
+## ledger.db tasks
+1796158708-probe|local|probe|dispatched
+## fleetd.db tasks
+1796158752-probe2|local|probe2|dispatched

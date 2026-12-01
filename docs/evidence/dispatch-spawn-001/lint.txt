@@ -1,0 +1,14 @@
+# cargo clippy -p fleetd-core -p scheduler -p store --all-targets   (FLEETD_DB=/tmp/gw-test-ledger-3.db)
+rc=0 (81 warning lines, all pre-existing in other files; diagnostics pointing at launch.rs / machine.rs / src/main.rs: 0)
+
+# rustfmt --check --edition 2021 crates/core/src/launch.rs crates/core/src/machine.rs
+rc=0
+# (rustfmt --check on crates/core/src/lib.rs walks the whole module tree and reports pre-existing diffs in
+#  adopt.rs / config.rs / job.rs / … — the one added line, `pub mod launch;`, sits in the existing alphabetical order)
+# src/main.rs carries pre-existing fmt diffs outside this change; the new dispatch_legacy lines were formatted by hand
+# (same shape rustfmt produces: call broken one-argument-per-line, `println!` with string-literal args on one line).
+
+# cargo build --release -p fleetd
+    Finished `release` profile [optimized] target(s) in 32.64s          rc=0
+# (pre-existing warnings only: unused imports in dispatcher.rs / verdict.rs / workdir.rs / dispatch_io.rs / attach.rs and
+#  main.rs:16/19/30, unused dependency `tray` — none on the lines this change adds)

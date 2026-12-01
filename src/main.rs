@@ -6,6 +6,7 @@
 
 use anyhow::{Context, Result};
 use fleetd_core::config::{FleetConfig, Host};
+use fleetd_core::launch;
 // Unified entry aliases after the workspace split (2026-11-27): call
 // sites keep their short paths — the split moves boundaries only.
 use agent::agent_loop;
@@ -1132,17 +1133,27 @@ fn dispatch_legacy(cfg: &FleetConfig, task_file: &str, repo: &str, gated: &[Stri
     }
 
     if host.ssh == "local" {
-        let cmd = format!(
-            "cd '{}' && nohup claude -p --dangerously-skip-permissions --permission-mode bypassPermissions \"$(cat '{}')\" > '{}/fleetd-{}.log' 2>&1 &",
-            workdir,
-            task_path.display(),
-            scratch,
-            repo
+        // Started here, in the foreground of this process (DISPATCH-SPAWN-001):
+        // the agent binary is located and spawned by us — not by a
+        // backgrounded sub-shell whose 127 nobody hears — and held for a
+        // grace window, so a launch that failed is an error BEFORE the
+        // ledger row says "dispatched".
+        let log = PathBuf::from(format!("{}/fleetd-{}.log", scratch, repo));
+        let text = launch::task_text(&task_path)?;
+        let started = launch::start(
+            "claude",
+            &launch::headless_args(&text),
+            Path::new(&workdir),
+            &log,
+            launch::DEFAULT_GRACE,
+        )
+        .with_context(|| format!("local launch for {repo} in {workdir}"))?;
+        println!(
+            "LAUNCH {} {} (log {})",
+            started.binary.display(),
+            started.describe(),
+            log.display()
         );
-        let status = Command::new("bash").arg("-c").arg(&cmd).status()?;
-        if !status.success() {
-            anyhow::bail!("local launch failed");
-        }
     } else {
         // copy task file then run in workdir
         let remote_path = format!("{}/fleetd-{}.md", scratch, repo);
@@ -1195,17 +1206,20 @@ fn dispatch_legacy(cfg: &FleetConfig, task_file: &str, repo: &str, gated: &[Stri
                 launcher_remote
             )
         } else {
-            format!(
-                "cd '{}' && nohup claude -p --dangerously-skip-permissions --permission-mode bypassPermissions \"$(cat '{}')\" > '{}/fleetd-{}.log' 2>&1 &",
-                workdir, remote_path, scratch, repo
-            )
+            // The agent is looked up in the foreground of the remote shell
+            // (PATH, then ~/.local/bin): a missing binary comes back as
+            // the ssh exit status instead of a backgrounded 127.
+            launch::remote_launch_cmd(&workdir, &remote_path, &scratch, &repo, "claude")
         };
         let status = Command::new("ssh")
             .args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", &host.ssh])
             .arg(&remote_cmd)
             .status()?;
         if !status.success() {
-            anyhow::bail!("remote launch on {} failed", host.ssh);
+            anyhow::bail!(
+                "remote launch on {} failed ({status}; claude must be on the host's PATH or in ~/.local/bin)",
+                host.ssh
+            );
         }
     }
 

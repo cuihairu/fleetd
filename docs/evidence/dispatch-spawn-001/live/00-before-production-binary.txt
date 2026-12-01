@@ -1,0 +1,13 @@
+# before: production binary /home/cui/workspaces/fleetd/target/release/fleetd (built 2026-12-02 04:42, main checkout at 8a1bb15 + sibling WIP)
+# env -i HOME=/tmp/dsp001b/home PATH=/usr/bin:/bin FLEETD_DB=/tmp/dsp001b/home/.fleetd/ledger.db FLEETD_OPLOG_DIR=/tmp/dsp001b/oplog fleetd dispatch-file /tmp/dsp001b/task-a.md probe --config /tmp/dsp001b/fleet.toml
+rc=0
+## stdout
+DISPATCH repo=probe -> machine=local (running 0/64 load 0.02 os=linux workdir=/tmp/dsp001b/workspaces/probe)
+LEDGER id=1796158693-probe host=local state=dispatched
+## stderr
+[config] /tmp/dsp001b/fleet.toml
+fleetd: flagship socket unavailable; dashboard running count will not include job j1796158692
+## ledger.db tasks
+1796158693-probe|local|probe|dispatched
+## /tmp/dsp001b/scratch/fleetd-probe.log (head -1)
+nohup: failed to run command 'claude': No such file or directory

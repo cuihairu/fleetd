@@ -1,0 +1,45 @@
+# cargo test --workspace   (FLEETD_DB=/tmp/gw-test-ledger-3.db — the production ledger is never opened)
+# worktree ~/workspaces/fleetd-gw on origin/main 8a1bb15 + this change; rustc 1.100.1
+rc=0
+passed=589 failed=0 ignored=1        (before this change: 576 / 0 / 1 — the 13 new tests below)
+
+fleetd-core   244 passed   (216.19s; +12 launch, +1 machine)
+mcp             9 passed
+probe          43 passed
+scheduler     162 passed
+service         3 passed
+store         106 passed
+agent           1 passed
+report          2 passed
+tray lib        5 passed
+fleetd (bin)    7 passed
+csp_dual_machine_demo   0 passed / 1 ignored (pre-existing)
+
+# new tests (lines from the run)
+test launch::tests::headless_args_put_the_text_last_as_one_argument ... ok
+test launch::tests::missing_everywhere_is_none_and_a_slashed_name_is_taken_as_is ... ok
+test launch::tests::a_missing_workdir_is_a_spawn_error_not_a_launch ... ok
+test launch::tests::remote_cmd_looks_up_in_the_foreground_and_backgrounds_only_nohup ... ok
+test launch::tests::path_entry_wins_and_must_be_executable ... ok
+test launch::tests::path_lookup_beats_the_home_fallback ... ok
+test launch::tests::start_reports_a_binary_missing_everywhere ... ok
+test launch::tests::task_text_is_the_shell_substitution_without_trailing_newlines ... ok
+test launch::tests::start_passes_a_clean_quick_exit_as_finished ... ok
+test launch::tests::start_turns_an_early_death_into_an_error_with_the_log_tail ... ok
+test machine::tests::headless_deliver_refuses_an_unreadable_task_before_creating_anything ... ok
+test launch::tests::remote_cmd_exits_127_when_the_agent_is_missing_and_zero_when_found ... ok
+test launch::tests::start_returns_the_pid_of_a_running_agent_and_runs_in_the_cwd ... ok
+
+# what the new tests pin
+locate_in            PATH entry wins over ~/.local/bin; a PATH hit must be executable (0644 file skipped); a slashed name is taken as-is
+task_text            equals the shell's "$(cat file)" minus trailing newlines; empty / >64 KiB / missing file refused
+headless_args        ["-p", "--dangerously-skip-permissions", "--permission-mode", "bypassPermissions", <text>] — text is ONE argument
+remote_launch_cmd    lookup (command -v, then $HOME/.local/bin) runs BEFORE the guard, guard BEFORE nohup; exactly one " &"
+                     bash -c live run: missing agent -> exit 127 + "not found" on stderr, no log file;
+                     ~/.local/bin fallback script -> exit 0, log shows argc=5 and the task text as one argument
+start                missing binary -> Err "not found on PATH or in ~/.local/bin", no log created
+                     dies inside the grace window -> Err "exited status: 3 … — log … tail: boom"
+                     exits 0 inside the window -> Started { pid: None } ("exited 0 inside the grace window"), stdin closed, log captured
+                     survives -> pid Some, cwd honored (pwd), own process group (kill -0 works on the pid)
+                     missing cwd -> spawn error naming the dir, not a launch
+deliver_blocking     local headless delivery with an unreadable task file: Err "task file … missing.md", no seat dir, no scratch dir
