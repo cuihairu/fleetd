@@ -1,0 +1,41 @@
+# cargo test --workspace @ c8a1047 — 2026-12-01T12:04:26+08:00
+     Running unittests src/lib.rs (target/debug/build/agent/50bcd58f18214912/out/agent-50bcd58f18214912)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/main.rs (target/debug/build/fleetd/517a7913a86e07c2/out/fleetd-517a7913a86e07c2)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/build/fleetd-core/46d32c6c10dc9da7/out/fleetd_core-46d32c6c10dc9da7)
+test result: ok. 196 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 187.18s
+     Running tests/csp_dual_machine_demo.rs (target/debug/build/fleetd-core/0a720cb5831c99ec/out/csp_dual_machine_demo-0a720cb5831c99ec)
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/build/mcp/a67b08c8ecf36ed4/out/mcp-a67b08c8ecf36ed4)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/build/probe/18d510fbda7cd671/out/probe-18d510fbda7cd671)
+test result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.05s
+     Running unittests src/lib.rs (target/debug/build/register/7017def450a857df/out/register-7017def450a857df)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/build/relay/cf54bf56588de937/out/relay-cf54bf56588de937)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/build/report/c0eb67c421d4981c/out/report-c0eb67c421d4981c)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/build/scheduler/67d9a588f883baac/out/scheduler-67d9a588f883baac)
+test result: ok. 120 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.04s
+     Running unittests src/lib.rs (target/debug/build/service/d4048faa2b44ab95/out/service-d4048faa2b44ab95)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (target/debug/build/store/14066746636f1bba/out/store-14066746636f1bba)
+test result: ok. 105 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.69s
+     Running unittests src/lib.rs (target/debug/build/tray/d9daf0aced2c2709/out/fleetd_tray_lib-d9daf0aced2c2709)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/main.rs (target/debug/build/tray/f608a3001709406b/out/tray-f608a3001709406b)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+rc=0

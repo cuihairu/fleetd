@@ -1,0 +1,90 @@
+# IROH-006 after — 2026-12-01T11:55:17+08:00
+flagship: fleetd 0.1.0+g03d10f7  work-runner: fleetd 0.1.0+g03d10f7
+-rw-rw-r-- 1 cui cui   102400 Nov 30 22:29 /tmp/iroh006-allbytes.bin
+-rw-rw-r-- 1 cui cui 10485760 Nov 30 22:29 /tmp/iroh006.bin
+-rw-rw-r-- 1 cui cui   405264 Nov 30 22:29 /tmp/iroh006-text.txt
+f915814f3c47e7d766dbb62c272d80071ec8494e036007622fff4e996db1d110  /tmp/iroh006.bin
+27783e87963a4efb6829b531c9ba57b44f45797f6770bd637fbf0d807cbdbae0  /tmp/iroh006-allbytes.bin
+4040f42b6188771963223310e33d2b5a3f01d11d0ab37d25e4fa6a50f223034b  /tmp/iroh006-text.txt
+== 1. 10 MB file via --json | base64 -d
+
+real	0m3.233s
+user	0m0.433s
+sys	0m0.161s
+{"exit":0,"truncated":false,"elapsed_ms":218,"error":null,"via":"direct","stdout_len":13981016}
+f915814f3c47e7d766dbb62c272d80071ec8494e036007622fff4e996db1d110  -
+10485760
+== 2. plain mode redirect (status line on stderr)
+rc=0
+exit=0 elapsed_ms=218 via=direct truncated=false
+f915814f3c47e7d766dbb62c272d80071ec8494e036007622fff4e996db1d110  /tmp/iroh006-local.bin
+10485760
+byte-identical to the remote file
+== 3. all 256 byte values
+27783e87963a4efb6829b531c9ba57b44f45797f6770bd637fbf0d807cbdbae0  -
+{"exit":0,"truncated":false,"stderr_len":0}
+== 4. 405 KB text
+{"exit":0,"truncated":false,"stdout_len":405263}
+4040f42b6188771963223310e33d2b5a3f01d11d0ab37d25e4fa6a50f223034b  -
+== 5. small result keeps the old shape
+{"elapsed_ms":1,"endpoint":"f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc","error":null,"exit":0,"stderr":"boom","stderr_b64":"Ym9vbQo=","stdout":"hello-iroh","stdout_b64":"aGVsbG8taXJvaAo=","truncated":false,"via":"direct"}
+hello-iroh
+exit=0 elapsed_ms=1 via=direct truncated=false
+boom
+== 6. MCP iroh_exec text cap (local, 405 KB output)
+{"exit":0,"truncated":false,"stdout_cut":true,"stderr_cut":false,"stdout_len":405264,"stderr_len":0,"stdout_tail":"5263 bytes; `fleetd iroh exec <host> <cmd> --json` carries the whole output as stdout_b64]"}
+{"exit":0,"truncated":false,"stdout_cut":false,"stderr_cut":false,"stdout_len":102400,"stderr_len":0,"stdout_tail":"������������������������������������������������������������������������������������������"}
+== 7. audit text cap on the target (work-runner ledger, 10 MB exec row)
+255|165|0|[peer a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd] cat /tmp/iroh006-allbytes.bin
+254|166|0|[peer a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd] echo hello-iroh; echo boom >&2
+253|166|0|[peer a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd] echo hello-iroh; echo boom >&2
+252|161|0|[peer a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd] cat /tmp/iroh006-text.txt
+251|165|0|[peer a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd] cat /tmp/iroh006-allbytes.bin
+255|{"host":"local","cmd":"[peer a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd] cat /tmp/iroh006-allbytes
+254|{"host":"local","cmd":"[peer a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd] echo hello-iroh; echo boo
+253|{"host":"local","cmd":"[peer a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd] echo hello-iroh; echo boo
+252|{"host":"local","cmd":"[peer a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd] cat /tmp/iroh006-text.txt
+251|{"host":"local","cmd":"[peer a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd] cat /tmp/iroh006-allbytes
+250|{"host":"local","cmd":"[peer a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd] cat /tmp/iroh006-allbytes
+249|{"host":"local","cmd":"[peer a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd] cat /tmp/iroh006.bin","ex
+248|{"host":"local","cmd":"[peer a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd] cat /tmp/iroh006.bin","ex
+total 23124
+-rw-rw-r-- 1 cui cui 18804590 Nov 30 22:29 242.log
+-rw-rw-r-- 1 cui cui  1048937 Nov 30 22:55 248.log
+-rw-rw-r-- 1 cui cui  1048937 Nov 30 22:55 249.log
+-rw-rw-r-- 1 cui cui   405544 Nov 30 22:55 252.log
+largest: /home/cui/.fleetd/oplog/242.log
+18804590
+host=local op=iroh_exec exit=0 ms=215 ts=1796095778
+cmd: [peer a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd] cat /tmp/iroh006.bin
+--- output ---
+exit=0 elapsed_ms=215 truncated=false error=None
+--- stdout ---
+7޳�ŝD��Ʋ�Z��W��Q��""���j���Y��
+...tail:
+j���O�W��l%ldH��x��>e����
+���H�"D���f��U+��K̲M�Z1��e�u��P��d^Ѓ�
+|�
+--- stderr ---
+host=local op=iroh_exec exit=0 ms=218 ts=1796097323
+cmd: [peer a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd] cat /tmp/iroh006.bin
+--- output ---
+exit=0 elapsed_ms=218 truncated=false error=None stdout_bytes=10485760 stderr_bytes=0
+--- stdout ---
+7޳�ŝD��Ʋ�Z��W��Q��""���j���Y�Фg߻��Iű��-A&�Yl���)�G�뼸U�,L�nY�.�/\�eL��
+--- marker check:
+[fleetd: audit text cut at 1048576 bytes; 17755769 more bytes not recorded]
+-rw-rw-r-- 1 cui cui 18804590 Nov 30 22:29 /home/cui/.fleetd/oplog/242.log
+-rw-rw-r-- 1 cui cui  1048937 Nov 30 22:55 /home/cui/.fleetd/oplog/248.log
+-rw-rw-r-- 1 cui cui  1048937 Nov 30 22:55 /home/cui/.fleetd/oplog/249.log
+
+== 8. final build c8a1047 on both ships (2026-12-01T12:04:12+08:00), work-runner v4 port 53243
+flagship: fleetd 0.1.0+gc8a1047  work-runner: fleetd 0.1.0+gc8a1047
+{"exit":0,"truncated":false,"elapsed_ms":218}
+f915814f3c47e7d766dbb62c272d80071ec8494e036007622fff4e996db1d110  -
+27783e87963a4efb6829b531c9ba57b44f45797f6770bd637fbf0d807cbdbae0  /tmp/iroh006-final-allbytes
+0000000   a 377 376  \0   b  \n
+0000006
+exit=0 elapsed_ms=1 via=direct truncated=false
+err
+1
