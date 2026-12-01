@@ -285,3 +285,17 @@ serve 周期 liveness hb（spoke→hub）落地，设计见 docs/design/iroh-tra
 - 配置 env only：`FLEETD_FLAGSHIP_URL` / `FLEETD_SELF_HOST` / `FLEETD_IROH_HB_SECS`（默认 120，下限 15）；down 态 15s 重试。
 - 顺带登记后续单 CONFIG-URL-001（用户 12-01 指出）：tray `DEFAULT_FLAGSHIP` 写死局域网 IP、端口 3790 散落
   presence/infra/selfupdate/service 固定参数——收口到一个默认常量 + 同一个 `FLEETD_FLAGSHIP_URL`。
+
+## 2026-12-01 增补（CONFIG-URL-001）
+
+用户令「为啥把这些 url 都写死在代码啊？」——舰队地址/端口退出源码，证据 docs/evidence/config-url-001/。
+- 端口只命名一次：`fleetd_core::config::DEFAULT_PORT`（3790）+ `parse_bind("host:port")` 纯函数（原 main.rs 闭包迁入）。
+  serve 默认口、`run_serve_from_service` 固定参数、selfupdate 裸拉脚本模板、infra 自探测全部读它。
+- tray 零依赖是设计（core 带 iroh/tokio/rusqlite，Windows tray 不背），所以手抄一份 `DEFAULT_PORT`，
+  bin 测试用 `include_str!` 钉两者相等（编译期、不依赖 cwd），并钉 `DEFAULT_FLAGSHIP` 不得复活。
+- tray 旗舰地址解析链：`FLEETD_FLAGSHIP_URL`（与船侧 liveness 同名同义）→ `%USERPROFILE%\.fleetd\dashboard.conf`
+  `flagship=` → 默认本机 `http://127.0.0.1:3790`。架构默认部署 = 旗舰就是本机，loopback 是诚实的默认；
+  船上的 tray 在 dashboard.conf 或 env 里说明——机器配置该在机器上，不在源码里。
+- infra 自探测读 `[serve] bind` 的口；限制如实记：`fleetd infra-check` 是独立进程，看不见 serve 命令行的 `--port`。
+- 测试里的真机 IP 全换 RFC 5737 文档地址；agent 首跑提示改 `<flagship>:<port>`。
+- 不做：serve bind 默认 `127.0.0.1` 不动（loopback 不是舰队地址）；不加 `FLEETD_PORT` 之类新 env；不改 dashboard.conf 格式。

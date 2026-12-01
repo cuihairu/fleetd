@@ -1,0 +1,6 @@
+[host] exit 0 in 585ms
+WROTE C:\Users\cui\.fleetd\dashboard.conf
+--- readback ---
+# flagship board address for the tray; machine config lives on the machine, not in the source
+flagship=http://192.168.5.188:3790
+env FLEETD_FLAGSHIP_URL=[]

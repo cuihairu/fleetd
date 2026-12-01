@@ -1,0 +1,26 @@
+# live — 2026-12-01 08:33:30 binary=fleetd 0.1.0+g57e75cc
+## [serve] bind in fleet.toml
+7:[serve]
+8-# Board face (FLEETD-DASHBOARD-001): listen on all interfaces so ZT-net
+9-# devices reach the read-only dashboard. Remote peers get GET-only routes;
+## infra-check with the new CLI (serve still old pid 1006819)
+infra-check: all hosts unchanged
+rc=0
+## infra-watch.json after the round
+{"work-runner":"up","local":"up","imac":"up"}
+
+## flagship restart at 08:33:36
+serve pid=1071161 (fleetd 0.1.0+g57e75cc)
+## discovery face (loopback:3790)
+{"id":"a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd","port":35901,"addrs":["0.0.0.0:35901","[::]:40022"],"self_host":"local"} http=200
+## iroh status work-runner (stamp fresh across the restart)
+work-runner      f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc direct  
+## journal since restart
+2026-12-01T08:33:36+08:00 coding fleetd[1071161]: fleetd iroh face: 0 pinned peer(s) from config/env
+2026-12-01T08:33:36+08:00 coding fleetd[1071161]: fleetd iroh face: listening as a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd bound=[0.0.0.0:35901, [::]:40022]
+2026-12-01T08:33:36+08:00 coding fleetd[1071161]: fleetd iroh liveness: no FLEETD_FLAGSHIP_URL, ship-side loop idle
+
+## tmux death hook re-ensured by the new serve (port from serve, not a literal)
+127.0.0.1:3790/v1/events
+## waiting for the ship's next beat against the new udp port
+08:34:01 last_seen=08:33:45 via=direct

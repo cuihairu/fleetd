@@ -1,0 +1,52 @@
+# source-grep at 1908280+CONFIG-URL-001 — 2026-12-01 08:25:04
+
+## fleet address literals (RFC1918 + ZT ranges) in *.rs — expect none
+(none)
+
+## 3790 in *.rs, every hit classified
+test-code   crates/mcp/src/stale.rs:305:        assert!(!is_mcp_server(&cmdline(&["/x/fleetd", "serve", "--port", "3790"]), 1, pid));
+test-code   crates/scheduler/src/infra.rs:229:        assert_eq!(local_face_port(Some("0.0.0.0:3790")), DEFAULT_PORT);
+comment     crates/scheduler/src/iroh_liveness.rs:141:/// is always explicit (3790 in the fleet), so anything else is a typo and
+test-code   crates/scheduler/src/iroh_liveness.rs:656:                Some(" http://192.0.2.10:3790/ "),
+test-code   crates/scheduler/src/iroh_liveness.rs:662:                flagship_url: "http://192.0.2.10:3790".into(),
+test-code   crates/scheduler/src/iroh_liveness.rs:669:            LivenessCfg::from_parts(Some("http://f:3790"), Some("wr"), Some("1"))
+test-code   crates/scheduler/src/iroh_liveness.rs:676:            LivenessCfg::from_parts(Some("http://f:3790"), Some("wr"), Some("300"))
+test-code   crates/scheduler/src/iroh_liveness.rs:682:        assert!(LivenessCfg::from_parts(Some("http://f:3790"), Some("wr"), Some("soon")).is_err());
+test-code   crates/scheduler/src/iroh_liveness.rs:685:            LivenessCfg::from_parts(Some("http://192.0.2.10:3790"), None, None).unwrap_err();
+test-code   crates/scheduler/src/iroh_liveness.rs:689:            LivenessCfg::from_parts(Some("http://127.0.0.1:3790"), None, None)
+test-code   crates/scheduler/src/iroh_liveness.rs:697:            "https://192.0.2.10:3790",
+test-code   crates/scheduler/src/iroh_liveness.rs:699:            "http://192.0.2.10:3790/v1",
+test-code   crates/scheduler/src/iroh_liveness.rs:700:            "http://192.0.2.10:3790?x=1",
+test-code   crates/scheduler/src/iroh_liveness.rs:701:            "http://192.0.2.10:3790#f",
+test-code   crates/scheduler/src/iroh_liveness.rs:702:            "http://user:pw@192.0.2.10:3790",
+test-code   crates/scheduler/src/iroh_liveness.rs:705:            "192.0.2.10:3790",
+test-code   crates/scheduler/src/iroh_liveness.rs:711:        let v6 = parse_flagship_url("http://[fd00::1]:3790").unwrap();
+test-code   crates/scheduler/src/iroh_liveness.rs:712:        assert_eq!((v6.host.as_str(), v6.port), ("fd00::1", 3790));
+test-code   crates/scheduler/src/iroh_liveness.rs:715:            parse_flagship_url("http://localhost:3790")
+test-code   crates/scheduler/src/iroh_liveness.rs:939:        let t = parse_flagship_url("http://localhost:3790").unwrap();
+test-code   crates/scheduler/src/iroh_liveness.rs:948:        let v4 = parse_flagship_url("http://127.0.0.1:3790").unwrap();
+test-code   crates/scheduler/src/iroh_liveness.rs:966:                port: 3790,
+comment     crates/scheduler/src/selfupdate.rs:444:/// (observed: `/home/<user>/.fleetd/fleetd serve --port 3790`).
+PRODUCTION  crates/core/src/config.rs:74:pub const DEFAULT_PORT: u16 = 3790;
+comment     crates/core/src/config.rs:87:    /// Listen address "host:port" (e.g. "127.0.0.1:3790"). Absent = the
+comment     crates/core/src/config.rs:88:    /// historical loopback default; "0.0.0.0:3790" reaches the dashboard
+test-code   crates/core/src/config.rs:535:            parse_bind("0.0.0.0:3790"),
+PRODUCTION  crates/tray/src/board.rs:9:pub const DEFAULT_PORT: u16 = 3790;
+test-code   crates/tray/src/board.rs:93:        let (local, global) = board_urls("http://192.0.2.10:3790", 3790);
+test-code   crates/tray/src/board.rs:94:        assert_eq!(local, "http://127.0.0.1:3790/");
+test-code   crates/tray/src/board.rs:95:        assert_eq!(global, "http://192.0.2.10:3790/");
+test-code   crates/tray/src/board.rs:96:        let (local, _) = board_urls("http://fleet:3790", 4000);
+test-code   crates/tray/src/board.rs:107:            resolve_flagship(None, Some("http://192.0.2.10:3790/")),
+test-code   crates/tray/src/board.rs:108:            "http://192.0.2.10:3790"
+test-code   crates/tray/src/board.rs:114:                Some("http://192.0.2.10:3790")
+test-code   crates/agent/src/agent_loop.rs:229:            Some("http://flagship:3790"),
+test-code   crates/agent/src/agent_loop.rs:236:        assert!(saved.contains("http://flagship:3790"));
+test-code   crates/agent/src/agent_loop.rs:239:        assert_eq!(again.flagship, "http://flagship:3790");
+comment     src/main.rs:3996:    // bind="0.0.0.0:3790" for ZT-net boards) — plain `serve` must not lose
+
+## the two definitions
+crates/core/src/config.rs:74:pub const DEFAULT_PORT: u16 = 3790;
+crates/tray/src/board.rs:9:pub const DEFAULT_PORT: u16 = 3790;
+
+## tray source mentions of DEFAULT_FLAGSHIP (expect 0)
+0

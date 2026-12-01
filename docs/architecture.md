@@ -89,6 +89,10 @@
   `FLEETD_FLAGSHIP_SOCK` 可覆盖）
 - serve ↔ 外部/跨机：`:3790` HTTP（`--http` 或 `[serve] bind` 显式开启；跨机 relay 用）。
   Windows 本机另有 named pipe `\\.\pipe\flagship` 供 machines CLI。
+  端口 3790 只在源码里出现一次：`fleetd_core::config::DEFAULT_PORT`（serve 默认口、Windows 服务参数、
+  infra 自探测、裸拉脚本都读它；tray 按零依赖设计手抄一份，bin 测试钉两者相等）。旗舰地址不进源码：
+  船侧 `FLEETD_FLAGSHIP_URL`，tray 侧 `FLEETD_FLAGSHIP_URL` → `%USERPROFILE%\.fleetd\dashboard.conf`
+  `flagship=` → 默认本机 `http://127.0.0.1:3790`（CONFIG-URL-001）。
 - ship agent ↔ flagship serve：心跳 + 领任务（relay 协议）
 - ship serve ↔ flagship serve（iroh，IROH-001/007/HB-PERIODIC）：船侧 serve 每拍 `GET <旗舰>/v1/iroh`
   发现旗舰 EndpointId + UDP 口（每次旗舰重启随机），dial `fleetd/hb/1` 发 liveness 信封；旗舰只刷 pinned 行
