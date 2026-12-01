@@ -1,0 +1,11 @@
+# before 2026-12-02T02:13:53+08:00
+/dev/mapper/ubuntu--vg-ubuntu--lv  1.5T  1.1T  342G  77% /
+101G	/home/cui/workspaces/kode/target
+27G	/home/cui/workspaces/sandtable/target
+2.7G	/home/cui/workspaces/meshio/target
+17G	/home/cui/workspaces/kode-golden-fix/target
+
+# git -C kode-golden-fix: branch/state (target/ is untracked build output; nothing in git changes)
+0396000b8 docs: add rust-coverage job links to flake evidence
+# processes with cwd under kode-golden-fix:
+0

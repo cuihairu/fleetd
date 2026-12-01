@@ -23,6 +23,7 @@ pub mod reviewer;
 pub mod route;
 pub mod schedule;
 pub mod singleinstance;
+pub mod targets;
 pub mod topology;
 pub mod verdict;
 pub mod workdir;

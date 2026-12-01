@@ -1,0 +1,89 @@
+# cargo test --workspace (FLEETD_DB=/tmp/gw-test-ledger-3.db), worktree fleetd-gw, 2026-12-02 02:18 CST
+# one block per test binary: cargo's "Running" line (stderr) + its result line (stdout)
+
+  Running unittests src/lib.rs  [agent]
+  test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+  Running unittests src/main.rs  [fleetd]
+  test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+  Running unittests src/lib.rs  [fleetd-core]
+  test result: ok. 214 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 178.57s
+
+  Running tests/csp_dual_machine_demo.rs  [fleetd-core]
+  test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+  Running unittests src/lib.rs  [mcp]
+  test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+  Running unittests src/lib.rs  [probe]
+  test result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.03s
+
+  Running unittests src/lib.rs  [register]
+  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+  Running unittests src/lib.rs  [relay]
+  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+  Running unittests src/lib.rs  [report]
+  test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+  Running unittests src/lib.rs  [scheduler]
+  test result: ok. 137 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.54s
+
+  Running unittests src/lib.rs  [service]
+  test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+  Running unittests src/lib.rs  [store]
+  test result: ok. 105 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.68s
+
+  Running unittests src/lib.rs  [tray]
+  test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+  Running unittests src/main.rs  [tray]
+  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+  Doc-tests agent
+  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+  Doc-tests fleetd_core
+  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+  Doc-tests mcp
+  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+  Doc-tests probe
+  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+  Doc-tests register
+  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+  Doc-tests relay
+  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+  Doc-tests report
+  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+  Doc-tests scheduler
+  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+  Doc-tests service
+  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+  Doc-tests store
+  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+  Doc-tests fleetd_tray_lib
+  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+# totals
+passed=523 failed=0 (1 ignored, fleetd-core csp_dual_machine_demo)
+
+# targets:: tests (fleetd-core)
+  test targets::tests::proc_signals_see_this_test_process ... ok
+  test targets::tests::no_build_markers_and_small_targets_are_kept ... ok
+  test targets::tests::apply_removes_only_the_delete_set_and_is_idempotent ... ok
+  test targets::tests::live_processes_and_protected_checkouts_keep_their_targets ... ok
+  test targets::tests::only_cargo_targets_are_candidates_and_idle_ones_delete ... ok
+
+rc=0

@@ -57,6 +57,13 @@
 workspaces 构建产物。DESIGN.md §3.4 FileFs/§3.5 三铁律（只删自己的/活跃不删/幂等对账）
 仍为未实现的正确设计，作为容器化之前的过渡方案排队（写记账用 dispatches.baseline_head
 + Stop hook 时 git status 快照进台账）。
+更新 2026-12-02（EXECUTOR-002）：`fleetd cleanup targets [--apply] [--idle-hours N]` 已落
+三铁律——候选只认 workspaces 根下带 Cargo.toml 的工作区里的 `target/`；/proc 里任何进程的
+cwd 或 exe 在该工作区下即活跃不删，最近一次构建在闲窗内（默认 72h）也不删，无构建标记按
+活跃处理；默认 dry-run，报告逐条写理由与大小，`--apply` 后账本记 `cleanup.targets`
+（freed_bytes）。旗舰 checkout 与本二进制所在 checkout 永不碰。首跑（--idle-hours 24）
+清出 20.0 GiB（kode-golden-fix），活跃席位的 target 未动；定时跑待旗舰换到含本提交的
+构建后用 `fleetd job add` 挂每周一次。
 
 ## D3. fleet 功能进度基线（2026-11-28 盘点）[已落地]
 

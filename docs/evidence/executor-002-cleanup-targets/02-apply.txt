@@ -1,0 +1,35 @@
+# fleetd cleanup targets --idle-hours 24 --apply  (2026-12-02T02:14:00+08:00, binary fleetd 0.1.0+g261eaf4 + working changes)
+keep       105.3  built         1.3h ago  /home/cui/workspaces/kode/target  (live process)
+keep        27.2  built        14.8h ago  /home/cui/workspaces/sandtable/target  (live process)
+keep        21.3  built         4.8h ago  /home/cui/workspaces/fleetd/target  (protected checkout)
+DELETE      20.0  built        37.0h ago  /home/cui/workspaces/kode-golden-fix/target
+keep         8.2  built         2.6h ago  /home/cui/workspaces/kode-i18n/target  (recent build)
+keep         7.2  built         0.0h ago  /home/cui/workspaces/fleetd-gw/target  (protected checkout)
+keep         4.8  built         8.1h ago  /home/cui/workspaces/meshlet/target  (recent build)
+keep         3.4  built        14.6h ago  /home/cui/workspaces/boundless/target  (recent build)
+keep         2.7  built        46.4h ago  /home/cui/workspaces/meshio/target  (live process)
+1 to delete (20.0 GiB), 8 kept (180.1 GiB)
+freed 20.0 GiB
+rc=0
+
+# second run (idempotent)
+keep       105.3  built         1.3h ago  /home/cui/workspaces/kode/target  (live process)
+keep        27.2  built        14.8h ago  /home/cui/workspaces/sandtable/target  (live process)
+keep        21.3  built         4.8h ago  /home/cui/workspaces/fleetd/target  (protected checkout)
+keep         8.2  built         2.6h ago  /home/cui/workspaces/kode-i18n/target  (recent build)
+keep         7.2  built         0.0h ago  /home/cui/workspaces/fleetd-gw/target  (protected checkout)
+keep         4.8  built         8.1h ago  /home/cui/workspaces/meshlet/target  (recent build)
+keep         3.4  built        14.6h ago  /home/cui/workspaces/boundless/target  (recent build)
+keep         2.7  built        46.4h ago  /home/cui/workspaces/meshio/target  (live process)
+0 to delete (0.0 GiB), 8 kept (180.1 GiB)
+dry run; --apply deletes the DELETE lines
+
+# after 2026-12-02T02:14:01+08:00
+/dev/mapper/ubuntu--vg-ubuntu--lv  1.5T  1.1T  358G  76% /
+101G	/home/cui/workspaces/kode/target
+27G	/home/cui/workspaces/sandtable/target
+2.7G	/home/cui/workspaces/meshio/target
+	/home/cui/workspaces/kode-golden-fix/target
+ls: cannot access '/home/cui/workspaces/kode-golden-fix/target': No such file or directory
+# scratch ledger event:
+1796148841|cleanup.targets|freed_bytes=21422964993 failed=0

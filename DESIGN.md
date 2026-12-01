@@ -209,6 +209,7 @@ P2: 结果回收(pull) + 离线重派 + 发布开源
 | P0 | SQLite 台账 | ✅ |
 | P0 | UNREACHABLE 跳过 | ✅ |
 | P1 | cleanup 定时清理 | ✅（cleanup 子命令） |
+| P1 | cleanup 扩到 workspaces 的 cargo target（§3.5 三铁律） | ✅（`cleanup targets`，2026-12-02） |
 | P1 | ledger 子命令 | ⬜ |
 | P1 | dispatch 后验证送达 | ⬜ |
 | P1 | 按 OS 过滤任务（requires_os） | ⬜（可选） |

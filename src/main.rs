@@ -804,6 +804,62 @@ fn cleanup_local(scratch: &str, hours: u64) -> Result<()> {
     Ok(())
 }
 
+/// `fleetd cleanup targets [--apply] [--idle-hours N] [--root DIR]
+/// [--min-gb F]`: the cargo `target/` dirs under the workspaces root that
+/// no live process uses and that were last built before the idle window
+/// (EXECUTOR-002, DESIGN §3.5: only cargo targets are candidates, active
+/// workspaces are never touched, every decision is in the report). Dry run
+/// unless `--apply`. The flagship checkout and the checkout this binary was
+/// built from are never touched — their `target/release` is a serve binary.
+fn cleanup_targets(args: &[String]) -> Result<()> {
+    let flag = |name: &str| -> Option<String> {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    let root = match flag("--root") {
+        Some(r) => PathBuf::from(r),
+        None => dirs::home_dir().context("home dir")?.join("workspaces"),
+    };
+    let mut opts = fleetd_core::targets::Opts::new(root);
+    if let Some(h) = flag("--idle-hours") {
+        opts.idle = std::time::Duration::from_secs(h.parse::<u64>().context("--idle-hours")? * 3600);
+    }
+    if let Some(g) = flag("--min-gb") {
+        opts.min_bytes = (g.parse::<f64>().context("--min-gb")? * 1024.0 * 1024.0 * 1024.0) as u64;
+    }
+    opts.never = vec![
+        scheduler::selfupdate::local_repo(),
+        PathBuf::from(scheduler::selfupdate::LOCAL_REPO),
+    ];
+    let report = fleetd_core::targets::scan(&opts)?;
+    print!("{}", fleetd_core::targets::format_report(&report));
+    if !args.iter().any(|a| a == "--apply") {
+        println!("dry run; --apply deletes the DELETE lines");
+        return Ok(());
+    }
+    let (freed, failed) = fleetd_core::targets::apply(&report);
+    println!("freed {:.1} GiB", freed as f64 / (1024.0 * 1024.0 * 1024.0));
+    for (p, e) in &failed {
+        eprintln!("could not remove {}: {e}", p.display());
+    }
+    // One ledger line per run, so the freed bytes can be reconciled.
+    if let Ok(c) = store::ledger::open() {
+        let _ = store::ledger::record_event(
+            &c,
+            "local",
+            "cleanup.targets",
+            None,
+            Some(&format!("freed_bytes={freed} failed={}", failed.len())),
+        );
+    }
+    if !failed.is_empty() {
+        anyhow::bail!("{} target dir(s) could not be removed", failed.len());
+    }
+    Ok(())
+}
+
 /// Dispatch one task file to the least-loaded host, record in ledger.
 /// `extra_gated` carries LOADGUARD-001 hosts (paused/frozen water levels)
 /// to gate out on top of the disabled-seat list.
@@ -2820,7 +2876,16 @@ fn main() -> Result<()> {
         Some("hosts") => hosts(cfg.as_ref().context("config required")?)?,
         Some("machines") => machines(cfg.as_ref().context("config required")?)?,
         Some("iroh") => iroh_cli(&args, cfg.as_ref())?,
-        Some("cleanup") => cleanup(cfg.as_ref().context("config required")?)?,
+        Some("cleanup") => {
+            // `cleanup targets` is the workspaces build-artifact face
+            // (EXECUTOR-002); it needs no fleet.toml. The rest is the
+            // per-host scratch sweep.
+            if args.iter().any(|a| a == "targets") {
+                cleanup_targets(&args)?;
+            } else {
+                cleanup(cfg.as_ref().context("config required")?)?;
+            }
+        }
         Some("dispatch") => {
             // Natural-language dispatch: fleetd dispatch "fix the kode login timeout"
             // — resolves repo by fuzzy match over /home/cui/workspaces (name +

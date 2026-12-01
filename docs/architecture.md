@@ -37,7 +37,8 @@
 | 台账 | 席位/派单/事件/任务的持久记录 | `status`、`seat list`、`fleet overview` |
 | 注册与心跳 | 节点向旗舰报到、领任务 | `agent`（ship 侧心跳环） |
 | 转发 | 任务队列的投递与取件 | `relay queue`、`relay alive` |
-| 探测 | 机器上装了哪些工具、有什么设备 | `hosts`、`cleanup`、`tools list/install` |
+| 探测 | 机器上装了哪些工具、有什么设备 | `hosts`、`tools list/install` |
+| 清理 | 席位 scratch 过期文件；workspaces 下闲置的 cargo `target`（只认 cargo 的、活跃不删、幂等） | `cleanup`、`cleanup targets` |
 | 汇总 | 一眼看全舰队在干什么 | `fleet`（表）、`GET /v1/fleet/summary` |
 | 服务化 | 装成系统服务，开机自启 | `service install/uninstall/start/stop/status` |
 | 托盘 | Windows 桌面上能看到它在跑 | `tray` |
