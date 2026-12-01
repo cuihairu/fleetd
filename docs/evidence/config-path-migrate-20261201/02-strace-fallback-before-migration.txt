@@ -1,0 +1,7 @@
+# binary: fleetd 0.1.0+gc27a052
+# state: stub first, legacy second -> openat order shows the fallback
+
+$ strace -f -e trace=openat fleetd host hosts 2>&1 >/dev/null | grep -E 'fleet.toml|config'
+openat(AT_FDCWD, "/home/cui/.fleetd/fleet.toml", O_RDONLY|O_CLOEXEC) = 3
+openat(AT_FDCWD, "/home/cui/.hermes/fleet.toml", O_RDONLY|O_CLOEXEC) = 3
+[config] /home/cui/.hermes/fleet.toml (legacy location; move it to /home/cui/.fleetd/fleet.toml)

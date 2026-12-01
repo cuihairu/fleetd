@@ -1,0 +1,2 @@
+# hosts table before vs after migration (stdout of fleetd host hosts, table rows only)
+IDENTICAL (8 lines incl. header, 7 hosts)

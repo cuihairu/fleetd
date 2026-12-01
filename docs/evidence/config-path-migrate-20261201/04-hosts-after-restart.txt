@@ -1,0 +1,36 @@
+# binary: fleetd 0.1.0+gc27a052; service: Tue 2026-12-01 16:49:05 CST 1970806 
+# ~/.fleetd/fleet.toml = real config (first 1764 B byte-identical to ~/.hermes/fleet.toml, sha 611831b4…) + [ship]/[fleet] sections from the old stub
+
+$ fleetd host hosts   # stdout
+NAME           SSH          OS       WORKDIR                      SCRATCH
+coding         coding       linux    /home/cui/workspaces         /tmp/fleetd
+imac           imac         windows  C:\Users\cui\workspaces      C:\Users\cui\fleetd
+dev            dev          linux    /root/workspaces             /tmp/fleetd
+work-runner    work-runner  linux    /home/cui/workspaces         /tmp/fleetd
+cuihaitao      cuihaitao    windows  C:\Users\cuihaitao\workspaces C:\Users\cuihaitao\fleetd
+openclaw       openclaw     windows  C:\Users\cui\workspaces      C:\Users\cui\fleetd
+istoreos       istoreos     linux    /root/workspaces             /tmp/fleetd
+
+$ fleetd host hosts   # stderr
+[config] /home/cui/.fleetd/fleet.toml
+
+$ journalctl --user -u fleetd.service (startup after systemctl --user restart fleetd.service)
+2026-12-01T16:49:05+08:00 coding systemd[1638]: Started fleetd.service - fleetd hub/ship agent.
+2026-12-01T16:49:05+08:00 coding fleetd[1970806]: fleetd serve: config /home/cui/.fleetd/fleet.toml
+2026-12-01T16:49:05+08:00 coding fleetd[1970806]: fleetd iroh face: 1 pinned peer(s) from config/env
+2026-12-01T16:49:05+08:00 coding fleetd[1970806]: fleetd iroh face: listening as a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd bound=[0.0.0.0:49547, [::]:46947]
+2026-12-01T16:49:05+08:00 coding fleetd[1970806]: fleetd event endpoint: http://0.0.0.0:3790/v1/events
+2026-12-01T16:49:06+08:00 coding fleetd[1970806]: presence: reconciled 30 seat(s)
+
+$ curl http://127.0.0.1:3790/v1/status -> HTTP 200
+
+$ fleetd iroh status
+[config] /home/cui/.fleetd/fleet.toml
+HOST             ENDPOINT VIA     
+coding           -        relay   
+imac             -        down    
+dev              -        relay   
+work-runner      f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc direct  
+cuihaitao        f482ca246bc22ad828f8cd106a9008615919a9673a7fc564384169281bfe0ccd relay   
+openclaw         a07ceb03e98e0d828053b11d660fd0c1a8c4b05de2983ccd9d9c399ecb7f7c01 direct  
+istoreos         -        down    

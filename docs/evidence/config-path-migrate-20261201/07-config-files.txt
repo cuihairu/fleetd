@@ -1,0 +1,38 @@
+# config files on the flagship after migration (2026-12-01 16:49:52 CST)
+-rw-rw-r-- 1 cui cui 1915 Dec  1 16:48 /home/cui/.fleetd/fleet.toml
+-rw-rw-r-- 1 cui cui  150 Nov 26 16:54 /home/cui/.fleetd/fleet.toml.stub.bak
+-rw-rw-r-- 1 cui cui 1764 Dec  1 14:01 /home/cui/.hermes/fleet.toml
+
+c7f5248109df1980a64794ee51c7348d17b88423ccaab7e4c2d98d578304e76d  /home/cui/.fleetd/fleet.toml
+bd37bb41cb6847487b7466f797f363b2c1619fde17795bb846ebb9b1c138695f  /home/cui/.fleetd/fleet.toml.stub.bak
+611831b48de2b4ed1b2f1aab48b9b3462461939a90c128609e37949dc43c371b  /home/cui/.hermes/fleet.toml
+
+# first 1764 bytes of ~/.fleetd/fleet.toml == ~/.hermes/fleet.toml (byte-identical):
+611831b48de2b4ed1b2f1aab48b9b3462461939a90c128609e37949dc43c371b
+611831b48de2b4ed1b2f1aab48b9b3462461939a90c128609e37949dc43c371b
+
+# appended topology sections (from the old stub):
+
+[ship]
+name = "coding"
+
+[fleet]
+hub = true
+ships = [
+  { name = "work-runner", ssh = "work-runner" },
+  { name = "openclaw",    ssh = "openclaw" },
+]
+
+# legacy dispatch ledger (kept in place, read through the fallback): ~/.hermes/fleetd.db rows=112; ~/.fleetd/fleetd.db exists: no
+# noauto flags: ~/.hermes/noauto-nudge/ = boundless3 ; ~/.fleetd/noauto-nudge/ exists: no
+
+# old stub content (~/.fleetd/fleet.toml.stub.bak):
+[ship]
+name = "coding"
+
+[fleet]
+hub = true
+ships = [
+  { name = "work-runner", ssh = "work-runner" },
+  { name = "openclaw",    ssh = "openclaw" },
+]

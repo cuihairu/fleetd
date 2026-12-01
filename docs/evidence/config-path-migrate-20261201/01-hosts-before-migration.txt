@@ -1,0 +1,17 @@
+# binary: fleetd 0.1.0+gc27a052
+# state: ~/.fleetd/fleet.toml = 150 B topology stub (no hosts), ~/.hermes/fleet.toml = real fleet config
+# sha256 ~/.hermes/fleet.toml 611831b48de2b4ed1b2f1aab48b9b3462461939a90c128609e37949dc43c371b
+# sha256 ~/.fleetd/fleet.toml(stub) bd37bb41cb6847487b7466f797f363b2c1619fde17795bb846ebb9b1c138695f
+
+$ fleetd host hosts   # stdout
+NAME           SSH          OS       WORKDIR                      SCRATCH
+coding         coding       linux    /home/cui/workspaces         /tmp/fleetd
+imac           imac         windows  C:\Users\cui\workspaces      C:\Users\cui\fleetd
+dev            dev          linux    /root/workspaces             /tmp/fleetd
+work-runner    work-runner  linux    /home/cui/workspaces         /tmp/fleetd
+cuihaitao      cuihaitao    windows  C:\Users\cuihaitao\workspaces C:\Users\cuihaitao\fleetd
+openclaw       openclaw     windows  C:\Users\cui\workspaces      C:\Users\cui\fleetd
+istoreos       istoreos     linux    /root/workspaces             /tmp/fleetd
+
+$ fleetd host hosts   # stderr
+[config] /home/cui/.hermes/fleet.toml (legacy location; move it to /home/cui/.fleetd/fleet.toml)

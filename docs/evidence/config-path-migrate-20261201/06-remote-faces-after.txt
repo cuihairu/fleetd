@@ -1,0 +1,24 @@
+# binary: fleetd 0.1.0+gc27a052; remote faces after the flagship restart
+
+$ fleetd host run openclaw 'echo openclaw-ok && hostname'
+[config] /home/cui/.fleetd/fleet.toml
+[host] exit 0 in 505ms
+openclaw-ok 
+OPENCLAW
+
+$ fleetd host run work-runner 'echo wr-ok && hostname && cat ~/.fleetd/serve.log | tail -2'
+[config] /home/cui/.fleetd/fleet.toml
+[host] exit 0 in 4636ms
+wr-ok
+work-runner
+fleetd flagship socket: "/home/cui/.fleetd/flagship.sock" (local tray face)
+fleetd iroh hb: flagship -> untracked
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+
+$ fleetd host run cuihaitao 'echo cht-ok && hostname'
+[config] /home/cui/.fleetd/fleet.toml
+[host] exit 0 in 465ms
+cht-ok 
+cuihaitao
