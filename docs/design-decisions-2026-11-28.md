@@ -272,3 +272,16 @@ windows.yml（msvc fleetd.exe+tray.exe artifact），`update --host imac` 拉
 （check→busy 延期→update_local，失败 rollback）、windows.yml schedule
 每日发布 `nightly-YYYYMMDD` prerelease 双 exe，均已落地。
 版本恒为 0.1.0+g<hash>，无 preemptive bump。
+
+## 2026-12-01 增补（IROH-HB-PERIODIC）
+
+serve 周期 liveness hb（spoke→hub）落地，设计见 docs/design/iroh-transport.md §9，证据 docs/evidence/iroh-hb-periodic/。
+- 方向=船→旗舰：旗舰 HTTP 口固定、可被船发现；船 UDP 口随机且无 TCP 面，旗舰找不着船，只收不发。
+- liveness hb（`HbEnvelope.liveness=true`，serde default）只刷 pinned 行 `last_seen_at`、**不写 events 行**；
+  旧旗舰忽略未知字段照旧 ingest 内层（seat=host）——线上兼容。
+- `GET /v1/iroh` 每拍重新发现（旗舰 UDP 口每次重启随机）；船只 dial 本地已 pinned 的 id，不对未钉对端说话。
+- agent_seen = events 600s 内 OR pinned 行 last_seen_at 600s 内；`endpoint_pin` 不再把 last_seen_at 写成钉定时刻
+  （钉定≠目击，否则每次旗舰重启 apply_pins 后全员假 seen 600s）。
+- 配置 env only：`FLEETD_FLAGSHIP_URL` / `FLEETD_SELF_HOST` / `FLEETD_IROH_HB_SECS`（默认 120，下限 15）；down 态 15s 重试。
+- 顺带登记后续单 CONFIG-URL-001（用户 12-01 指出）：tray `DEFAULT_FLAGSHIP` 写死局域网 IP、端口 3790 散落
+  presence/infra/selfupdate/service 固定参数——收口到一个默认常量 + 同一个 `FLEETD_FLAGSHIP_URL`。

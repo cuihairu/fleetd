@@ -42,6 +42,7 @@
 - [ ] OPS-BROWSER-001 [P3] 浏览器控制面集成微软 Playwright（Node.js 目标机校验；依赖 HOSTRUN-001 已交付）：验收=按任务书
 - [ ] OPS-GUI-001 [P3] wingman 能力复刻进 fleet（Rust 原生实现）：验收=按任务书
 - [ ] CLI-002 [P3] `--no-agent` 与 `--callback` 旗标（D3 盘点明示未实现）：验收=`dispatch --no-agent` 不起 claude 进程、`--callback` 把 verdict POST 到指定 URL
+- [ ] CONFIG-URL-001 [P3] 舰队地址/端口写死在代码里（用户令 12-01「为啥把这些 url 都写死在代码」）：tray `board.rs` `DEFAULT_FLAGSHIP = "http://192.168.5.188:3790"` 把一台机的局域网 IP 写进源码；端口 3790 散落 `presence.rs` 死亡钩子、`infra.rs` loopback 探测、`selfupdate.rs` 远端重启脚本、`run_serve_from_service` 固定参数、tray `DEFAULT_PORT`：验收=core 一个 `DEFAULT_PORT` 常量、tray 默认旗舰 URL 读 `FLEETD_FLAGSHIP_URL`（与 IROH-HB-PERIODIC 同一变量）或配置文件、源码里不再有具体 IP 字面量，钩子/探测读配置端口；tray 不动 tray.exe 之外的行为
 
 ## 小修
 

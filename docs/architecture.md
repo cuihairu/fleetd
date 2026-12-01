@@ -90,6 +90,11 @@
 - serve ↔ 外部/跨机：`:3790` HTTP（`--http` 或 `[serve] bind` 显式开启；跨机 relay 用）。
   Windows 本机另有 named pipe `\\.\pipe\flagship` 供 machines CLI。
 - ship agent ↔ flagship serve：心跳 + 领任务（relay 协议）
+- ship serve ↔ flagship serve（iroh，IROH-001/007/HB-PERIODIC）：船侧 serve 每拍 `GET <旗舰>/v1/iroh`
+  发现旗舰 EndpointId + UDP 口（每次旗舰重启随机），dial `fleetd/hb/1` 发 liveness 信封；旗舰只刷 pinned 行
+  `last_seen_at`（不写 events），这就是 `fleetd iroh status` 对安静主机 agent_seen 的事实源。配置：
+  `FLEETD_FLAGSHIP_URL` / `FLEETD_SELF_HOST` / `FLEETD_IROH_HB_SECS`（默认 120s，down 态 15s 重试）。
+  exec 走 `fleetd/exec/1`（IROH-002），只认 pinned 对端。
 - Stop hook → serve：`fleetd event`（CLI 回退）或 curl 到事件端点
 
 ## 5. 模块分层（crate 按功能命名，无前缀）
@@ -116,7 +121,7 @@ L0 领域模型  core（config/topology/agent/schedule/dispatcher/verdict）
 | `probe` | probe | 机器事实采集（清单式探测命令逐条 15s 帽，`FLEETD_PROBE_TIMEOUT_SECS` 覆盖；脚本面 run_bash_script/run_ps1_script 脚本本体 120s 帽，`FLEETD_PROBE_SCRIPT_TIMEOUT_SECS` 覆盖，scp/收尾 ssh 仍 15s；超时=None 与主机不可达同义） | 不写台账 |
 | `register` | registry | ship 心跳登记/存活 | — |
 | `relay` | forward、relay | 任务队列投递/取件 | — |
-| `scheduler` | scheduler 循环、jobs、events、headless、pyhost、selfupdate（自我更新+6h auto_tick）、attach、infra（设施探测）、machines、review | 调度执行面 | 不装服务（归 service） |
+| `scheduler` | scheduler 循环、jobs、events、headless、pyhost、selfupdate（自我更新+6h auto_tick）、attach、infra（设施探测）、machines、review、iroh_face（iroh accept/dial 面）、iroh_liveness（船侧周期 liveness hb + `/v1/iroh` 发现文档）、route_state（via 决策+迟滞状态） | 调度执行面 | 不装服务（归 service） |
 | `report` | summary、fleet_view | 只读聚合/视图 | 不写任何状态 |
 | `service` | service 定义生成、scm_service | 服务安装/SCM 握手 | 不做调度（serve 入口用回调注入） |
 | `mcp` | mcp_server、tools | agent 调用舰队能力 | — |

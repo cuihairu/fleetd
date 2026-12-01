@@ -72,3 +72,25 @@ hb        = { "seat", "head", "dirty", "ver", "caps?" }
 3. remote exec MCP 工具 + 路由 resolve()。
 4. dev relay 部署 + via 状态面。
 5. 文档收口（relay-design.md 标注 F1/F2 由 iroh 兑现）。
+
+## 9. 周期 liveness hb 与发现面（2026-12-01 IROH-HB-PERIODIC）
+
+§8.2 的「心跳迁 iroh」此前只有 CLI `iroh hb-send` 一条手动路径，serve 两端只收不发；`resolve()` 的 agent_seen 事实源只有
+events 表（生产里安静主机从不喂）→ `fleetd iroh status` 对安静主机恒 `down`。本节补齐常驻路径：
+
+- **方向 = 船→旗舰（spoke→hub）**。旗舰 HTTP 面端口固定、可被船发现；船的 UDP 口随机且无 TCP 面，旗舰找不着船，只收不发。
+- **发现面 `GET /v1/iroh`**（read face，同 /v1/resources 策略）：`{"id": "<EndpointId>", "port": <udp 口>, "addrs": [...], "self_host": ...}`，
+  iroh 面没绑成 → 503。UDP 口每次旗舰重启随机，所以**每拍重新发现**，不配置、不缓存；dial hint = URL 主机解析出的 IP × 发现到的口。
+- **liveness hb ≠ 完整 hb**：信封 `HbEnvelope.liveness=true`（serde default，false 不上线；旧旗舰忽略未知字段照旧 ingest，内层 seat=host 的
+  heartbeat 行就是旧版 agent_seen 的来源——线上兼容）。新旗舰对 liveness 只刷 pinned 行 `iroh_endpoints.last_seen_at`，**不写 events 行**
+  （7 船×每 2 分钟=每天 5000 行会淹了台账正文）。陌生声明的 `iroh.unknown_peer_claim` 对 liveness 每 600s 同 note 只记一条。
+- **agent_seen = events 600s 内 OR pinned 行 last_seen_at 600s 内**（`route_state::facts_with`）。配套 `endpoint_pin` 不再把 last_seen_at
+  写成钉定时刻——钉定是操作员行为不是一次目击，否则每次旗舰重启 apply_pins 都让全部 pinned 主机假 seen 600s。
+- **船侧只在发现的 id 本地已 pinned 时才 dial**（不对未钉对端说话）；发现的 id 等于自己 → "旗舰就是本机"，循环空转。
+- **配置只走 env**（船没有 fleet.toml）：`FLEETD_FLAGSHIP_URL=http://<旗舰>:3790`（缺省=不启动）、`FLEETD_SELF_HOST=<船名>`
+  （非 loopback 旗舰而未设 → 不启动并说明：否则以 `local` 自报被当陌生声明丢掉）、`FLEETD_IROH_HB_SECS`（默认 120，下限 15）。
+- **节奏**：serve 起来立即第一拍（船重启秒级可见），up 态每 N 秒，down 态每 15s 重试（旗舰每次 update 重启、UDP 口变，下一拍发现即恢复）。
+  发送端只在状态翻转时打日志，接收端只在"从 unseen 回来"时打一行。
+- 不做：旗舰→船方向、ship 地址表持久化、改 AGENT_SEEN_WINDOW（600s）、改 hb-send CLI 语义。imac（服务以 LocalSystem 跑，身份/配置落
+  systemprofile）本单只记可行性，未实弹。
+- 证据 docs/evidence/iroh-hb-periodic/（work-runner 重启后 last_seen_at 刷新、via=direct、events 不增长、旗舰重启 15s 内恢复）。
