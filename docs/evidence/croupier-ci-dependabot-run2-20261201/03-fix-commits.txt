@@ -1,0 +1,15 @@
+00af74d9	2026-12-01T05:04:41Z	deps(sdks): bump cross-spawn in js sdk lockfiles, resync probeplugin.proto	https://github.com/cuihairu/croupier/commit/00af74d975c5b5bb1b44817892cd921df25a45d0
+97affd52	2026-12-01T05:00:24Z	deps(web): move @hono/node-server to 2.x, sweep new audit advisories	https://github.com/cuihairu/croupier/commit/97affd523947fa1ca7b0f6e65a4b9ac8e45466b6
+4eafc810	2026-12-01T04:48:49Z	deps(web): bump hono, @hono/node-server, bound glob override	https://github.com/cuihairu/croupier/commit/4eafc81030b894bada7b0211323d8c4bbc9d925e
+fb42d67e	2026-11-30T12:31:43Z	docs: record i18n drain closeout in todo	https://github.com/cuihairu/croupier/commit/fb42d67ee138e1fb2434641bffe6a63c460d307b
+# CI runs for the fix commits (push-triggered, all green) — full table in docs/evidence/croupier-ci-dependabot-20261201/08-ci-runs.txt
+00af74d9	completed	success	Build and Push SDK Example Images	https://github.com/cuihairu/croupier/actions/runs/46580339332
+00af74d9	completed	success	CI - Core	https://github.com/cuihairu/croupier/actions/runs/46580339233
+00af74d9	completed	success	CI - JavaScript SDK	https://github.com/cuihairu/croupier/actions/runs/46580339243
+00af74d9	completed	success	CI - Plugin SDK (JS)	https://github.com/cuihairu/croupier/actions/runs/46580339149
+00af74d9	completed	success	CodeQL (SAST)	https://github.com/cuihairu/croupier/actions/runs/46580339170
+00af74d9	completed	success	Docker	https://github.com/cuihairu/croupier/actions/runs/46580339325
+97affd52	completed	success	CI - Core	https://github.com/cuihairu/croupier/actions/runs/46579824148
+97affd52	completed	success	CI - Dashboard	https://github.com/cuihairu/croupier/actions/runs/46579824041
+97affd52	completed	success	CodeQL (SAST)	https://github.com/cuihairu/croupier/actions/runs/46579824065
+97affd52	completed	success	Docker	https://github.com/cuihairu/croupier/actions/runs/46579823943

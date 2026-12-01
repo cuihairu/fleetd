@@ -1,0 +1,47 @@
+# Dependabot Updates run 46578478615 (job j1796101044croupier-i18n)
+url: https://github.com/cuihairu/croupier/actions/runs/46578478615
+title: npm_and_yarn in /web for @hono/node-server, @hono/node-server, glob, hono, hono, hono, hono, hono - Update #1742603565
+event: dynamic  sha: 4eafc81030b894bada7b0211323d8c4bbc9d925e  created: 2026-12-01T04:49:13Z  updated: 2026-12-01T04:51:10Z
+conclusion: failure
+
+# error table and key lines from the run log (re-fetched 2026-12-01T05:24:58Z):
+Run Dependabot	2026-12-01T04:50:30.9851474Z   proxy | 2026/12/01 04:50:30 [559] 200 https://registry.npmjs.org:443/glob
+Run Dependabot	2026-12-01T04:50:30.9949525Z 2026/12/01 04:50:30 [554] 200 https://registry.npmjs.org:443/global
+Run Dependabot	2026-12-01T04:50:31.2223185Z   proxy | 2026/12/01 04:50:31 [618] GET https://registry.npmjs.org:443/hono
+Run Dependabot	2026-12-01T04:50:31.3031099Z   proxy | 2026/12/01 04:50:31 [618] 200 https://registry.npmjs.org:443/hono
+Run Dependabot	2026-12-01T04:50:31.5341623Z   proxy | 2026/12/01 04:50:31 [692] GET https://registry.npmjs.org:443/tinyglobby
+Run Dependabot	2026-12-01T04:50:31.6047730Z   proxy | 2026/12/01 04:50:31 [692] 200 https://registry.npmjs.org:443/tinyglobby
+Run Dependabot	2026-12-01T04:50:43.2635305Z updater | 2026/12/01 04:50:43 INFO <job_1742603565> Requirements to unlock update_not_possible
+Run Dependabot	2026-12-01T04:50:43.2636318Z 2026/12/01 04:50:43 INFO <job_1742603565> No update possible for @hono/node-server 1.19.19
+Run Dependabot	2026-12-01T04:50:43.2642379Z updater | 2026/12/01 04:50:43 INFO <job_1742603565> Security advisory check for @hono/node-server: versions=["1.19.19"], requirements=[]
+Run Dependabot	2026-12-01T04:50:43.8392860Z updater | 2026/12/01 04:50:43 INFO <job_1742603565> Security update not possible for @hono/node-server in group npm_and_yarn
+Run Dependabot	2026-12-01T04:50:44.4033662Z updater | 2026/12/01 04:50:44 INFO <job_1742603565> The latest possible version of @hono/node-server that can be installed is 1.19.19
+Run Dependabot	2026-12-01T04:50:45.3489418Z updater | 2026/12/01 04:50:45 INFO <job_1742603565> Checking if glob 7.2.3 needs updating
+Run Dependabot	2026-12-01T04:50:45.4227911Z   proxy | 2026/12/01 04:50:45 [535] GET https://registry.npmjs.org:443/glob
+Run Dependabot	2026-12-01T04:50:45.4497208Z   proxy | 2026/12/01 04:50:45 [535] 200 https://registry.npmjs.org:443/glob
+Run Dependabot	2026-12-01T04:50:45.5947463Z   proxy | 2026/12/01 04:50:45 [537] HEAD https://registry.npmjs.org:443/glob/-/glob-14.0.6.tgz
+Run Dependabot	2026-12-01T04:50:45.6119334Z   proxy | 2026/12/01 04:50:45 [537] 200 https://registry.npmjs.org:443/glob/-/glob-14.0.6.tgz
+Run Dependabot	2026-12-01T04:50:45.6126506Z updater | 2026/12/01 04:50:45 INFO <job_1742603565> Adding dependencies as handled: (glob).
+Run Dependabot	2026-12-01T04:50:45.6836457Z   proxy | 2026/12/01 04:50:45 [539] HEAD https://registry.npmjs.org:443/glob/-/glob-15.0.0.tgz
+Run Dependabot	2026-12-01T04:50:45.7036256Z   proxy | 2026/12/01 04:50:45 [539] 200 https://registry.npmjs.org:443/glob/-/glob-15.0.0.tgz
+Run Dependabot	2026-12-01T04:50:47.2064624Z updater | 2026/12/01 04:50:47 INFO <job_1742603565> Started process PID: 1656 with command: {} pnpm update glob@15.0.0 --lockfile-only --no-save -r {}
+Run Dependabot	2026-12-01T04:50:58.1101986Z updater | 2026/12/01 04:50:58 INFO <job_1742603565> Requirements to unlock update_not_possible
+Run Dependabot	2026-12-01T04:50:58.1102946Z 2026/12/01 04:50:58 INFO <job_1742603565> No update possible for glob 7.2.3
+Run Dependabot	2026-12-01T04:50:58.1105982Z updater | 2026/12/01 04:50:58 INFO <job_1742603565> Security advisory check for glob: versions=["10.5.0", "7.2.3", "9.3.5"], requirements=[]
+Run Dependabot	2026-12-01T04:50:58.6807265Z updater | 2026/12/01 04:50:58 INFO <job_1742603565> Security update not possible for glob in group npm_and_yarn
+Run Dependabot	2026-12-01T04:50:59.3027351Z updater | 2026/12/01 04:50:59 INFO <job_1742603565> The latest possible version of glob that can be installed is 7.2.3
+Run Dependabot	2026-12-01T04:51:00.3289021Z updater | 2026/12/01 04:51:00 INFO <job_1742603565> Checking if hono 4.13.23 needs updating
+Run Dependabot	2026-12-01T04:51:00.4107611Z   proxy | 2026/12/01 04:51:00 [543] GET https://registry.npmjs.org:443/hono
+Run Dependabot	2026-12-01T04:51:00.4747896Z   proxy | 2026/12/01 04:51:00 [543] 200 https://registry.npmjs.org:443/hono
+Run Dependabot	2026-12-01T04:51:00.6592296Z 2026/12/01 04:51:00 INFO <job_1742603565> Adding dependencies as handled: (hono).
+Run Dependabot	2026-12-01T04:51:00.7406871Z   proxy | 2026/12/01 04:51:00 [545] HEAD https://registry.npmjs.org:443/hono/-/hono-4.13.23.tgz
+Run Dependabot	2026-12-01T04:51:00.7610044Z   proxy | 2026/12/01 04:51:00 [545] 200 https://registry.npmjs.org:443/hono/-/hono-4.13.23.tgz
+Run Dependabot	2026-12-01T04:51:00.7627956Z updater | 2026/12/01 04:51:00 INFO <job_1742603565> No update needed for hono 4.13.23
+Run Dependabot	2026-12-01T04:51:02.5017737Z | security_update_not_possible | {                                            |
+Run Dependabot	2026-12-01T04:51:02.5018127Z |                              |   "dependency-name": "@hono/node-server",    |
+Run Dependabot	2026-12-01T04:51:02.5018430Z |                              |   "latest-resolvable-version": "1.19.19",    |
+Run Dependabot	2026-12-01T04:51:02.5018721Z |                              |   "lowest-non-vulnerable-version": "2.1.6",  |
+Run Dependabot	2026-12-01T04:51:02.5019626Z | security_update_not_possible | {                                            |
+Run Dependabot	2026-12-01T04:51:02.5019947Z |                              |   "dependency-name": "glob",                 |
+Run Dependabot	2026-12-01T04:51:02.5020407Z |                              |   "latest-resolvable-version": "7.2.3",      |
+Run Dependabot	2026-12-01T04:51:02.5020698Z |                              |   "lowest-non-vulnerable-version": "14.0.6", |

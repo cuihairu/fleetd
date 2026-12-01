@@ -1,0 +1,13 @@
+# Dependabot alerts referenced by run 46578478615 (snapshot 2026-12-01T05:25:12Z)
+#536	fixed	GHSA-ghv9-86vm-4v8m	cross-spawn	fixed_at=2026-12-01T05:00:37Z	first_patched=7.1.0	vuln_range=>= 7.0.0, < 7.1.0
+#531	fixed	GHSA-qxr8-q827-836c	glob	fixed_at=2026-12-01T04:49:09Z	first_patched=14.0.6	vuln_range=>= 13.0.5, <= 14.0.5
+#499	fixed	GHSA-jpvv-r467-5p4w	@hono/node-server	fixed_at=2026-12-01T04:49:08Z	first_patched=1.19.18	vuln_range=< 1.19.18
+#491	fixed	GHSA-rmxm-3fg6-px4f	@hono/node-server	fixed_at=2026-12-01T05:00:37Z	first_patched=2.1.3	vuln_range=>= 1.19.10, < 2.1.3
+
+# any alert for GHSA-3g3m-2fjr-6pw4 (glob AbortSignal, the one documented as not fixed)?
+#535 auto_dismissed
+#532 auto_dismissed
+
+# open alerts now: 0
+# croupier main HEAD: 00af74d9 deps(sdks): bump cross-spawn in js sdk lockfiles, resync probeplugin.proto
+# run 46578478615 created 04:49:13Z; push A 4eafc8103 commit time: 2026-12-01T04:48:49Z

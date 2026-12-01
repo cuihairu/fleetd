@@ -65,7 +65,6 @@
 - [ ] PRESENCE-PUBLIC `--public` 暴露面放开环回门禁（PRESENCE-001 边界）：阻塞=需拍板安全面
 - [ ] TMUX-CTRL tmux Control Mode：需 daemon ≥3.7（本机 3.6a），源码编译到 /usr/local 并存：阻塞=等真实流需求（2026-11-28 决策暂缓）
 - [ ] TMUX-MCP seat_capture/seat_send 补进 fleetd MCP（对齐 fr1sk/tmux-mcp 工具面）：阻塞=TMUX-CTRL 之后
-- [ ] CROUPIER-GLOB-GHSA-3G3M croupier web 的 glob 10.5.0（jest 30 `^10.x` / rimraf@5 `^10.2.5` 实例）GHSA-3g3m-2fjr-6pw4 moderate 保留不修复（同时满足 #531 要 >=14.0.6，跨 4 major）：Dependabot 开 alert 后会再出一张 `security_update_not_possible` 红 run：阻塞=需用户在 GitHub dismiss（dev 工具链，不进产物）或等 jest/rimraf 自身升 glob 线
 
 ## 已交付（勾账，供对账）
 
@@ -87,4 +86,4 @@
 - [x] WEBHOOK-001 + JOB-PAYLOAD-001 webhook 接力 + job 载荷三件套
 - [x] WORKDIR-001 席位工作目录约定（5b4dbef）
 - [x] IROH-001 互联传输层切换 iroh（1b216f1）
-- [x] CI-CROUPIER-DEPENDABOT croupier-i18n CI 单（j1796099804croupier-i18n，Dependabot run 46576425475 `security_update_not_possible` ×3：hono/@hono/node-server/glob 全在 pnpm overrides 下，Dependabot 写不了）：croupier main 4eafc8103（hono 下限 4.13.16 + node-server 1.19.18 范围键 + glob override 收界 `<11.0.0`）→ 97affd523（**代决** node-server 2.1.11 跨 major，node-ws 1.3.2 跟随；预防批次 cross-spawn critical/body-parser/probe-image-size/pbkdf2/zod）→ 00af74d97（sdks/js + sdks/plugins/js 同款 cross-spawn override + probeplugin.proto 镜像同步）；alerts open=0（今日 fixed 15），audit 0 critical/0 high；node-server 2.x 实弹 `max dev`（/ 200、静态 200、HMR 101、穿越探测 SPA 兜底）+ `max build` 124 文件；证据 docs/evidence/croupier-ci-dependabot-20261201/
+- [x] CI-CROUPIER-DEPENDABOT croupier-i18n CI 单（j1796099804croupier-i18n，Dependabot run 46576425475 `security_update_not_possible` ×3：hono/@hono/node-server/glob 全在 pnpm overrides 下，Dependabot 写不了）：croupier main 4eafc8103（hono 下限 4.13.16 + node-server 1.19.18 范围键 + glob override 收界 `<11.0.0`）→ 97affd523（**代决** node-server 2.1.11 跨 major，node-ws 1.3.2 跟随；预防批次 cross-spawn critical/body-parser/probe-image-size/pbkdf2/zod）→ 00af74d97（sdks/js + sdks/plugins/js 同款 cross-spawn override + probeplugin.proto 镜像同步）；alerts open=0（今日 fixed 15），audit 0 critical/0 high；node-server 2.x 实弹 `max dev`（/ 200、静态 200、HMR 101、穿越探测 SPA 兜底）+ `max build` 124 文件；glob 10.5.0 GHSA-3g3m-2fjr-6pw4 保留不修复（jest 30/rimraf@5 实例，同时满足 #531 要 >=14.0.6），Dependabot 已按 auto-dismiss 规则标 `auto_dismissed`（#532 sdks/js、#535 web），不需手动 dismiss；证据 docs/evidence/croupier-ci-dependabot-20261201/；第二张单 j1796101044croupier-i18n（push A 后 1 分钟自动起的 run 46578478615，job 创建时 alert 清单陈旧：#531 已在 4 秒前 fixed、#491 等待 push B）同批修完，证据 docs/evidence/croupier-ci-dependabot-run2-20261201/

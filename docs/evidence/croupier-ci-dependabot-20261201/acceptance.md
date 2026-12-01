@@ -53,7 +53,7 @@ Dependabot 的错误表原文：hono `latest-resolvable 4.13.13 / lowest-non-vul
 1. **@hono/node-server 跨 major 到 2.x，抬掉 08-02「保留不修复」**。原决策理由是 `@hono/node-ws@1.3.1 peer ^1.19.11`（强升会坏 utoopack dev server）；11-07 复核时 node-ws peer 仍没动所以维持。今天复核：node-ws 1.3.2 已改 peer `^2.1.6`；官方 2.0.0 release notes 明写 "the public API stays the same"（v2 是性能版）；唯一阻碍变成 @umijs/bundler-utoopack 钉的 @utoo/pack 1.5.2 仍声明 `^1.19.11`（最新 1.6.10 同）。@utoo/pack 只有 `esm/commands/dev.js` 用到 node-server（`serve` + `serveStatic` + node-ws HMR），`build.js` 不用；CI 的 `max dev`（Playwright）设 `PLAYWRIGHT_BUNDLER=webpack` 根本不走 utoopack，所以 CI 验不到——用本机实弹补（06）。#491 恰好是 serveStatic 二次解码，dev server 就是受害者，1.x 线内无修。回滚 = 删两条 `@hono/node-*` override 后 `pnpm install --lockfile-only`。仓内标注：pnpm-workspace.yaml 保留不修复段「已于 2026-12-01 修复（代决）」。
 2. **预防批次五条**：audit 当日新增、Dependabot 还没来得及开 alert；cross-spawn critical 在 push A 后 1 分钟就成了 alert（#533/#534/#536），其余四条也本就是 auto-dismiss 的旧 alert。全部同 major、全是 lint/build 工具链，不修下周 Dependabot 必再红。
 3. **sdks 两个 lockfile + proto 镜像**：超出任务书的 /web 范围，但同一条 critical、同样一行 override；proto 镜像是 push C 必然触发的 CI 红点，先修再推。
-4. **glob 10.5.0 GHSA-3g3m-2fjr-6pw4 保留不修复**：能同时满足它和 #531 的只有 >=14.0.6，实例归 jest 30（^10.x）与 rimraf@5（^10.2.5），跨 4 个 major。它今天还不是 alert；一旦 Dependabot 开了 alert，会再次 `security_update_not_possible`——需要用户 dismiss（dev 工具链，jest/rimraf 声明范围外）或等 jest/rimraf 升 glob 线。
+4. **glob 10.5.0 GHSA-3g3m-2fjr-6pw4 保留不修复**：能同时满足它和 #531 的只有 >=14.0.6，实例归 jest 30（^10.x）与 rimraf@5（^10.2.5），跨 4 个 major。它在 push A 后确实成了 alert（#532 sdks/js、#535 web，04:49 创建），但 Dependabot 按 auto-dismiss 规则把两条都标成 `auto_dismissed`（dev 工具链），不进 Dependabot Updates 的 job 清单，**不需要用户手动 dismiss**；若仓库关掉 auto-dismiss 规则会重现，届时再评估。
 
 ## 边界 / 未做
 
