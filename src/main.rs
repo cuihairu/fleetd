@@ -3518,6 +3518,10 @@ fn main() -> Result<()> {
                         anyhow::bail!("check failed; nothing was touched");
                     }
                 }
+            } else if args.iter().any(|a| a == "--auto") {
+                // One tick of the serve's 6-hourly loop, by hand: same plan
+                // (check, busy/dirty deferral, guarded rollback), one line.
+                println!("{}", scheduler::selfupdate::auto_tick());
             } else if args.iter().any(|a| a == "--rollback") {
                 scheduler::selfupdate::rollback(&host, restart)?;
                 println!("rollback on {host} done (binary restored from .bak)");
@@ -4032,8 +4036,10 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
         });
     }
     // Self-update loop (FLEETD-SELFBUILD-001, T2): every 6 h the flagship
-    // checks origin/main; behind + idle -> pull, rebuild, restart; any
-    // failure rolls the binary back. Busy fleets defer to the next tick.
+    // checks origin/main; behind + idle -> pull, rebuild, restart. Only a
+    // failure after the swap started rolls the binary back; a failed check
+    // or a busy/dirty checkout leaves everything untouched. The checkout is
+    // derived from the binary, never from this process's cwd ($HOME here).
     std::thread::spawn(|| loop {
         std::thread::sleep(std::time::Duration::from_secs(6 * 3600));
         let line = scheduler::selfupdate::auto_tick();

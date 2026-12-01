@@ -1,0 +1,27 @@
+# cargo test -p scheduler --lib selfupdate  (FLEETD_DB=/tmp/gw-test-ledger.db, 2026-12-02T01:31:35+08:00, tree d3f010c+working changes)
+   Compiling scheduler v0.1.0 (/home/cui/workspaces/fleetd-gw/crates/scheduler)
+note: but trait `PeerAddr` is only usable at visibility `pub(crate)`
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.19s
+     Running unittests src/lib.rs (target/debug/build/scheduler/67d9a588f883baac/out/scheduler-67d9a588f883baac)
+running 20 tests
+test selfupdate::tests::guarded_rollback_only_rolls_back_after_the_backup ... ok
+test selfupdate::tests::hash_after_plus_g_reads_the_short_hash ... ok
+test selfupdate::tests::on_disk_path_drops_the_deleted_marker_of_a_replaced_image ... ok
+test selfupdate::tests::repo_of_reads_the_cargo_layout_three_levels_up ... ok
+test selfupdate::tests::remote_restart_prefers_the_unit_and_never_fails_on_pkill ... ok
+test selfupdate::tests::guard_allows_idle_or_absent_face ... ok
+test selfupdate::tests::shape_follows_the_config_os_and_keeps_the_legacy_imac_name ... ok
+test selfupdate::tests::swap_line_names_pushed_and_both_remote_versions ... ok
+test selfupdate::tests::swap_versions_keeps_unknown_when_a_probe_did_not_answer ... ok
+test selfupdate::tests::remote_swap_script_probes_after_the_rename_and_never_aborts_on_the_bak ... ok
+test selfupdate::tests::version_string_carries_hash_suffix ... ok
+test selfupdate::tests::windows_swap_script_probes_only_the_version_face ... ok
+test selfupdate::tests::update_hosts_prefer_the_config_and_fall_back_to_the_builtin_list ... ok
+test selfupdate::tests::swap_versions_reads_the_linux_swap_output ... ok
+test selfupdate::tests::tick_plan_reports_defers_or_updates ... ok
+test selfupdate::tests::short_sha_keeps_seven_hex_chars_and_reads_anything_else_as_unknown ... ok
+test selfupdate::tests::update_hosts_cover_the_fleet ... ok
+test selfupdate::tests::bak_probe_runs_the_backup_with_its_env_and_never_aborts ... ok
+test selfupdate::tests::tree_dirty_in_reads_a_checkout_and_calls_unknown_dirty ... ok
+test selfupdate::tests::origin_head_runs_git_in_the_checkout_not_in_the_cwd ... ok
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 117 filtered out; finished in 4.80s

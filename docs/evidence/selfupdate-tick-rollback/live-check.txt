@@ -1,0 +1,13 @@
+# live check, binary built from this tree: fleetd 0.1.0+gd3f010c
+## cwd=/tmp (not a repo)
+build d3f010c | origin/main d3f010c | up to date
+rc=0
+## cwd=$HOME (the serve unit's cwd: no WorkingDirectory)
+build d3f010c | origin/main d3f010c | up to date
+rc=0
+## update --auto from $HOME
+up to date (d3f010c)
+rc=0
+## the old call shape for the record: git ls-remote in $HOME without -C
+fatal: 'origin' does not appear to be a git repository
+fatal: Could not read from remote repository.

@@ -16,7 +16,10 @@
 //!
 //! Safety rails: an update refuses to bounce a serve with live work unless
 //! `--restart` was given, every replacement keeps exactly one `.bak`, and
-//! `update_applied` / `update_rollback` land in the events table.
+//! `update_applied` / `update_rollback` land in the events table. The serve's
+//! own 6-hourly tick (`auto_tick`, also `update --auto` by hand) follows the
+//! local path with one more rule: the checkout is derived from the binary,
+//! never the cwd, and a failure before the swap started never rolls back.
 
 use anyhow::{bail, Context, Result};
 use std::process::Command;
@@ -164,12 +167,49 @@ pub fn on_disk_path(exe: std::path::PathBuf) -> std::path::PathBuf {
     }
 }
 
+/// The checkout `update local` pulls and builds when the binary does not sit
+/// in one: the flagship's main checkout, whose `target/release` the systemd
+/// unit runs.
+pub const LOCAL_REPO: &str = "/home/cui/workspaces/fleetd";
+
+/// The checkout a fleetd binary was built from: cargo puts it at
+/// `<repo>/target/<profile>/fleetd`, so three levels up is the repo — as long
+/// as that dir has a Cargo.toml. `/usr/bin`, a scratch copy or a `.bak` falls
+/// back to `fallback`. Derived from the binary, never from the cwd: the
+/// serve's cwd is whatever the unit's is ($HOME, there is no
+/// WorkingDirectory), and every git call that ran there failed — the
+/// 6-hourly tick's `ls-remote origin` never once succeeded
+/// ("'origin' does not appear to be a git repository", 11-30 → 12-01).
+pub(crate) fn repo_of(binary: &std::path::Path, fallback: &std::path::Path) -> std::path::PathBuf {
+    let candidate = binary
+        .parent()
+        .and_then(|profile| profile.parent())
+        .and_then(|target| target.parent());
+    match candidate {
+        Some(repo) if repo.join("Cargo.toml").is_file() => repo.to_path_buf(),
+        _ => fallback.to_path_buf(),
+    }
+}
+
+/// The checkout this binary's update face works on (see `repo_of`).
+pub fn local_repo() -> std::path::PathBuf {
+    repo_of(&built_binary(), std::path::Path::new(LOCAL_REPO))
+}
+
+/// `git -C <repo> …`: this module's git calls run in the checkout, not in
+/// whatever cwd the serve or the CLI happened to start in.
+fn git_in(repo: &std::path::Path, args: &[&str]) -> std::io::Result<std::process::Output> {
+    Command::new("git").arg("-C").arg(repo).args(args).output()
+}
+
 /// Read origin/main's tip. Explicit network failure — `--check` must say so
 /// rather than half-update.
 pub fn origin_head() -> Result<String> {
-    let out = Command::new("git")
-        .args(["ls-remote", "origin", "refs/heads/main"])
-        .output()
+    origin_head_in(&local_repo())
+}
+
+fn origin_head_in(repo: &std::path::Path) -> Result<String> {
+    let out = git_in(repo, &["ls-remote", "origin", "refs/heads/main"])
         .context("git ls-remote failed (is git installed?)")?;
     if !out.status.success() {
         bail!(
@@ -183,6 +223,17 @@ pub fn origin_head() -> Result<String> {
         bail!("origin/main not found in ls-remote output");
     }
     Ok(head.chars().take(7).collect())
+}
+
+/// Uncommitted changes in the checkout: someone is working there, and the
+/// tick must neither pull nor rebuild under them. Unknown (git failed) reads
+/// as dirty — the tick defers, it never guesses.
+fn tree_dirty_in(repo: &std::path::Path) -> bool {
+    git_in(repo, &["status", "--porcelain"])
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+        .unwrap_or(true)
 }
 
 /// First 7 hex chars of a full sha — the short form the build hash uses.
@@ -238,10 +289,9 @@ pub fn check() -> Result<UpdateCheck> {
     let behind_by = if up_to_date {
         None
     } else {
-        Command::new("git")
-            .args(["rev-list", &format!("{BUILD_HASH}..origin/main")])
-            .output()
+        git_in(&local_repo(), &["rev-list", &format!("{BUILD_HASH}..origin/main")])
             .ok()
+            .filter(|o| o.status.success())
             .map(|o| {
                 let n = String::from_utf8_lossy(&o.stdout).lines().count();
                 format!("{n} commits")
@@ -257,34 +307,91 @@ pub fn check() -> Result<UpdateCheck> {
 
 /// One autonomous self-update tick (FLEETD-SELFBUILD-001, T2): the serve
 /// runs this every 6 hours. Up to date -> report; origin moved -> wait for
-/// an idle fleet (live work is never interrupted, the tick defers), then
-/// pull + rebuild + restart. Any failure rolls the local binary back so a
-/// broken build on origin can never brick the flagship.
+/// an idle fleet and an idle checkout (live work is never interrupted, a
+/// dirty tree is never pulled or rebuilt under, the tick defers), then
+/// pull + rebuild + restart. Only a failure after the swap started rolls
+/// the local binary back: a failed check touched nothing, and the `.bak` on
+/// disk may well be older than the running image — on 2026-12-01 22:49 that
+/// arm replaced a v14 binary with the v13 `.bak` of 07:44 (see the incident
+/// record docs/evidence/incident-20261202-ledger-v14/).
 pub fn auto_tick() -> String {
-    match auto_tick_inner() {
-        Ok(line) => line,
-        Err(e) => match rollback("local", false) {
-            Ok(()) => format!("update failed, rolled back: {e:#}"),
-            Err(rb) => format!("update failed AND rollback failed: {e:#} | {rb:#}"),
-        },
+    let c = match check() {
+        Ok(c) => c,
+        Err(e) => return format!("check failed, binary untouched: {e:#}"),
+    };
+    match tick_plan(c.up_to_date, live_load(), tree_dirty_in(&local_repo())) {
+        TickPlan::UpToDate => format!("up to date ({})", c.build_hash),
+        TickPlan::DeferBusy(running, queued) => format!(
+            "behind {} but busy, deferred ({} running, {} queued)",
+            c.origin_main, running, queued
+        ),
+        TickPlan::DeferDirty => {
+            format!("behind {} but working tree dirty, deferred", c.origin_main)
+        }
+        TickPlan::Update => update_local_guarded(true).unwrap_or_else(|line| line),
     }
 }
 
-fn auto_tick_inner() -> Result<String> {
-    let c = check()?;
-    if c.up_to_date {
-        return Ok(format!("up to date ({})", c.build_hash));
+/// What the tick does with a successful check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TickPlan {
+    UpToDate,
+    DeferBusy(u64, u64),
+    DeferDirty,
+    Update,
+}
+
+/// The tick's decision, as a pure function of its three facts. An
+/// unreachable machine face (`live_load` None) does not block — the CLI
+/// path treats it the same way.
+pub(crate) fn tick_plan(up_to_date: bool, live: Option<(u64, u64)>, dirty: bool) -> TickPlan {
+    if up_to_date {
+        TickPlan::UpToDate
+    } else if let Some((running, queued)) = live.filter(|(r, q)| r + q > 0) {
+        TickPlan::DeferBusy(running, queued)
+    } else if dirty {
+        TickPlan::DeferDirty
+    } else {
+        TickPlan::Update
     }
-    if let Some((running, queued)) = live_load() {
-        if running + queued > 0 {
-            return Ok(format!(
-                "behind {} but busy, deferred ({} running, {} queued)",
-                c.origin_main, running, queued
-            ));
-        }
+}
+
+/// `update_local` under the tick's rollback rule: the three steps as
+/// closures, so the rule itself is testable without touching a binary.
+fn update_local_guarded(restart: bool) -> Result<String, String> {
+    let active = built_binary();
+    let bak = active.with_extension("bak");
+    guarded_rollback(
+        || backup_active(&active, &bak),
+        || update_local_backed_up(&active, &bak, restart),
+        || rollback("local", false),
+    )
+}
+
+/// The tick's rollback rule. Rollback runs only when the update step fails
+/// AFTER the backup succeeded: a failed backup has touched nothing, and the
+/// `.bak` left over from an earlier update may be older than the running
+/// image — on 2026-12-01 22:49 an unconditional rollback put a 07:44 v13
+/// `.bak` over a v14 binary (the serve kept running; the next restart would
+/// have refused the ledger). Only a `.bak` this tick just wrote is known to
+/// be the image that was in service a moment ago.
+fn guarded_rollback(
+    backup: impl FnOnce() -> Result<()>,
+    update: impl FnOnce() -> Result<Swap>,
+    rollback: impl FnOnce() -> Result<()>,
+) -> Result<String, String> {
+    if let Err(e) = backup() {
+        return Err(format!(
+            "update failed before the backup, binary untouched: {e:#}"
+        ));
     }
-    let swap = update_local(true)?;
-    Ok(format!("updated {}", swap.line()))
+    match update() {
+        Ok(swap) => Ok(format!("updated {}", swap.line())),
+        Err(e) => match rollback() {
+            Ok(()) => Err(format!("update failed, rolled back: {e:#}")),
+            Err(rb) => Err(format!("update failed AND rollback failed: {e:#} | {rb:#}")),
+        },
+    }
 }
 
 /// The total running+queued load across the live machine pool, via the
@@ -335,30 +442,59 @@ fn note(kind: &str, note: &str) {
 /// Local update: the systemd unit points at target/release, so "replace" is
 /// a rebuild plus a unit restart. The `.bak` keeps the pre-update binary for
 /// `update --rollback`. The swap is read off the files, not off this CLI's
-/// build hash (see `Swap`).
+/// build hash (see `Swap`). Two steps, so the tick can tell "nothing touched
+/// yet" from "the pre-update image is in `.bak`": the backup, then the rest.
 pub fn update_local(restart: bool) -> Result<Swap> {
     let active = built_binary();
     let bak = active.with_extension("bak");
-    if active.exists() {
-        std::fs::copy(&active, &bak)
-            .with_context(|| format!("backup {} -> {}", active.display(), bak.display()))?;
+    backup_active(&active, &bak)?;
+    update_local_backed_up(&active, &bak, restart)
+}
+
+/// Copy the active binary to `.bak` — the pre-update image. No active binary
+/// (a scratch build never installed) leaves any old `.bak` alone. A copy
+/// that fails part-way removes the partial file: a truncated `.bak` is
+/// worse than none, the next rollback would install it.
+fn backup_active(active: &std::path::Path, bak: &std::path::Path) -> Result<()> {
+    if !active.exists() {
+        return Ok(());
     }
-    sh("git -C /home/cui/workspaces/fleetd pull --ff-only")
+    if let Err(e) = std::fs::copy(active, bak) {
+        let _ = std::fs::remove_file(bak);
+        return Err(e)
+            .with_context(|| format!("backup {} -> {}", active.display(), bak.display()));
+    }
+    Ok(())
+}
+
+/// Pull, rebuild, restart, report — after `backup_active`.
+fn update_local_backed_up(
+    active: &std::path::Path,
+    bak: &std::path::Path,
+    restart: bool,
+) -> Result<Swap> {
+    let repo = local_repo();
+    let repo = repo.display().to_string();
+    sh(&format!("git -C '{repo}' pull --ff-only"))
         .context("git pull failed; local tree left untouched")?;
-    sh("cargo build --release --manifest-path /home/cui/workspaces/fleetd/Cargo.toml")
-        .context("release build failed; old binary still in place")?;
+    sh(&format!(
+        "cargo build --release --manifest-path '{repo}/Cargo.toml'"
+    ))
+    .context("release build failed; old binary still in place")?;
     let swap = Swap {
-        pushed: sh("git -C /home/cui/workspaces/fleetd rev-parse --short HEAD")?,
-        remote_before: version_of(&bak),
-        remote_after: version_of(&active),
+        pushed: sh(&format!("git -C '{repo}' rev-parse --short HEAD"))?,
+        remote_before: version_of(bak),
+        remote_after: version_of(active),
     };
-    if restart {
-        sh("systemctl --user restart fleetd").context("restart fleetd unit")?;
-    }
+    // Recorded before the restart: from the serve's own tick the restart
+    // ends this process, and the event must still land.
     note(
         "update_applied",
         &format!("local {} restart={restart}", swap.line()),
     );
+    if restart {
+        sh("systemctl --user restart fleetd").context("restart fleetd unit")?;
+    }
     Ok(swap)
 }
 
@@ -916,5 +1052,191 @@ mod tests {
             !s.contains("tray.exe\" --version"),
             "tray.exe has no version face and must never be probed: {s}"
         );
+    }
+
+    /// A fresh temp dir per test (tests run in parallel: a shared name is a
+    /// race).
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "fleetd-selfupdate-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn touch(path: &std::path::Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"").unwrap();
+    }
+
+    fn have_git() -> bool {
+        Command::new("git")
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+
+    #[test]
+    fn repo_of_reads_the_cargo_layout_three_levels_up() {
+        use std::path::Path;
+        let tmp = scratch("repo-of");
+        let repo = tmp.join("fleetd");
+        touch(&repo.join("Cargo.toml"));
+        let fallback = Path::new("/fallback/checkout");
+        // target/<profile>/fleetd -> the repo with the Cargo.toml above it.
+        for profile in ["release", "debug"] {
+            assert_eq!(
+                repo_of(&repo.join("target").join(profile).join("fleetd"), fallback),
+                repo
+            );
+        }
+        // The .bak next to it sits in the same layout.
+        assert_eq!(repo_of(&repo.join("target/release/fleetd.bak"), fallback), repo);
+        // Installed outside a checkout, or a tree without a Cargo.toml:
+        // the fallback, never a guess.
+        assert_eq!(repo_of(Path::new("/usr/bin/fleetd"), fallback), fallback);
+        assert_eq!(
+            repo_of(&tmp.join("elsewhere/target/release/fleetd"), fallback),
+            fallback
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn tick_plan_reports_defers_or_updates() {
+        assert_eq!(tick_plan(true, None, true), TickPlan::UpToDate);
+        assert_eq!(tick_plan(true, Some((3, 2)), true), TickPlan::UpToDate);
+        // Live work defers, whatever the tree looks like.
+        assert_eq!(tick_plan(false, Some((2, 1)), false), TickPlan::DeferBusy(2, 1));
+        assert_eq!(tick_plan(false, Some((2, 1)), true), TickPlan::DeferBusy(2, 1));
+        // Idle, or no face at all: a dirty checkout still defers.
+        assert_eq!(tick_plan(false, Some((0, 0)), true), TickPlan::DeferDirty);
+        assert_eq!(tick_plan(false, None, true), TickPlan::DeferDirty);
+        // Idle and clean: update. An unreachable face does not block.
+        assert_eq!(tick_plan(false, Some((0, 0)), false), TickPlan::Update);
+        assert_eq!(tick_plan(false, None, false), TickPlan::Update);
+    }
+
+    #[test]
+    fn tree_dirty_in_reads_a_checkout_and_calls_unknown_dirty() {
+        if !have_git() {
+            eprintln!("git missing; skipped");
+            return;
+        }
+        let tmp = scratch("tree-dirty");
+        let repo = tmp.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "-q"]);
+        // Fresh init, no commit yet: nothing to report, clean.
+        assert!(!tree_dirty_in(&repo));
+        std::fs::write(repo.join("Cargo.toml"), "[workspace]\n").unwrap();
+        assert!(tree_dirty_in(&repo), "an untracked file is dirty");
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "init"]);
+        assert!(!tree_dirty_in(&repo), "committed: clean");
+        std::fs::write(repo.join("Cargo.toml"), "[workspace]\n# edited\n").unwrap();
+        assert!(tree_dirty_in(&repo), "an edited tracked file is dirty");
+        // Not a checkout at all: unknown reads as dirty, the tick defers.
+        assert!(tree_dirty_in(&tmp.join("no-such-dir")));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// The tick's git calls run in the checkout, not in the process's cwd.
+    /// This test's cwd is the crate dir inside the real fleetd checkout —
+    /// whose origin has a `main` too — so the cwd answer and the `-C` answer
+    /// differ, and only the latter is the temp repo's sha.
+    #[test]
+    fn origin_head_runs_git_in_the_checkout_not_in_the_cwd() {
+        if !have_git() {
+            eprintln!("git missing; skipped");
+            return;
+        }
+        let tmp = scratch("origin-head");
+        let origin = tmp.join("origin.git");
+        let work = tmp.join("work");
+        let run_in = |dir: &std::path::Path, args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        run_in(&tmp, &["init", "-q", "--bare", origin.to_str().unwrap()]);
+        run_in(&tmp, &["clone", "-q", origin.to_str().unwrap(), work.to_str().unwrap()]);
+        std::fs::write(work.join("Cargo.toml"), "[workspace]\n").unwrap();
+        run_in(&work, &["add", "."]);
+        run_in(&work, &["commit", "-q", "-m", "init"]);
+        run_in(&work, &["push", "-q", "origin", "HEAD:main"]);
+        let short: String = run_in(&work, &["rev-parse", "HEAD"])
+            .chars()
+            .take(7)
+            .collect();
+        assert_eq!(origin_head_in(&work).unwrap(), short);
+        // What the old cwd-relative call would have answered when this tree
+        // has an origin: the real fleetd main — never the temp sha.
+        let cwd = Command::new("git")
+            .args(["ls-remote", "origin", "refs/heads/main"])
+            .output()
+            .unwrap();
+        if cwd.status.success() {
+            let cwd_head: String = String::from_utf8_lossy(&cwd.stdout).chars().take(7).collect();
+            assert_ne!(cwd_head, short, "the temp sha must not be the cwd repo's");
+        }
+        // No checkout there: a named failure, never a half answer.
+        let err = origin_head_in(std::path::Path::new("/nonexistent/fleetd"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.starts_with("cannot reach origin:"), "{err}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn guarded_rollback_only_rolls_back_after_the_backup() {
+        use std::cell::Cell;
+        let rolled = Cell::new(0);
+        let swap = || {
+            Ok(Swap {
+                pushed: "1111111".into(),
+                remote_before: "0000000".into(),
+                remote_after: "1111111".into(),
+            })
+        };
+        let roll_back = || {
+            rolled.set(rolled.get() + 1);
+            Ok(())
+        };
+        // Backup fails: nothing was touched, and a stale .bak stays put.
+        let out = guarded_rollback(|| bail!("disk full"), swap, roll_back).unwrap_err();
+        assert_eq!(out, "update failed before the backup, binary untouched: disk full");
+        assert_eq!(rolled.get(), 0);
+        // Update fails after the backup: the .bak written a moment ago goes back.
+        let out = guarded_rollback(|| Ok(()), || bail!("pull failed"), roll_back).unwrap_err();
+        assert_eq!(out, "update failed, rolled back: pull failed");
+        assert_eq!(rolled.get(), 1);
+        // Rollback fails too: both reasons on one line.
+        let out = guarded_rollback(|| Ok(()), || bail!("pull failed"), || bail!("no .bak"))
+            .unwrap_err();
+        assert_eq!(out, "update failed AND rollback failed: pull failed | no .bak");
+        // Success: the swap line, no rollback.
+        let out = guarded_rollback(|| Ok(()), swap, roll_back).unwrap();
+        assert_eq!(out, "updated pushed 1111111, remote 0000000 -> 1111111");
+        assert_eq!(rolled.get(), 1);
     }
 }
