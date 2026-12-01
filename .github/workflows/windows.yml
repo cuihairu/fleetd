@@ -44,9 +44,30 @@ jobs:
       - name: Build flagship + tray (native msvc)
         run: cargo build --release -p fleetd -p tray
 
+      # The test step is a real gate: a failure fails the run, so neither the
+      # artifact nor the nightly ships a binary whose tests failed. It used
+      # to carry `continue-on-error: true` (artifact first, flaky pyhost
+      # timings) — which kept the tray socket_path test red from TRAY-002
+      # until c98bb82 without anyone seeing it. The bash shell runs with
+      # pipefail, so the tee keeps cargo's exit code.
       - name: Test (windows runner, embedded python included)
-        run: cargo test -p fleetd -p tray
-        continue-on-error: true # first green is the artifact gate; flaky pyhost timings observed
+        id: test
+        shell: bash
+        run: cargo test -p fleetd -p tray 2>&1 | tee target/test.log
+
+      # Failed test names where they are seen without opening the log: the
+      # run's annotations and the job summary.
+      - name: Failed tests (annotations + job summary)
+        if: failure() && steps.test.outcome == 'failure'
+        shell: bash
+        run: |
+          {
+            echo "## windows tests: FAILED"
+            echo '```'
+            grep -E "^test .* \.\.\. FAILED|^test result: FAILED" target/test.log || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          grep -E "^test .* \.\.\. FAILED" target/test.log | sed 's/^/::error title=windows test failed::/' || true
 
       - name: Upload flagship exes
         uses: actions/upload-artifact@v4
