@@ -1,0 +1,6 @@
+2026-11-30T19:08:45-05:00 work-runner fleetd[352300]: fleetd iroh face: 1 pinned peer(s) from config/env
+2026-11-30T19:08:45-05:00 work-runner fleetd[352300]: fleetd iroh face: listening as f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc bound=[0.0.0.0:36027, [::]:57059]
+2026-11-30T19:08:45-05:00 work-runner fleetd[352300]: fleetd iroh liveness: work-runner -> http://10.147.19.130:3790 every 120s (retry 15s)
+2026-11-30T19:08:45-05:00 work-runner fleetd[352300]: fleetd iroh liveness: work-runner -> flagship up (60 ms)
+--- beat count so far (no per-beat lines expected) ---
+2

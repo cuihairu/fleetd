@@ -1,0 +1,59 @@
+# after — 2026-12-01 08:13:59 flagship binary=fleetd 0.1.0+g3d2d9e9 serve pid=1006819
+
+## fleetd iroh status
+HOST             ENDPOINT VIA     
+local            -        local   
+imac             -        direct  
+dev              -        relay   
+work-runner      f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc direct  
+cuihaitao        -        relay   
+openclaw         -        down    
+istoreos         -        down    
+
+## fleetd iroh peers
+HOST             PINNED   ENDPOINT                                                           LAST_SEEN
+work-runner      yes      f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc  last_seen=1796084025
+
+## iroh_endpoints
+   host           id              added              last_seen       pinned
+-----------  ------------  -------------------  -------------------  ------
+work-runner  f343033dd111  2026-11-30 17:14:21  2026-12-01 08:13:45       1
+
+## discovery face
+{"id":"a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd","port":53312,"addrs":["0.0.0.0:53312","[::]:52332"],"self_host":"local"}
+
+## events: liveness-attributable rows since the ship restart (seat=work-runner or kind iroh.*) — expect 0
+1
+## events total (grows only with other seats' op.host.* / update / watch rows)
+1234
+op.host.ps1|25
+op.host.put|2
+op.host.run|5
+task.watch.dead|1
+
+## flagship journal, liveness lines (whole run)
+2026-12-01T08:08:14+08:00 coding fleetd[996227]: fleetd iroh liveness: no FLEETD_FLAGSHIP_URL, ship-side loop idle
+2026-12-01T08:08:45+08:00 coding fleetd[996227]: fleetd iroh hb: work-runner liveness seen (f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc)
+2026-12-01T08:11:42+08:00 coding fleetd[1005049]: fleetd iroh liveness: no FLEETD_FLAGSHIP_URL, ship-side loop idle
+2026-12-01T08:13:35+08:00 coding fleetd[1006819]: fleetd iroh liveness: no FLEETD_FLAGSHIP_URL, ship-side loop idle
+
+## work-runner journal, liveness lines (whole run)
+2026-11-30T19:08:45-05:00 work-runner fleetd[352300]: fleetd iroh liveness: work-runner -> http://10.147.19.130:3790 every 120s (retry 15s)
+2026-11-30T19:08:45-05:00 work-runner fleetd[352300]: fleetd iroh liveness: work-runner -> flagship up (60 ms)
+2026-11-30T19:13:15-05:00 work-runner fleetd[353494]: fleetd iroh liveness: work-runner -> http://10.147.19.130:3790 every 120s (retry 15s)
+2026-11-30T19:13:15-05:00 work-runner fleetd[353494]: fleetd iroh liveness: work-runner -> flagship down: connect 10.147.19.130:3790: Connection refused (os error 111)
+2026-11-30T19:13:45-05:00 work-runner fleetd[353494]: fleetd iroh liveness: work-runner -> flagship up (57 ms)
+ship binary: fleetd 0.1.0+g3d2d9e9
+--- unit ---
+# /home/cui/.config/systemd/user/fleetd.service
+ExecStart=%h/.fleetd/fleetd serve --port 3790
+Environment=HOME=%h
+Environment=LD_LIBRARY_PATH=%h/.fleetd/lib
+Environment=FLEETD_IROH_TRUST=flagship=a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd
+# /home/cui/.config/systemd/user/fleetd.service.d/iroh-hb.conf
+Environment=FLEETD_SELF_HOST=work-runner
+Environment=FLEETD_FLAGSHIP_URL=http://10.147.19.130:3790
+
+## (clarification) the 1 row matched above is op.host.run id=1226 — another seat ran `hostname` on work-runner at 08:11:22 — an operator op, not a beat.
+## Rows written by the beat (kind iroh.*: only unknown_peer_claim exists) since the ship restart:
+0

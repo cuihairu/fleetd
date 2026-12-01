@@ -1,0 +1,21 @@
+# before — 2026-12-01 08:04:29 flagship binary=fleetd 0.1.0+g15fc388 serve pid=897365
+
+## fleetd iroh status (work-runner)
+HOST             ENDPOINT VIA     
+work-runner      f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc down    
+
+## fleetd iroh peers
+HOST             PINNED   ENDPOINT                                                           LAST_SEEN
+work-runner      yes      f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc  last_seen=1796064217
+
+## iroh_endpoints
+   host           id              added              last_seen       pinned
+-----------  ------------  -------------------  -------------------  ------
+work-runner  f343033dd111  2026-11-30 17:14:21  2026-12-01 02:43:37       1
+
+## events count / latest work-runner events
+1194
+op.host.run|2026-12-01 07:06:36
+op.host.run|2026-12-01 06:54:59
+op.host.run|2026-12-01 06:54:54
+op.host.run|2026-12-01 06:54:53

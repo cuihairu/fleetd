@@ -80,7 +80,8 @@ events 表（生产里安静主机从不喂）→ `fleetd iroh status` 对安静
 
 - **方向 = 船→旗舰（spoke→hub）**。旗舰 HTTP 面端口固定、可被船发现；船的 UDP 口随机且无 TCP 面，旗舰找不着船，只收不发。
 - **发现面 `GET /v1/iroh`**（read face，同 /v1/resources 策略）：`{"id": "<EndpointId>", "port": <udp 口>, "addrs": [...], "self_host": ...}`，
-  iroh 面没绑成 → 503。UDP 口每次旗舰重启随机，所以**每拍重新发现**，不配置、不缓存；dial hint = URL 主机解析出的 IP × 发现到的口。
+  iroh 面没绑成 → 503。UDP 口每次旗舰重启随机，所以**每拍重新发现**，不配置、不缓存；dial hint = URL 主机解析出的 IP × **同地址族**的 bound 口
+  （iroh 的 v4/v6 绑定口不同，`port` 字段只是第一个口给人看的，船按 `addrs` 取族）。
 - **liveness hb ≠ 完整 hb**：信封 `HbEnvelope.liveness=true`（serde default，false 不上线；旧旗舰忽略未知字段照旧 ingest，内层 seat=host 的
   heartbeat 行就是旧版 agent_seen 的来源——线上兼容）。新旗舰对 liveness 只刷 pinned 行 `iroh_endpoints.last_seen_at`，**不写 events 行**
   （7 船×每 2 分钟=每天 5000 行会淹了台账正文）。陌生声明的 `iroh.unknown_peer_claim` 对 liveness 每 600s 同 note 只记一条。
