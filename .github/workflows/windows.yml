@@ -68,7 +68,10 @@ jobs:
         shell: bash
         run: |
           TAG="nightly"
-          gh release delete "$TAG" --yes --cleanup-on-delete || true
+          # --cleanup-tag is the real flag: --cleanup-on-delete does not exist
+          # in gh, and || true hid that error every day, so nothing was ever
+          # deleted and the tags page piled up one entry per day.
+          gh release delete "$TAG" --yes --cleanup-tag || true
           gh release create "$TAG" \
             target/release/fleetd.exe \
             target/release/tray.exe \
