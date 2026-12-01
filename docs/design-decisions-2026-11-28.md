@@ -318,3 +318,10 @@ serve 周期 liveness hb（spoke→hub）落地，设计见 docs/design/iroh-tra
 - infra 自探测读 `[serve] bind` 的口；限制如实记：`fleetd infra-check` 是独立进程，看不见 serve 命令行的 `--port`。
 - 测试里的真机 IP 全换 RFC 5737 文档地址；agent 首跑提示改 `<flagship>:<port>`。
 - 不做：serve bind 默认 `127.0.0.1` 不动（loopback 不是舰队地址）；不加 `FLEETD_PORT` 之类新 env；不改 dashboard.conf 格式。
+
+## 2026-12-02 增补（VAULT-001 凭据切面）
+
+切口 `core::cred::SecretProvider`（纯类型），后端 `crates/vault`（persona Connect API / 船侧文件库），
+`vault::from_env()` 按 `FLEETD_CRED_BACKEND` 选；`fleetd cred check|resolve`，`[update] token_ref` 在 CLI update 面解出后
+`set_var("GITHUB_TOKEN")` 给 gh 子进程——scheduler 零改动。设计与已代决项见 docs/vault-design.md「已落地」节，
+证据 docs/evidence/vault-001-cred-seam/。

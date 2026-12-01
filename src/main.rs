@@ -2958,6 +2958,14 @@ fn main() -> Result<()> {
                 );
             }
         }
+        // VAULT-001: the credential seam. `cred check` resolves a reference
+        // and prints backend, length and a sha256 prefix (never the value);
+        // `cred resolve` prints the value, for `$(…)`. The backend is the
+        // box's `FLEETD_CRED_BACKEND` (persona | file). One ledger row per
+        // call, reference + backend in it, never the value.
+        Some("cred") => {
+            cred_face(&args[2..])?;
+        }
         Some("dispatch") => {
             // Natural-language dispatch: fleetd dispatch "fix the kode login timeout"
             // — resolves repo by fuzzy match over /home/cui/workspaces (name +
@@ -3679,6 +3687,10 @@ fn main() -> Result<()> {
             } else if args.iter().any(|a| a == "--auto") {
                 // One tick of the serve's 6-hourly loop, by hand: same plan
                 // (check, busy/dirty deferral, guarded rollback), one line.
+                // `[update] token_ref` is honored here and in the walk below:
+                // the gh children read GITHUB_TOKEN from the environment, so
+                // the scheduler stays untouched (VAULT-001).
+                let _token = export_update_token(FleetConfig::load(None).ok().as_ref())?;
                 println!("{}", scheduler::selfupdate::auto_tick());
             } else if args.iter().any(|a| a == "--rollback") {
                 scheduler::selfupdate::rollback(&host, restart)?;
@@ -3696,6 +3708,7 @@ fn main() -> Result<()> {
                     vec![host.clone()]
                 };
                 scheduler::selfupdate::guard_live_work(restart)?;
+                let _token = export_update_token(cfg.as_ref())?;
                 let mut failed = 0usize;
                 for h in &targets {
                     let shape = scheduler::selfupdate::shape_for(h, cfg.as_ref());
@@ -3979,11 +3992,115 @@ fn main() -> Result<()> {
             run_serve_cli(&args)?;
         }
         _ => {
-            println!("fleetd: dispatch <自然语言任务> [--callback <url>] | status | hosts | machines | cleanup | cleanup targets [--apply] | dispatch-file <task.md> <repo> [--callback <url>] | callback | event <seat> | blocked | seat ... | review list|pass|fail | memory ... | infra-check | load [host]|sample|sample-remote <host> | serve [--no-agent]");
+            println!("fleetd: dispatch <自然语言任务> [--callback <url>] | status | hosts | machines | cleanup | cleanup targets [--apply] | dispatch-file <task.md> <repo> [--callback <url>] | callback | cred check|resolve <IDENTITY/ITEM/FIELD> | event <seat> | blocked | seat ... | review list|pass|fail | memory ... | infra-check | load [host]|sample|sample-remote <host> | serve [--no-agent]");
             status(cfg.as_ref().context("config required")?)?;
         }
     }
     Ok(())
+}
+
+/// `fleetd cred [check|resolve] <IDENTITY/ITEM/FIELD>` (VAULT-001). `check`
+/// is the safe face: backend, source, length and a sha256 prefix. `resolve`
+/// is the one face that prints the value, for `$(fleetd cred resolve …)`;
+/// nothing else reaches stdout. Each call writes one `cred.resolved` /
+/// `cred.denied` row (reference + backend + the typed error, never the
+/// value). A malformed reference gets no row: a token pasted where a
+/// reference belongs must not land in the ledger.
+fn cred_face(args: &[String]) -> Result<()> {
+    let provider = vault::from_env().context("no credential backend")?;
+    let Some((mode, raw)) = args.split_first().map(|(m, rest)| (m.as_str(), rest.first())) else {
+        println!(
+            "credential backend {} (source {}); usage: fleetd cred check <IDENTITY/ITEM/FIELD>  (length + sha256 prefix, never the value)",
+            provider.kind(),
+            provider.source()
+        );
+        println!("                                       fleetd cred resolve <IDENTITY/ITEM/FIELD>  (the value, for $(...))");
+        return Ok(());
+    };
+    let Some(raw) = raw else {
+        anyhow::bail!("usage: fleetd cred {mode} <IDENTITY/ITEM/FIELD>");
+    };
+    anyhow::ensure!(
+        matches!(mode, "check" | "resolve"),
+        "usage: fleetd cred check|resolve <IDENTITY/ITEM/FIELD> (got {mode})"
+    );
+    let r = fleetd_core::cred::SecretRef::parse(raw).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let line = format!("backend={} source={} ref={r}", provider.kind(), provider.source());
+    match provider.fetch(&r) {
+        Ok(secret) => {
+            cred_note(
+                "cred.resolved",
+                &format!("{line} len={} sha256={} face={mode}", secret.len(), secret.fingerprint()),
+            );
+            if mode == "check" {
+                println!("ok {line} len={} sha256={}", secret.len(), secret.fingerprint());
+            } else {
+                println!("{}", secret.expose());
+            }
+            Ok(())
+        }
+        Err(e) => {
+            cred_note("cred.denied", &format!("{line} face={mode} error={e}"));
+            anyhow::bail!("{e}")
+        }
+    }
+}
+
+fn cred_note(kind: &str, note: &str) {
+    if let Ok(c) = ledger::open() {
+        let _ = ledger::record_event(&c, "local", kind, None, Some(note));
+    }
+}
+
+/// Restores GITHUB_TOKEN to what it was before the update face exported
+/// its token, so nothing downstream of the face sees it.
+#[derive(Debug)]
+struct UpdateToken(Option<std::ffi::OsString>);
+
+impl Drop for UpdateToken {
+    fn drop(&mut self) {
+        match &self.0 {
+            Some(v) => std::env::set_var("GITHUB_TOKEN", v),
+            None => std::env::remove_var("GITHUB_TOKEN"),
+        }
+    }
+}
+
+/// `[update] token_ref` (VAULT-001; D10 reserved the hook): resolve the
+/// reference through the credential seam and hand the value to the gh
+/// children as `GITHUB_TOKEN`. `gh api` (artifact label) and `gh run
+/// download` (windows artifact) both inherit the environment, so the
+/// scheduler is not touched. One ledger row, reference + fingerprint, never
+/// the value. Unset = the box's own gh login, nothing is exported.
+fn export_update_token(cfg: Option<&FleetConfig>) -> Result<UpdateToken> {
+    let previous = std::env::var_os("GITHUB_TOKEN");
+    let Some(raw) = cfg.and_then(|c| c.update.token_ref.as_deref()) else {
+        return Ok(UpdateToken(previous));
+    };
+    let r = fleetd_core::cred::SecretRef::parse(raw)
+        .map_err(|e| anyhow::anyhow!("[update] token_ref: {e}"))?;
+    let provider = vault::from_env().context("[update] token_ref: no credential backend")?;
+    let secret = provider
+        .fetch(&r)
+        .map_err(|e| anyhow::anyhow!("[update] token_ref {r} via {}: {e}", provider.kind()))?;
+    std::env::set_var("GITHUB_TOKEN", secret.expose());
+    println!(
+        "update: token {r} via {} (len={} sha256={})",
+        provider.kind(),
+        secret.len(),
+        secret.fingerprint()
+    );
+    cred_note(
+        "cred.resolved",
+        &format!(
+            "backend={} source={} ref={r} len={} sha256={} face=update",
+            provider.kind(),
+            provider.source(),
+            secret.len(),
+            secret.fingerprint()
+        ),
+    );
+    Ok(UpdateToken(previous))
 }
 
 /// CLI serve path: flags respected (`--port`, `--public`, `--bind host:port`,
@@ -4397,5 +4514,86 @@ mod tests {
         for bad in ["ftp://127.0.0.1/x", "http://", "http://127.0.0.1:99999/"] {
             assert!(split_callback_flag(&argv(&["fix", "--callback", bad])).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn update_token_ref_exports_the_resolved_value_and_restores_the_env() {
+        // VAULT-001: the update face hands `[update] token_ref` to gh as
+        // GITHUB_TOKEN through the file backend (scratch tree, scratch
+        // ledger — the row lands there, never in the real one). The guard
+        // puts the previous value back; a refused file exports nothing.
+        let scratch = std::env::temp_dir().join(format!("fleetd-cred-face-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let secrets = scratch.join("secrets");
+        std::fs::create_dir_all(secrets.join("fleet/github")).unwrap();
+        let file = secrets.join("fleet/github/token");
+        std::fs::write(&file, "ghp_dummy_0123456789\n").unwrap();
+        set_mode(&file, 0o600);
+        let saved: Vec<(String, Option<std::ffi::OsString>)> = ["FLEETD_CRED_BACKEND", "FLEETD_SECRETS_DIR", "FLEETD_DB", "GITHUB_TOKEN"]
+            .iter()
+            .map(|k| (k.to_string(), std::env::var_os(k)))
+            .collect();
+        std::env::set_var("FLEETD_CRED_BACKEND", "file");
+        std::env::set_var("FLEETD_SECRETS_DIR", &secrets);
+        std::env::set_var("FLEETD_DB", scratch.join("ledger.db"));
+        std::env::remove_var("GITHUB_TOKEN");
+        let cfg: FleetConfig = toml::from_str(
+            "[[hosts]]\nname=\"wr\"\nssh=\"wr\"\n\n[update]\ntoken_ref=\"fleet/github/token\"\n",
+        )
+        .unwrap();
+        let without: FleetConfig = toml::from_str("[[hosts]]\nname=\"wr\"\nssh=\"wr\"\n").unwrap();
+
+        // No token_ref: nothing exported, the guard is a no-op.
+        {
+            let _g = export_update_token(Some(&without)).unwrap();
+            assert!(std::env::var_os("GITHUB_TOKEN").is_none());
+        }
+        // token_ref + a 0600 file: exported while the guard lives, restored after.
+        {
+            let _g = export_update_token(Some(&cfg)).unwrap();
+            assert_eq!(std::env::var("GITHUB_TOKEN").unwrap(), "ghp_dummy_0123456789");
+        }
+        assert!(std::env::var_os("GITHUB_TOKEN").is_none(), "restored to the previous (unset) value");
+        // A previous value is put back, not dropped.
+        std::env::set_var("GITHUB_TOKEN", "ghp_previous");
+        {
+            let _g = export_update_token(Some(&cfg)).unwrap();
+            assert_eq!(std::env::var("GITHUB_TOKEN").unwrap(), "ghp_dummy_0123456789");
+        }
+        assert_eq!(std::env::var("GITHUB_TOKEN").unwrap(), "ghp_previous");
+        // World-readable file: refused before anything is exported.
+        set_mode(&file, 0o644);
+        let e = export_update_token(Some(&cfg)).unwrap_err().to_string();
+        assert!(e.contains("0600"), "{e}");
+        assert_eq!(std::env::var("GITHUB_TOKEN").unwrap(), "ghp_previous");
+        set_mode(&file, 0o600);
+        // The ledger rows carry the reference and the fingerprint, not the value.
+        let c = ledger::open().unwrap();
+        let mut st = c
+            .prepare("SELECT kind, COALESCE(note,'') FROM events WHERE kind LIKE 'cred.%' ORDER BY ts")
+            .unwrap();
+        let rows: Vec<(String, String)> = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert!(rows.len() >= 2, "{rows:?}");
+        assert!(rows.iter().all(|(k, _)| k == "cred.resolved"), "{rows:?}");
+        assert!(rows.iter().all(|(_, n)| n.contains("ref=fleet/github/token") && n.contains("face=update")), "{rows:?}");
+        assert!(rows.iter().all(|(_, n)| !n.contains("ghp_dummy") && !n.contains("ghp_previous")), "{rows:?}");
+
+        for (k, v) in saved {
+            match v {
+                Some(v) => std::env::set_var(k, v),
+                None => std::env::remove_var(k),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[cfg(unix)]
+    fn set_mode(p: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
     }
 }

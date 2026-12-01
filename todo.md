@@ -34,7 +34,10 @@
 
 ## 工具面 / 凭据 / 运维面
 
-- [ ] VAULT-001 [P2] 凭据面切面（docs/vault-design.md）：trait 切口默认 persona + scope token，两后端并存证明切口够窄，update 面接 cred_ref（D10 预留）；不做 vault 服务端：验收=换后端=换 crate，调度面零改动
+- [x] VAULT-001 [P2] 凭据面切面（docs/vault-design.md）：trait 切口默认 persona + scope token，两后端并存证明切口够窄，update 面接 cred_ref（D10 预留）；不做 vault 服务端：验收=换后端=换 crate，调度面零改动（切口 `core::cred::{SecretRef,Secret,SecretError,SecretProvider}` 纯类型；后端 crate `vault`：`persona`（Connect API，unix socket，token 只从 `PERSONA_CONNECT_TOKEN` 环境读）+ `file`（`~/.fleetd/secrets/<identity>/<item>/<field>`，0600），`FLEETD_CRED_BACKEND` 选、拼错报错；`fleetd cred check|resolve <IDENTITY/ITEM/FIELD>`，审计行 `cred.resolved/denied` 不带值，引用格式不对不写行；`[update] token_ref` 在 CLI update 面解出后 `set_var("GITHUB_TOKEN")` 给 gh 子进程、面结束还原——scheduler 零改动。已代决：船侧第二后端选文件库；persona 正向路径只用测试内假 Connect server（实机 socket 不拿假 token 探测，有自动锁策略），实机只验无 token→拒、socket 不在→不可达；serve 内 auto_tick 不导出 token。证据 docs/evidence/vault-001-cred-seam/）
+- [ ] VAULT-002 [P3] vault 分发（vault-design.md 实现顺序 2）：flagship 拉 persona → 公钥封装 → 经 relay F2 下发 → ship 落盘 `~/.fleetd/secrets/<name>` 0600（即 VAULT-001 `file` 后端的填充路径）；默认关，`fleetd tools config sync --scope <ship>` 显式才下发：验收=两机实弹、中继/公网抓包零明文、flagship 不落明文
+- [ ] VAULT-003 [P3] 额度查询 `fleetd quota`（vault-design.md 实现顺序 3）：聚合 persona 条目里 provider 用量端点 → fleet overview 加列：验收=至少 2 个 provider 真实数字、无额度端点的条目标「不支持」
+- [ ] VAULT-004 [P3] gateway-fleet 纳管（vault-design.md 实现顺序 4）：`fleetd status` 加 litellm/gateway 服务健康行：验收=本机 status 输出含两行、挂掉时翻红进 events
 - [ ] MCP-TOOLS-001 [P3] ops 工具组收编 fleetd MCP（任务书枚举定稿版，现有 review/memory/job/seat 之外）：ops.process Windows 提权路由（/RL HIGHEST schtask 包装，不直 Stop-Process）等：验收=每工具一条 MCP 实调记录
 - [x] MCP-SCHEMA-STALE [P1] schema 升版静默打死在跑的旧 `fleetd mcp`（IROH-007 验收实录：旗舰 27 个 mcp 进程里 25 个早在 v5/v7 升版时就死了，v13 又打死 kode/falcon 两个 v12 席位）：`migrate` 拒新版本无提示，各席 heartbeat/queue/kb 全哑直到重连。修法=mcp 启动与每次 open 撞「newer than this fleetd supports」时打一行明确 stderr 并退出（让宿主会话感知重连）；加 `fleetd mcp stale` 列出 schema 落后的在跑 mcp pid/所属会话；升版 runbook 加一步。验收=用旧二进制起 mcp 打新账本 → 立即退出带提示；stale 列表与 /proc 映射一致（edb115e 2e08d18，证据 docs/evidence/mcp-schema-stale/；fleetd schema / fleetd mcp stale / exit 75）
 - [ ] TOOLFACE-001 [P3] 席位工具面集中管理 skill/mcp/tools，`fleetd mcp list` 显示各席注册状态；不做技能内容审核：验收=bootstrap 装的席全绿

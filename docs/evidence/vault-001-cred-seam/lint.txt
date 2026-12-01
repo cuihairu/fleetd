@@ -1,0 +1,4 @@
+== rustfmt --check on the new files (rc=0 means clean)
+rc=0
+== clippy: hits inside the new code (vault crate + cred.rs + main.rs cred/export_update_token)
+(end of list; pre-existing warnings elsewhere in core/main are not part of this change)

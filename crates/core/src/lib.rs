@@ -6,6 +6,7 @@
 pub mod agent;
 pub mod attach;
 pub mod config;
+pub mod cred;
 pub mod dispatcher;
 pub mod executor;
 pub mod gate;

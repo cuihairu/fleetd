@@ -1,0 +1,76 @@
+== default backend is persona (no env): which backend, no connection made
+$ /home/cui/workspaces/fleetd-gw/target/debug/fleetd cred
+credential backend persona (source /run/user/1000/persona/connect.sock); usage: fleetd cred check <IDENTITY/ITEM/FIELD>  (length + sha256 prefix, never the value)
+                                       fleetd cred resolve <IDENTITY/ITEM/FIELD>  (the value, for $(...))
+[rc=0]
+== persona, live socket, no token in the environment: refused before any connection
+$ env -u PERSONA_CONNECT_TOKEN -u FLEETD_PERSONA_TOKEN fleetd cred check llm-automation/bifrost/api_key
+Error: credential refused: no PERSONA_CONNECT_TOKEN in the environment (the token is injected, never read from a file)
+[rc=1]
+== persona, bogus socket path + dummy token: unreachable (no live socket is probed with a bad token)
+$ /home/cui/workspaces/fleetd-gw/target/debug/fleetd cred check llm-automation/bifrost/api_key
+Error: credential backend unreachable: /nonexistent/persona/connect.sock: No such file or directory (os error 2)
+[rc=1]
+== file backend: scratch tree, 0600 file
+$ /home/cui/workspaces/fleetd-gw/target/debug/fleetd cred
+credential backend file (source /tmp/vault001-secrets); usage: fleetd cred check <IDENTITY/ITEM/FIELD>  (length + sha256 prefix, never the value)
+                                       fleetd cred resolve <IDENTITY/ITEM/FIELD>  (the value, for $(...))
+[rc=0]
+$ /home/cui/workspaces/fleetd-gw/target/debug/fleetd cred check fleet/github/token
+ok backend=file source=/tmp/vault001-secrets ref=fleet/github/token len=32 sha256=af939b898ad2
+[rc=0]
+$ /home/cui/workspaces/fleetd-gw/target/debug/fleetd cred resolve fleet/github/token
+ghp_dummy_token_0123456789abcdef
+[rc=0]
+-- resolve output is exactly the value (byte count):
+33
+-- check output never carries the value:
+0
+== file backend: refusals
+$ /home/cui/workspaces/fleetd-gw/target/debug/fleetd cred check fleet/github/nope
+Error: not in scope: fleet/github/nope
+[rc=1]
+$ /home/cui/workspaces/fleetd-gw/target/debug/fleetd cred check fleet/github/token/extra
+Error: bad credential reference: fleet/github/token/extra: want IDENTITY/ITEM/FIELD (three parts)
+[rc=1]
+$ /home/cui/workspaces/fleetd-gw/target/debug/fleetd cred check not-a-ref
+Error: bad credential reference: not-a-ref: want IDENTITY/ITEM/FIELD (three parts)
+[rc=1]
+$ /home/cui/workspaces/fleetd-gw/target/debug/fleetd cred check ghp_abcdefghijklmnopqrstuvwx/y/z
+Error: bad credential reference: ghp_abcdefghijklmnopqrstuvwx/y/z: not a reference (want a short key like fleet/github/token; never a value)
+[rc=1]
+$ /home/cui/workspaces/fleetd-gw/target/debug/fleetd cred frobnicate fleet/github/token
+Error: usage: fleetd cred check|resolve <IDENTITY/ITEM/FIELD> (got frobnicate)
+[rc=1]
+$ /home/cui/workspaces/fleetd-gw/target/debug/fleetd cred check fleet/github/token
+Error: credential backend: /tmp/vault001-secrets/fleet/github/token is mode 0644; a secret file must be 0600 (chmod 600)
+[rc=1]
+$ /home/cui/workspaces/fleetd-gw/target/debug/fleetd cred check fleet/github/empty
+Error: not in scope: fleet/github/empty (/tmp/vault001-secrets/fleet/github/empty is empty)
+[rc=1]
+== typo in FLEETD_CRED_BACKEND is an error, not a fallback
+$ /home/cui/workspaces/fleetd-gw/target/debug/fleetd cred check fleet/github/token
+Error: no credential backend
+
+Caused by:
+    unknown FLEETD_CRED_BACKEND "files" (want persona or file)
+[rc=1]
+== the second backend answers the same reference shape through the same face (seam is the only difference)
+$ /home/cui/workspaces/fleetd-gw/target/debug/fleetd cred
+credential backend persona (source /run/user/1000/persona/connect.sock); usage: fleetd cred check <IDENTITY/ITEM/FIELD>  (length + sha256 prefix, never the value)
+                                       fleetd cred resolve <IDENTITY/ITEM/FIELD>  (the value, for $(...))
+[rc=0]
+== ledger rows written by the faces (scratch ledger): reference + backend + fingerprint, never the value
+local|cred.denied|backend=persona source=/run/user/1000/persona/connect.sock ref=llm-automation/bifrost/api_key face=check error=credential refused: no PERSONA_CONNECT_TOKEN in the environment (the token is injected, never read from a file)
+local|cred.denied|backend=persona source=/nonexistent/persona/connect.sock ref=llm-automation/bifrost/api_key face=check error=credential backend unreachable: /nonexistent/persona/connect.sock: No such file or directory (os error 2)
+local|cred.resolved|backend=file source=/tmp/vault001-secrets ref=fleet/github/token len=32 sha256=af939b898ad2 face=check
+local|cred.resolved|backend=file source=/tmp/vault001-secrets ref=fleet/github/token len=32 sha256=af939b898ad2 face=resolve
+local|cred.resolved|backend=file source=/tmp/vault001-secrets ref=fleet/github/token len=32 sha256=af939b898ad2 face=resolve
+local|cred.resolved|backend=file source=/tmp/vault001-secrets ref=fleet/github/token len=32 sha256=af939b898ad2 face=check
+local|cred.denied|backend=file source=/tmp/vault001-secrets ref=fleet/github/nope face=check error=not in scope: fleet/github/nope
+local|cred.denied|backend=file source=/tmp/vault001-secrets ref=fleet/github/token face=check error=credential backend: /tmp/vault001-secrets/fleet/github/token is mode 0644; a secret file must be 0600 (chmod 600)
+local|cred.denied|backend=file source=/tmp/vault001-secrets ref=fleet/github/empty face=check error=not in scope: fleet/github/empty (/tmp/vault001-secrets/fleet/github/empty is empty)
+-- rows containing the dummy value (must be 0):
+0
+-- usage line mentions the face (scratch config so the default arm reaches the usage print):
+cred check|resolve <IDENTITY/ITEM/FIELD>

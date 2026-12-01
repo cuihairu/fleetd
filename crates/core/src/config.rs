@@ -313,6 +313,12 @@ pub struct UpdateCfg {
     /// windows when the config says nothing).
     #[serde(default = "update_hosts_default")]
     pub hosts: Vec<String>,
+    /// A credential reference `IDENTITY/ITEM/FIELD` for the GitHub token the
+    /// update face hands to its `gh` children as `GITHUB_TOKEN` (VAULT-001;
+    /// D10 reserved this hook). Resolved through the credential seam at run
+    /// time, never stored. Unset = the box's own gh login.
+    #[serde(default)]
+    pub token_ref: Option<String>,
 }
 
 fn update_hosts_default() -> Vec<String> {
@@ -321,7 +327,7 @@ fn update_hosts_default() -> Vec<String> {
 
 impl Default for UpdateCfg {
     fn default() -> Self {
-        Self { hosts: update_hosts_default() }
+        Self { hosts: update_hosts_default(), token_ref: None }
     }
 }
 
@@ -900,5 +906,20 @@ tags = ["desktop"]
             .to_string();
         assert!(err.contains("read /nonexistent/fleet.toml"), "{err}");
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn update_token_ref_is_optional_and_a_plain_string() {
+        // VAULT-001: absent → None (the box's own gh login); present → the
+        // reference verbatim; the default struct agrees with the absent case.
+        let c: FleetConfig = toml::from_str("[[hosts]]\nname=\"wr\"\nssh=\"wr\"\n").unwrap();
+        assert!(c.update.token_ref.is_none());
+        assert!(UpdateCfg::default().token_ref.is_none());
+        let c: FleetConfig = toml::from_str(
+            "[[hosts]]\nname=\"wr\"\nssh=\"wr\"\n\n[update]\nhosts=[\"local\"]\ntoken_ref=\"fleet/github/token\"\n",
+        )
+        .unwrap();
+        assert_eq!(c.update.hosts, ["local"]);
+        assert_eq!(c.update.token_ref.as_deref(), Some("fleet/github/token"));
     }
 }

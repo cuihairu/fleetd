@@ -30,6 +30,15 @@ observes every machine it owns.
 - **Pure control plane**: `fleetd serve --no-agent` (or `FLEETD_NO_AGENT=1`,
   or `[flagship] agent_enabled = false`) keeps this box scheduling only —
   dispatch skips its own host entry and `fleetd agent` does not start.
+- **Credential seam**: `fleetd cred check|resolve <IDENTITY/ITEM/FIELD>`
+  resolves a reference through the box's backend — `FLEETD_CRED_BACKEND` =
+  `persona` (Connect API over a unix socket, token from
+  `PERSONA_CONNECT_TOKEN`, never a file) or `file`
+  (`~/.fleetd/secrets/<identity>/<item>/<field>`, mode 0600). `check` prints
+  length + sha256 prefix, `resolve` prints the value and nothing else; the
+  ledger gets `cred.resolved`/`cred.denied` rows without the value.
+  `[update] token_ref` hands the resolved GitHub token to `gh` as
+  `GITHUB_TOKEN` (docs/vault-design.md).
 
 ## Quick start
 

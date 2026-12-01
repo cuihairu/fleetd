@@ -55,6 +55,7 @@
 | 自我更新 | 全舰队版本对账 + hash 比对 + 回滚 + nightly | `update`、`selfupdate status` |
 | 会话接入 | attach 快照/tail、fleet memory | `attach`、`memory` |
 | 设施探测 | 注册机活性翻转 → events + ntfy 推送 | `infra-check`、`infra_down` |
+| 凭据 | 引用进、密钥出：一个 trait 切口，后端按机器切换（persona Connect API / 船侧文件库），值不进台账不进日志 | `cred check/resolve`、`[update] token_ref` |
 
 ## 4. 进程关系图
 
@@ -139,7 +140,7 @@ L0 领域模型  core（config/topology/agent/schedule/dispatcher/verdict）
 
 | crate | 内容 | 职能 | 不许做的事 |
 |---|---|---|---|
-| `core` | config、topology、agent 抽象、schedule 解析、dispatcher 决策、verdict 分类、gate、presence、executor、machine | 纯逻辑零 IO | 不碰 SQLite/网络/进程 |
+| `core` | config、topology、agent 抽象、schedule 解析、dispatcher 决策、verdict 分类、gate、presence、executor、machine、cred（`SecretRef`/`Secret`/`SecretProvider` 切口，纯类型） | 纯逻辑零 IO | 不碰 SQLite/网络/进程 |
 | `store` | ledger（SQLite 台账）、dispatch_io（派单副作用）、queue（任务队列）、oplog（操作日志）、notify（infra_down→ntfy 推送）、watch、resources | 持久化 + 写副作用 | 不做调度 |
 | `probe` | probe | 机器事实采集（清单式探测命令逐条 15s 帽，`FLEETD_PROBE_TIMEOUT_SECS` 覆盖；脚本面 run_bash_script/run_ps1_script 脚本本体 120s 帽，`FLEETD_PROBE_SCRIPT_TIMEOUT_SECS` 覆盖，scp/收尾 ssh 仍 15s；超时=None 与主机不可达同义） | 不写台账 |
 | `register` | registry | ship 心跳登记/存活 | — |
@@ -150,6 +151,7 @@ L0 领域模型  core（config/topology/agent/schedule/dispatcher/verdict）
 | `mcp` | mcp_server、tools | agent 调用舰队能力 | — |
 | `tray` | tray、tray_frames、afunix（Windows AF_UNIX 客户端） | Windows 托盘 | — |
 | `agent` | agent_loop | ship 心跳/领任务/驱动席位 | — |
+| `vault` | http（unix socket 上的 HTTP GET）、persona（Connect API 后端）、file（`~/.fleetd/secrets/<identity>/<item>/<field>`，0600） | 实现 `core::cred::SecretProvider`，`from_env()` 按 `FLEETD_CRED_BACKEND` 选后端 | 不写台账（`cred.resolved/denied` 审计行由 CLI 面写）、任何错误/日志不带值 |
 
 ### 依赖边（目标态）
 
@@ -158,6 +160,7 @@ main(fleetd) → 全部
 mcp        → core, register, store
 tray       → (独立，socket 拉 serve 状态)
 agent      → core, relay
+vault      → core
 service    → (无内部依赖；SCM 用回调)
 report     → core, store
 scheduler  → core, store, report, relay

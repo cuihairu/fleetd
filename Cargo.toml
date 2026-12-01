@@ -11,6 +11,7 @@ members = [
     "crates/service",
     "crates/mcp",
     "crates/agent",
+    "crates/vault",
     "crates/tray",
     ".",
 ]
@@ -60,6 +61,7 @@ report = { path = "crates/report" }
 service = { path = "crates/service" }
 mcp = { path = "crates/mcp" }
 agent = { path = "crates/agent" }
+vault = { path = "crates/vault" }
 tray = { path = "crates/tray" }
 anyhow.workspace = true
 serde.workspace = true

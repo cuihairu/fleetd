@@ -24,6 +24,8 @@ base64 = "0.22"
 # exec results over the frame cap travel gzip'd in chunk frames when that is
 # smaller (IROH-006); the rust backend keeps the dependency pure Rust.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# sha256 for the credential fingerprint (cred.rs); already in the lock via relay.
+hmac-sha256.workspace = true
 
 # libtmux itself refuses to build on non-unix targets (`compile_error!`), so
 # the dependency rides the unix gate; the executor face that uses it is
