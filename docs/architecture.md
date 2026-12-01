@@ -19,12 +19,15 @@
 | 角色 | 功能组合 | 进程形态 |
 |---|---|---|
 | **flagship（默认本机部署）** | 调度器 + agent | 两个进程：`fleetd serve`（调度器）+ `fleetd agent`（本机席位心跳/执行环） |
-| **flagship（纯控制面）** | 只跑调度器，**agent 功能关闭** | 规划中：`fleetd serve --no-agent`（未实现），当前 serve 无此开关 |
+| **flagship（纯控制面）** | 只跑调度器，**agent 功能关闭** | `fleetd serve --no-agent`，或环境变量 `FLEETD_NO_AGENT=1`，或配置 `[flagship] agent_enabled = false`（CLI-002，2026-12-02） |
 | **ship** | 只跑 agent | 只有 `fleetd agent --flagship <url>` |
 
 - flagship/ship 是**角色名**，不是 crate 名；同一二进制跑不同子命令。
-- 关闭 agent 功能（**未实现**）：规划形态为 `fleetd serve --no-agent` 或配置
-  `[flagship] agent_enabled = false`；两者在源码中均无，默认本机部署两者都开。
+- 关闭 agent 功能（CLI-002）：三种写法同一开关，优先级 `serve --no-agent` 旗标 >
+  `FLEETD_NO_AGENT` 环境变量 > `[flagship] agent_enabled` 配置 > 默认开。关闭后 dispatch
+  不派给本机自己的 `[[hosts]]` 条目（`ssh = "local"`，或名字等于 `[ship] name` /
+  `FLEETD_SELF_HOST`），显式 `[[workers]] channel = "local"` 同样跳过（机器面与 legacy
+  两条路都过这道闸）；`fleetd agent` 在关闭的机器上直接退出，不起执行环。默认本机部署两者都开。
 - tray 是 Windows 桌面附加物（`fleetd tray`），登录会话里独立进程。
 
 ## 3. 功能域（按用户能感知的能力划分）
@@ -34,6 +37,7 @@
 | 派单 | 把任务交给某台机器的某个席位 | `dispatch`、`relay queue` |
 | 调度 | cron 式定时任务（替代 crontab/systemd-timer） | `job add/list/run/enable/remove/stats`、`serve` |
 | 事件 | agent 结束后回报结论（Stop hook 入口） | `event`、`serve` |
+| 派单回调 | 派单时留下 URL，席位下一条终止事件摄入后把结论 POST 一次（JSON；死端点不重试，账本记 `callback.sent/failed`） | `dispatch` / `dispatch-file` / `seat fire` 的 `--callback <url>`、`callback`（列表） |
 | 台账 | 席位/派单/事件/任务的持久记录 | `status`、`seat list`、`fleet overview` |
 | 注册与心跳 | 节点向旗舰报到、领任务 | `agent`（ship 侧心跳环） |
 | 转发 | 任务队列的投递与取件 | `relay queue`、`relay alive` |
@@ -195,5 +199,5 @@ core       → (无)
 | 会话级 lease | 无 | 无法回答"这个席位现在在不在推进" |
 | transcript 增量监听 | 无 | 无法用介质活性判断 running/idle/stuck |
 | 周期对账 | 只有 headless 模式读 stream.jsonl | interactive 席位无兜底 |
-| flagship 关 agent | 规划：`--no-agent` / 配置开关 | serve 路由分支 + 文档 |
+| flagship 关 agent | 已实现（CLI-002）：`serve --no-agent` / `FLEETD_NO_AGENT` / `[flagship] agent_enabled`，dispatch 跳过本机条目，`fleetd agent` 不启动 | — |
 | tray 通道 | 已走 AF_UNIX（Windows raw WinSock）；Unix=home，Windows=ProgramData | 更旧系统回退策略待定 |

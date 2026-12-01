@@ -769,11 +769,44 @@ pub fn inflight(c: &Connection, seat: &str) -> Result<Option<(i64, String, Optio
 /// too: it records the fact that a seat's pane exited, but whether that
 /// seat's work actually completed stays with the presence reconcile layer,
 /// which reads tmux ground truth instead of trusting the event.
-fn is_terminal_kind(kind: &str) -> bool {
+pub fn is_terminal_kind(kind: &str) -> bool {
     matches!(
         kind,
         "stop" | "session_end" | "subagent_stop" | "teammate_idle"
     )
+}
+
+/// The newest dispatch row of a seat, closed or not — what a callback
+/// (CLI-002) reports alongside the verdict.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DispatchSummary {
+    pub id: i64,
+    pub tag: String,
+    pub state: String,
+    pub outcome: Option<String>,
+    pub fired_at: i64,
+    pub finished_at: Option<i64>,
+}
+
+pub fn latest_dispatch(c: &Connection, seat: &str) -> Result<Option<DispatchSummary>> {
+    let row = c
+        .query_row(
+            "SELECT id, tag, state, outcome, fired_at, finished_at FROM dispatches
+             WHERE seat=?1 ORDER BY fired_at DESC, id DESC LIMIT 1",
+            rusqlite::params![seat],
+            |r| {
+                Ok(DispatchSummary {
+                    id: r.get(0)?,
+                    tag: r.get(1)?,
+                    state: r.get(2)?,
+                    outcome: r.get(3)?,
+                    fired_at: r.get(4)?,
+                    finished_at: r.get(5)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(row)
 }
 
 /// Ingest the event, classify against the in-flight dispatch, close it out.

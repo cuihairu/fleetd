@@ -9,7 +9,7 @@
 | 进程 | 职责 | 部署 |
 |---|---|---|
 | `fleetd serve` | 调度器：闸门/派单/事件摄入/台账/定时任务/队列 | flagship 必跑；ship 不跑 |
-| `fleetd agent` | 执行环：心跳/领任务/驱动本机席位 | ship 必跑；flagship 默认也跑（`--no-agent` 规划中，未实现） |
+| `fleetd agent` | 执行环：心跳/领任务/驱动本机席位 | ship 必跑；flagship 默认也跑，纯控制面用 `serve --no-agent` / `FLEETD_NO_AGENT=1` / `[flagship] agent_enabled=false` 关掉（CLI-002，2026-12-02；关掉的机器上 `fleetd agent` 直接退出，dispatch 跳过本机条目） |
 
 同一个二进制；`service install` 注册 serve 为系统服务。
 
@@ -93,8 +93,13 @@ JSONL 尾事件也好，最终都变成同一个 `SeatEvent{seat, head, open, di
   调 CLI 或 HTTP。IM 会话的回复走向也由上游负责；fleetd 只保证台账可查询
   （`fleetd status` / `/v1/fleet/summary`），上游拉取后转述给用户。
 - 回调通道：任务完成后上游要被通知的（如机器人回话），两种方式：
-  ①上游轮询 `status`；②将来在 dispatch 时带 `--callback <url>`，事件摄入后
-  serve 回调该 URL（规划项）。
+  ①上游轮询 `status`；②派单时带 `--callback <url>`（CLI-002，2026-12-02 已实现）：
+  席位下一条终止事件（stop/session_end/subagent_stop/teammate_idle）被 serve 摄入后，
+  把结论 JSON POST 到该 URL 一次（`{seat,kind,verdict,head,open,dirty,ts,dispatch,callback}`）。
+  注册存 `~/.fleetd/callbacks/<seat>.json`（不进 events 表：events 行按席位被 agent-seen
+  窗口当活性读）；送达前先消费文件，死端点/非 2xx 只记 `callback.failed` 不重试，漏接的
+  上游轮询 `fleetd status`。`fleetd callback` 列出待触发的注册；`--headless` 派单没有
+  席位也就没有 Stop 事件，拒绝配 `--callback`。
 
 ## 4. 会话接入与共享（attach / 记忆 / session 复用）
 
@@ -163,5 +168,5 @@ serve 侧 `GET /v1/fleet/summary` 直接回答"每个席位现在的状态"。
 4. `--mode headless|interactive` 派单参数统一两种执行模式
 5. `fleetd attach <seat|run-id>`：台账路由 + 只读/可交互分级（§4.1）
 6. 记忆共享：台账挂引用检索 → fleet-memory 约定面（§4.2）
-7. `--no-agent`：flagship 纯控制面
-8. `--callback`：派单回调（聊天机器人回话用）
+7. `--no-agent`：flagship 纯控制面（已实现，CLI-002 2026-12-02）
+8. `--callback`：派单回调（聊天机器人回话用；已实现，CLI-002 2026-12-02，见 §3 回调通道）

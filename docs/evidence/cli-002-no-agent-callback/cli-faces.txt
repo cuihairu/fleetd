@@ -1,0 +1,71 @@
+# CLI-002 live CLI faces (scratch HOME=/tmp/cli002-home, scratch ledger FLEETD_DB=/tmp/gw-test-ledger-3.db, scratch config /tmp/cli002-fleet.toml)
+# binary: /home/cui/workspaces/fleetd-gw/target/debug/fleetd  built from b8e027a+CLI-002 WIP, 2026-12-01T18:48:28Z
+# No dispatch was fired: every command below errors out before any launch, or is a read-only listing.
+
+## 1. fleetd callback — empty registry
+$ fleetd callback
+no callbacks registered
+rc=0
+
+## 2. fleetd callback — one scratch registration (~/.fleetd/callbacks/kode.json under the scratch HOME)
+$ fleetd callback
+kode      12s ago  http://127.0.0.1:3999/cb  via dispatch-file  fix the login
+rc=0
+
+## 3. --callback validation refuses before any dispatch (scratch config: host name=local, ssh=cli002-nonexistent-host)
+[[hosts]]
+name = "local"
+ssh = "cli002-nonexistent-host"
+max_concurrent = 1
+os = "linux"
+workdir = "/tmp/cli002-ws/kode"
+$ fleetd dispatch-file /tmp/cli002-task.md kode --callback ftp://127.0.0.1/x --config /tmp/cli002-fleet.toml
+Error: unsupported callback scheme ftp:// in ftp://127.0.0.1/x
+rc=1
+$ fleetd dispatch-file /tmp/cli002-task.md kode --callback http:// --config /tmp/cli002-fleet.toml
+Error: callback url has no host: http://
+rc=1
+$ fleetd dispatch-file /tmp/cli002-task.md kode --callback http://127.0.0.1:99999/cb --config /tmp/cli002-fleet.toml
+Error: bad port in callback url http://127.0.0.1:99999/cb
+rc=1
+$ fleetd dispatch-file /tmp/cli002-task.md kode --headless --callback http://127.0.0.1:1/a --config /tmp/cli002-fleet.toml
+Error: --callback needs a seat dispatch: a --headless run has no seat, so no Stop event would ever fire it (poll `fleetd watch` instead)
+rc=1
+$ fleetd dispatch fix the build --callback
+Error: --callback needs a url: --callback http://host/path
+rc=1
+$ fleetd dispatch fix the build --callback http://127.0.0.1:1/a --callback http://127.0.0.1:1/b
+Error: --callback given twice
+rc=1
+$ fleetd seat fire kode /tmp/cli002-task.md --callback http:// --config /tmp/cli002-fleet.toml
+Error: callback url has no host: http://
+rc=1
+
+## 4. registry untouched by the refused commands
+$ fleetd callback
+no callbacks registered
+rc=0
+
+## 5. FLEETD_NO_AGENT=1 gates the own host entry (name=local) — machine route has nothing left, legacy path sees it gated
+$ FLEETD_NO_AGENT=1 fleetd dispatch-file /tmp/cli002-task.md kode --config /tmp/cli002-fleet.toml
+DISPATCH gate: skipping gated seats: local
+DISPATCH: agent disabled on this flagship (pure control plane); local host skipped
+fleetd: machine route unavailable (no machines left after gate filter); legacy path
+Error: no host with capacity; wait for a slot or raise max_concurrent
+rc=1
+
+## 6. control: same command without the env reaches the (nonexistent) host — the gate is the only difference
+$ fleetd dispatch-file /tmp/cli002-task.md kode --config /tmp/cli002-fleet.toml
+DISPATCH repo=kode -> machine=local (running 0/1 load 1.00 os=linux workdir=/tmp/cli002-ws/kode)
+fleetd: machine route unavailable (machine launch failed: workdir check: host workdir '/tmp/cli002-ws/kode' is not a workspaces root — the norm is <home>/workspaces/<seat>; fix [[hosts]].workdir in fleet.toml); legacy path
+Error: no host with capacity; wait for a slot or raise max_concurrent
+rc=1
+
+## 7. fleetd agent refuses to start when the agent is disabled
+$ FLEETD_NO_AGENT=1 fleetd agent --flagship http://127.0.0.1:1 --token x
+fleetd agent: agent disabled on this box (pure control plane); not starting
+rc=0
+
+## 8. bare usage line mentions the new faces
+$ fleetd --config /tmp/cli002-fleet.toml
+fleetd: dispatch <自然语言任务> [--callback <url>] | status | hosts | machines | cleanup | cleanup targets [--apply] | dispatch-file <task.md> <repo> [--callback <url>] | callback | event <seat> | blocked | seat ... | review list|pass|fail | memory ... | infra-check | load [host]|sample|sample-remote <host> | serve [--no-agent]

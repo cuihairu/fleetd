@@ -111,6 +111,9 @@ pub fn ingest(raw: &str) -> Result<String> {
     // queued job the seat holds so reclaim doesn't eat live work.
     let _ = store::queue::heartbeat_for_seat(&c, &ev.seat);
     let verdict = ledger::ingest(&c, &ev)?;
+    // CLI-002: a dispatch that registered a callback gets the verdict
+    // POSTed now (terminal kinds only; best effort, fire once).
+    let _ = crate::callback::deliver(&c, &ev, verdict);
     Ok(verdict.as_str().to_string())
 }
 
@@ -120,6 +123,8 @@ pub fn ingest_and_dispatch(raw: &str, auto: bool) -> Result<(String, String)> {
     let ev = parse_body(raw)?;
     let c = ledger::open()?;
     let verdict = ledger::ingest(&c, &ev)?;
+    // CLI-002 callback rides on the same path as the plain ingest face.
+    let _ = crate::callback::deliver(&c, &ev, verdict);
     if !auto {
         return Ok((verdict.as_str().into(), "auto disabled".into()));
     }
@@ -932,6 +937,7 @@ fn board_config() -> fleetd_core::config::FleetConfig {
         serve: Default::default(),
         loadguard: Default::default(),
         update: Default::default(),
+        flagship: Default::default(),
     })
 }
 

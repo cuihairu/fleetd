@@ -67,7 +67,19 @@ cwd 或 exe 在该工作区下即活跃不删，最近一次构建在闲窗内�
 
 ## D3. fleet 功能进度基线（2026-11-28 盘点）[已落地]
 
-规划 17 项功能面；未实现项为 `--no-agent` 与 `--callback`（attach 与 memory 已落地，见 `src/main.rs` 子命令集）。
+规划 17 项功能面；盘点时未实现的 `--no-agent` 与 `--callback` 已于 2026-12-02 落地（CLI-002，见下）；
+attach 与 memory 同样已落地，见 `src/main.rs` 子命令集。
+更新 2026-12-02（CLI-002）：`--no-agent` 落为 `fleetd serve --no-agent`，不是 dispatch 旗标——
+architecture.md 的语义是旗舰纯控制面（本机不执行）。同一开关另有 `FLEETD_NO_AGENT=1` 与
+`[flagship] agent_enabled=false`，优先级旗标 > 环境变量 > 配置 > 默认开；关闭后 dispatch 跳过本机
+`[[hosts]]` 条目（`ssh = "local"`，或名字等于 `[ship] name` / `FLEETD_SELF_HOST`）与
+`channel = "local"` 的显式 worker，机器面与 legacy 两条路都过闸，`fleetd agent` 在关闭的机器上直接
+退出。`--callback <url>` 落在 `dispatch` / `dispatch-file` / `seat fire`：注册是
+`~/.fleetd/callbacks/<seat>.json` 边车文件而非 events 行（events 行会被 route_state 的 agent-seen
+窗口读成席位活性），serve 摄入该席位下一条终止事件（stop/session_end/subagent_stop/teammate_idle）时
+POST 结论 JSON 一次，送达前先消费文件（死端点/非 2xx 只记 `callback.failed`，不重试），`fleetd callback`
+列出待触发的注册；`--headless` 无席位无 Stop 事件，拒绝配 `--callback`。已代决：todo 原验收写
+`dispatch --no-agent`，按「纯控制面」语义改为 serve 旗标。验收见 `docs/evidence/cli-002-no-agent-callback/`。
 
 已完成关键件：
 - presence 层（2049793）：presence 表 + transcript 判定（ACTIVE/IDLE/STUCK/GONE，

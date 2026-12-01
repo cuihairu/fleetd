@@ -191,6 +191,114 @@ pub struct FleetConfig {
     /// ship list.
     #[serde(default)]
     pub update: UpdateCfg,
+    /// Optional `[flagship]` section (CLI-002); absent = this box executes
+    /// like any other host.
+    #[serde(default)]
+    pub flagship: FlagshipCfg,
+}
+
+/// `[flagship]` section (CLI-002): the pure control plane switch. With
+/// `agent_enabled = false` the flagship only schedules — dispatch never
+/// targets this box's own `[[hosts]]` entry, so no agent process starts
+/// here. `fleetd serve --no-agent` and `FLEETD_NO_AGENT=1` say the same
+/// thing without a file (see `agent_enabled` for the precedence).
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct FlagshipCfg {
+    #[serde(default = "default_true")]
+    pub agent_enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for FlagshipCfg {
+    fn default() -> Self {
+        Self { agent_enabled: true }
+    }
+}
+
+/// Process-wide override set by `fleetd serve --no-agent` (and `--agent`,
+/// for symmetry): 0 = unset, 1 = enabled, 2 = disabled.
+static AGENT_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Set the process-wide switch (`None` clears it).
+pub fn set_agent_enabled(enabled: Option<bool>) {
+    let v = match enabled {
+        None => 0,
+        Some(true) => 1,
+        Some(false) => 2,
+    };
+    AGENT_OVERRIDE.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn agent_override() -> Option<bool> {
+    match AGENT_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => Some(true),
+        2 => Some(false),
+        _ => None,
+    }
+}
+
+/// Does this box execute agent work? Precedence: the `--no-agent` flag,
+/// then `FLEETD_NO_AGENT` (1/true/off), then `[flagship] agent_enabled`
+/// in fleet.toml, then yes. The config read is best effort — a missing or
+/// broken fleet.toml must not turn the switch by accident.
+pub fn agent_enabled() -> bool {
+    resolve_agent_enabled(
+        agent_override(),
+        std::env::var("FLEETD_NO_AGENT").ok().as_deref(),
+        FleetConfig::load(None)
+            .ok()
+            .map(|c| c.flagship.agent_enabled),
+    )
+}
+
+/// The precedence as a pure function (tests pass every layer explicitly).
+pub fn resolve_agent_enabled(override_: Option<bool>, env: Option<&str>, file: Option<bool>) -> bool {
+    if let Some(v) = override_ {
+        return v;
+    }
+    if let Some(raw) = env {
+        let raw = raw.trim().to_ascii_lowercase();
+        if raw == "1" || raw == "true" || raw == "off" || raw == "no" || raw == "disabled" {
+            return false;
+        }
+        if raw == "0" || raw == "false" || raw == "on" || raw == "yes" || raw == "enabled" {
+            return true;
+        }
+    }
+    file.unwrap_or(true)
+}
+
+/// Is `host` this box's own `[[hosts]]` entry? Two spellings count: the
+/// `ssh = "local"` convention, and a name equal to `FLEETD_SELF_HOST`
+/// (the fleet's name for this machine, set on every ship since
+/// IROH-HB-CHT; unset means the legacy name `local`).
+pub fn host_is_local(host: &Host, self_host: &str) -> bool {
+    host.ssh == "local" || host.name == self_host
+}
+
+/// The entries a pure control plane must never dispatch to (empty when
+/// agents run here): its own `[[hosts]]` entry, plus any explicit
+/// `[[workers]]` on the `local` channel (the machine-plane route picks
+/// workers by name, so the gate has to name them too).
+pub fn hosts_skipped_without_agent(cfg: &FleetConfig, enabled: bool, self_host: &str) -> Vec<String> {
+    if enabled {
+        return Vec::new();
+    }
+    let mut skipped: Vec<String> = cfg
+        .hosts
+        .iter()
+        .filter(|h| host_is_local(h, self_host))
+        .map(|h| h.name.clone())
+        .collect();
+    for w in &cfg.workers {
+        if w.channel == "local" && !skipped.contains(&w.name) {
+            skipped.push(w.name.clone());
+        }
+    }
+    skipped
 }
 
 /// `[update]` section (SELFUPDATE-001b): the ships `fleetd update --all`
@@ -423,7 +531,59 @@ mod tests {
             serve: ServeCfg::default(),
             loadguard: LoadGuardCfg::default(),
             update: UpdateCfg::default(),
+            flagship: FlagshipCfg::default(),
         }
+    }
+
+    #[test]
+    fn flagship_section_switches_the_control_plane_off_and_absent_keeps_it_on() {
+        // Absent section: this box executes like any other host.
+        let c: FleetConfig = toml::from_str("[[hosts]]\nname=\"wr\"\nssh=\"wr\"\n").unwrap();
+        assert!(c.flagship.agent_enabled);
+        // The switch, by file.
+        let c: FleetConfig = toml::from_str(
+            "[[hosts]]\nname=\"wr\"\nssh=\"wr\"\n\n[flagship]\nagent_enabled=false\n",
+        )
+        .unwrap();
+        assert!(!c.flagship.agent_enabled);
+    }
+
+    #[test]
+    fn agent_enabled_resolves_flag_env_file_in_that_order() {
+        // Nothing said: on.
+        assert!(resolve_agent_enabled(None, None, None));
+        assert!(!resolve_agent_enabled(None, None, Some(false)));
+        // The file says off, the env says on: the env wins.
+        assert!(resolve_agent_enabled(None, Some("0"), Some(false)));
+        assert!(!resolve_agent_enabled(None, Some("off"), None));
+        assert!(!resolve_agent_enabled(None, Some("1"), Some(true)));
+        // Junk in the env falls through to the file.
+        assert!(!resolve_agent_enabled(None, Some("maybe"), Some(false)));
+        // The flag beats both.
+        assert!(resolve_agent_enabled(Some(true), Some("1"), Some(false)));
+        assert!(!resolve_agent_enabled(Some(false), Some("0"), Some(true)));
+    }
+
+    #[test]
+    fn hosts_skipped_without_agent_are_the_local_entry_only_when_disabled() {
+        let local = Host { ssh: "local".into(), ..host("coding", 4, "linux") };
+        let mut c = cfg(vec![local, host("work-runner", 2, "linux"), host("imac", 2, "windows")]);
+        assert!(hosts_skipped_without_agent(&c, true, "coding").is_empty());
+        // ssh = "local" names this box however the entry is called.
+        assert_eq!(hosts_skipped_without_agent(&c, false, "nobody"), ["coding"]);
+        // FLEETD_SELF_HOST names it too when the entry does not say "local".
+        c.hosts[0].ssh = "coding".into();
+        assert!(hosts_skipped_without_agent(&c, false, "nobody").is_empty());
+        assert_eq!(hosts_skipped_without_agent(&c, false, "coding"), ["coding"]);
+        // An explicit local-channel worker is this box under another name.
+        c.hosts[0].ssh = "coding".into();
+        c.workers = vec![Worker::from_hosts(&[host("coding", 4, "linux")]).remove(0)];
+        c.workers[0].channel = "local".into();
+        c.workers[0].name = "box".into();
+        assert_eq!(hosts_skipped_without_agent(&c, false, "nobody"), ["box"]);
+        let mut skipped = hosts_skipped_without_agent(&c, false, "coding");
+        skipped.sort();
+        assert_eq!(skipped, ["box", "coding"]);
     }
 
     #[test]

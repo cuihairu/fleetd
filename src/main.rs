@@ -804,6 +804,28 @@ fn cleanup_local(scratch: &str, hours: u64) -> Result<()> {
     Ok(())
 }
 
+/// Pull `--callback <url>` out of an argument tail (CLI-002): returns the
+/// remaining words (the task text, positional order kept) and the url.
+/// A `--callback` without a url is a usage error, not a silent skip.
+fn split_callback_flag(args: &[String]) -> Result<(Vec<String>, Option<String>)> {
+    let mut rest = Vec::with_capacity(args.len());
+    let mut callback = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--callback" {
+            let url = it
+                .next()
+                .context("--callback needs a url: --callback http://host/path")?;
+            anyhow::ensure!(callback.is_none(), "--callback given twice");
+            scheduler::callback::check_url(url)?;
+            callback = Some(url.clone());
+        } else {
+            rest.push(a.clone());
+        }
+    }
+    Ok((rest, callback))
+}
+
 /// `fleetd cleanup targets [--apply] [--idle-hours N] [--root DIR]
 /// [--min-gb F]`: the cargo `target/` dirs under the workspaces root that
 /// no live process uses and that were last built before the idle window
@@ -894,11 +916,24 @@ fn dispatch(
             gated.push(g.clone());
         }
     }
+    // Pure control plane (CLI-002): with `serve --no-agent` /
+    // FLEETD_NO_AGENT / `[flagship] agent_enabled=false` this box only
+    // schedules, so its own [[hosts]] entry never receives the task.
+    let agent_enabled = fleetd_core::config::agent_enabled();
+    let self_host = scheduler::iroh_face::self_host();
+    for h in fleetd_core::config::hosts_skipped_without_agent(cfg, agent_enabled, &self_host) {
+        if !gated.contains(&h) {
+            gated.push(h);
+        }
+    }
     if !gated.is_empty() {
         println!(
             "DISPATCH gate: skipping gated seats: {}",
             gated.join(", ")
         );
+    }
+    if !agent_enabled {
+        println!("DISPATCH: agent disabled on this flagship (pure control plane); local host skipped");
     }
     // Machine-plane route (FLEETD-SCHED-MACHINE-001): pick + launch move
     // through the pool mailbox (caps filter -> least load -> submit, a
@@ -1477,6 +1512,14 @@ fn main() -> Result<()> {
     }
     // --- relay F2 ship-side heartbeat loop: fleetd agent --flagship <url> ---
     if args.get(1).map(String::as_str) == Some("agent") {
+        // Pure control plane (CLI-002): FLEETD_NO_AGENT=1 / `[flagship]
+        // agent_enabled=false` keeps the execution loop off this box too —
+        // a disabled agent that still heartbeat-pulls tasks would execute
+        // what `serve --no-agent` just refused to dispatch here.
+        if !fleetd_core::config::agent_enabled() {
+            eprintln!("fleetd agent: agent disabled on this box (pure control plane); not starting");
+            return Ok(());
+        }
         // --hub is a legacy alias for --flagship (rename 2026-11-27; old
         // scripts and muscle memory keep working).
         let flagship = args
@@ -2422,10 +2465,13 @@ fn main() -> Result<()> {
                 Some("fire") => {
                     let name = args
                         .get(3)
-                        .context("usage: fleetd seat fire <name> <task.md>")?;
+                        .context("usage: fleetd seat fire <name> <task.md> [--callback <url>]")?;
                     let task = args
                         .get(4)
-                        .context("usage: fleetd seat fire <name> <task.md>")?;
+                        .context("usage: fleetd seat fire <name> <task.md> [--callback <url>]")?;
+                    // CLI-002: the seat's next terminal event is POSTed to the
+                    // url once (fire-and-forget otherwise).
+                    let (_, callback) = split_callback_flag(&args[5..])?;
                     if ledger::is_disabled(&c, name)? {
                         anyhow::bail!("{name} is GATED — fleetd seat enable {name} first");
                     }
@@ -2472,6 +2518,10 @@ fn main() -> Result<()> {
                         std::thread::sleep(std::time::Duration::from_secs(2));
                     }
                     ledger::record_dispatch(&c, name, task, None)?;
+                    if let Some(url) = callback.as_deref() {
+                        let r = scheduler::callback::register(name, url, "seat fire", Some(task))?;
+                        println!("CALLBACK {name} -> {} (fires once on the seat's next stop)", r.url);
+                    }
                     // composer submit: the paste lands as text; Enter commits it
                     let _ = std::process::Command::new("tmux")
                         .args(["send-keys", "-t", name, "Enter"])
@@ -2886,15 +2936,39 @@ fn main() -> Result<()> {
                 cleanup(cfg.as_ref().context("config required")?)?;
             }
         }
+        // CLI-002: registered dispatch callbacks (sidecar files under
+        // ~/.fleetd/callbacks/), one line per seat, for reconciliation.
+        Some("callback") => {
+            let rows = scheduler::callback::list();
+            if rows.is_empty() {
+                println!("no callbacks registered");
+            }
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs() as i64;
+            for r in rows {
+                println!(
+                    "{} {:>7}s ago  {}  via {}  {}",
+                    r.seat,
+                    (now - r.registered_at).max(0),
+                    r.url,
+                    r.source,
+                    r.task.as_deref().unwrap_or("")
+                );
+            }
+        }
         Some("dispatch") => {
             // Natural-language dispatch: fleetd dispatch "fix the kode login timeout"
             // — resolves repo by fuzzy match over /home/cui/workspaces (name +
             // todo content), picks an idle seat on the resolved repo, fires.
             // No IDs, no file paths — the user speaks, fleetd finds the target.
-            let nl = args[2..].join(" ");
+            // `--callback <url>` (CLI-002) rides along and is not part of the task.
+            let (nl_parts, callback) = split_callback_flag(&args[2..])?;
+            let nl = nl_parts.join(" ");
             anyhow::ensure!(
                 !nl.is_empty(),
-                "usage: fleetd dispatch \"自然语言任务描述\""
+                "usage: fleetd dispatch \"自然语言任务描述\" [--callback <url>]"
             );
             let c = ledger::open()?;
             let root = std::path::Path::new("/home/cui/workspaces");
@@ -3002,6 +3076,10 @@ fn main() -> Result<()> {
                 .args(["send-keys", "-t", &seat_dir, "Enter"])
                 .output()?;
             ledger::record_dispatch(&c, &seat_dir, &task, None)?;
+            if let Some(url) = callback.as_deref() {
+                let r = scheduler::callback::register(&seat_dir, url, "dispatch", Some(&task))?;
+                println!("CALLBACK {seat_dir} -> {} (fires once on the seat's next stop)", r.url);
+            }
             println!(
                 "{seat_dir} | {}",
                 if delivered {
@@ -3018,10 +3096,18 @@ fn main() -> Result<()> {
             let repo = args
                 .get(3)
                 .context("usage: fleetd dispatch-file <task.md> <repo>")?;
+            // `--callback <url>` (CLI-002): the seat's next terminal event is
+            // POSTed there once. The seat is the workspace dir name, which is
+            // the repo name under the seat=workspace-dir convention.
+            let (_, callback) = split_callback_flag(&args[4..])?;
             // --headless: new structured channel (2026-11-27). Spawns one
             // `claude -p` process on the picked host, streams JSONL events to
             // /tmp/fleetd-runs/<id>/, outcome read from the event file.
             if args.iter().any(|a| a == "--headless") {
+                anyhow::ensure!(
+                    callback.is_none(),
+                    "--callback needs a seat dispatch: a --headless run has no seat, so no Stop event would ever fire it (poll `fleetd watch` instead)"
+                );
                 // --agent claude|codex|opencode (default claude)
                 let kind = args
                     .iter()
@@ -3069,6 +3155,13 @@ fn main() -> Result<()> {
                     &[],
                     &std::collections::HashMap::new(),
                 )?;
+                if let Some(url) = callback.as_deref() {
+                    let first_line = std::fs::read_to_string(task_file)
+                        .ok()
+                        .and_then(|t| t.lines().find(|l| !l.trim().is_empty()).map(str::to_string));
+                    let r = scheduler::callback::register(repo, url, "dispatch-file", first_line.as_deref())?;
+                    println!("CALLBACK {repo} -> {} (fires once on the seat's next stop)", r.url);
+                }
             }
         }
         // --- relay F2: queue pull-dispatch + agent liveness ---
@@ -3886,7 +3979,7 @@ fn main() -> Result<()> {
             run_serve_cli(&args)?;
         }
         _ => {
-            println!("fleetd: dispatch <自然语言任务> | status | hosts | machines | cleanup | dispatch-file <task.md> <repo> | event <seat> | blocked | seat ... | review list|pass|fail | memory ... | infra-check | load [host]|sample|sample-remote <host> | serve");
+            println!("fleetd: dispatch <自然语言任务> [--callback <url>] | status | hosts | machines | cleanup | cleanup targets [--apply] | dispatch-file <task.md> <repo> [--callback <url>] | callback | event <seat> | blocked | seat ... | review list|pass|fail | memory ... | infra-check | load [host]|sample|sample-remote <host> | serve [--no-agent]");
             status(cfg.as_ref().context("config required")?)?;
         }
     }
@@ -3894,7 +3987,7 @@ fn main() -> Result<()> {
 }
 
 /// CLI serve path: flags respected (`--port`, `--public`, `--bind host:port`,
-/// `--no-scheduler`). Bind resolution (FLEETD-DASHBOARD-001): default
+/// `--no-scheduler`, `--no-agent`). Bind resolution (FLEETD-DASHBOARD-001): default
 /// loopback < config `[serve] bind` < CLI flags. Config load is best-effort —
 /// serve must not depend on fleet.toml being valid.
 fn run_serve_cli(args: &[String]) -> Result<()> {
@@ -3945,6 +4038,18 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
             }
             None => eprintln!("fleetd serve: ignoring unparseable --bind (want host:port)"),
         }
+    }
+    // Pure control plane (CLI-002): `--no-agent` keeps this box from
+    // executing — dispatch skips its own [[hosts]] entry. Same switch as
+    // FLEETD_NO_AGENT=1 or `[flagship] agent_enabled=false` in fleet.toml;
+    // the flag wins over both for this process.
+    if args.iter().any(|a| a == "--no-agent") {
+        fleetd_core::config::set_agent_enabled(Some(false));
+    } else if args.iter().any(|a| a == "--agent") {
+        fleetd_core::config::set_agent_enabled(Some(true));
+    }
+    if !fleetd_core::config::agent_enabled() {
+        eprintln!("fleetd serve: agent disabled on this box (pure control plane; dispatch skips its own host entry)");
     }
     if !args.iter().any(|a| a == "--no-scheduler") {
         std::thread::spawn(|| {
@@ -4260,5 +4365,37 @@ mod tests {
         assert!(parse_trust_args(&argv(&["work-runner"])).is_err());
         assert!(parse_trust_args(&argv(&["work-runner", "not-an-id"])).is_err());
         assert!(parse_trust_args(&argv(&["--unpin"])).is_err());
+    }
+
+    #[test]
+    fn callback_flag_leaves_the_task_words_in_order() {
+        // CLI-002: `--callback` may sit anywhere in the tail; the task text
+        // keeps its words and order, the url is returned separately.
+        let (rest, url) =
+            split_callback_flag(&argv(&["fix", "--callback", "http://127.0.0.1:9/cb", "the", "build"])).unwrap();
+        assert_eq!(rest, ["fix", "the", "build"]);
+        assert_eq!(url.as_deref(), Some("http://127.0.0.1:9/cb"));
+        let (rest, url) = split_callback_flag(&argv(&["plain", "task"])).unwrap();
+        assert_eq!(rest, ["plain", "task"]);
+        assert!(url.is_none());
+    }
+
+    #[test]
+    fn callback_flag_without_url_twice_or_unusable_is_an_error() {
+        // A dangling flag is a usage error, never a silent skip.
+        let e = split_callback_flag(&argv(&["fix", "--callback"])).unwrap_err().to_string();
+        assert!(e.contains("needs a url"), "{e}");
+        let e = split_callback_flag(&argv(&[
+            "--callback",
+            "http://127.0.0.1:9/a",
+            "--callback",
+            "http://127.0.0.1:9/b",
+        ]))
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("twice"), "{e}");
+        for bad in ["ftp://127.0.0.1/x", "http://", "http://127.0.0.1:99999/"] {
+            assert!(split_callback_flag(&argv(&["fix", "--callback", bad])).is_err(), "{bad}");
+        }
     }
 }

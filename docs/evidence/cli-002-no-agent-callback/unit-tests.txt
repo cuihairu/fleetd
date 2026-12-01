@@ -1,0 +1,54 @@
+# CLI-002 unit tests — cargo test --workspace (FLEETD_DB=/tmp/gw-test-ledger-3.db), 2026-12-01T18:48:42Z
+
+## per-binary results
+Running unittests src/lib.rs [agent-50bcd58f18214912]: 1 passed / 0 failed / 0 ignored
+Running unittests src/main.rs [fleetd-517a7913a86e07c2]: 6 passed / 0 failed / 0 ignored
+Running unittests src/lib.rs [fleetd_core-46d32c6c10dc9da7]: 217 passed / 0 failed / 0 ignored
+Running tests/csp_dual_machine_demo.rs [csp_dual_machine_demo-0a720cb5831c99ec]: 0 passed / 0 failed / 1 ignored
+Running unittests src/lib.rs [mcp-a67b08c8ecf36ed4]: 9 passed / 0 failed / 0 ignored
+Running unittests src/lib.rs [probe-18d510fbda7cd671]: 43 passed / 0 failed / 0 ignored
+Running unittests src/lib.rs [register-7017def450a857df]: 0 passed / 0 failed / 0 ignored
+Running unittests src/lib.rs [relay-cf54bf56588de937]: 0 passed / 0 failed / 0 ignored
+Running unittests src/lib.rs [report-c0eb67c421d4981c]: 2 passed / 0 failed / 0 ignored
+Running unittests src/lib.rs [scheduler-67d9a588f883baac]: 144 passed / 0 failed / 0 ignored
+Running unittests src/lib.rs [service-d4048faa2b44ab95]: 3 passed / 0 failed / 0 ignored
+Running unittests src/lib.rs [store-14066746636f1bba]: 105 passed / 0 failed / 0 ignored
+Running unittests src/lib.rs [fleetd_tray_lib-d9daf0aced2c2709]: 5 passed / 0 failed / 0 ignored
+Running unittests src/main.rs [tray-f608a3001709406b]: 0 passed / 0 failed / 0 ignored
+Doc-tests agent: 0 passed / 0 failed / 0 ignored
+Doc-tests fleetd_core: 0 passed / 0 failed / 0 ignored
+Doc-tests mcp: 0 passed / 0 failed / 0 ignored
+Doc-tests probe: 0 passed / 0 failed / 0 ignored
+Doc-tests register: 0 passed / 0 failed / 0 ignored
+Doc-tests relay: 0 passed / 0 failed / 0 ignored
+Doc-tests report: 0 passed / 0 failed / 0 ignored
+Doc-tests scheduler: 0 passed / 0 failed / 0 ignored
+Doc-tests service: 0 passed / 0 failed / 0 ignored
+Doc-tests store: 0 passed / 0 failed / 0 ignored
+Doc-tests fleetd_tray_lib: 0 passed / 0 failed / 0 ignored
+
+## total
+passed=535 failed=0 ignored=1
+
+## CLI-002 tests by name
+test tests::callback_flag_leaves_the_task_words_in_order ... ok
+test tests::callback_flag_without_url_twice_or_unusable_is_an_error ... ok
+test config::tests::agent_enabled_resolves_flag_env_file_in_that_order ... ok
+test config::tests::hosts_skipped_without_agent_are_the_local_entry_only_when_disabled ... ok
+test config::tests::flagship_section_switches_the_control_plane_off_and_absent_keeps_it_on ... ok
+test callback::tests::deliver_skips_observational_kinds ... ok
+test callback::tests::take_removes_the_registration_once ... ok
+test callback::tests::register_refuses_bad_urls_and_replaces_per_seat ... ok
+test callback::tests::urls_parse_into_host_port_path ... ok
+test callback::tests::a_dead_endpoint_is_recorded_as_failed_and_not_retried ... ok
+test callback::tests::a_non_2xx_answer_is_a_failure_with_its_status ... ok
+test callback::tests::deliver_posts_the_verdict_once_and_records_sent ... ok
+
+## rustfmt --check on the new module
+callback.rs: clean
+
+## clippy hits in CLI-002 files (cargo clippy -p scheduler -p fleetd-core -p store -p fleetd --all-targets)
+clippy rc=0 (pre-existing repo-wide hits are not gated; see docs)
+callback.rs: 0 hits
+config.rs (lines 230-300, 545-590 = CLI-002 code/tests): 0 hits
+src/main.rs split_callback_flag/agent gate/callback arm (lines 810-834, 919-937, 1514-1524, 2941-2960): 0 hits

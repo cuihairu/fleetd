@@ -4,6 +4,7 @@
 #[cfg(target_os = "windows")]
 pub mod afunix_win;
 pub mod attach;
+pub mod callback;
 pub mod events;
 pub mod gateway;
 pub mod headless;

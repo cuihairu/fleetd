@@ -24,6 +24,12 @@ observes every machine it owns.
   GitHub Actions schedule, not by the scheduler.
 - **MCP face**: `fleetd mcp` exposes dispatch/review/memory tools to coding
   agents over stdio.
+- **Dispatch callbacks**: `dispatch` / `dispatch-file` / `seat fire` take
+  `--callback <url>`; when the seat's next terminal event is ingested, the
+  verdict is POSTed there once as JSON (`fleetd callback` lists pending ones).
+- **Pure control plane**: `fleetd serve --no-agent` (or `FLEETD_NO_AGENT=1`,
+  or `[flagship] agent_enabled = false`) keeps this box scheduling only —
+  dispatch skips its own host entry and `fleetd agent` does not start.
 
 ## Quick start
 
@@ -32,6 +38,7 @@ cargo build --release
 ./target/release/fleetd serve --http  # UDS socket + TCP 127.0.0.1:3790
 ./target/release/fleetd seat list      # see seats
 ./target/release/fleetd dispatch-file task.md repo-name
+./target/release/fleetd dispatch-file task.md repo-name --callback http://127.0.0.1:8080/done  # optional: one POST when the seat stops
 ./target/release/fleetd seat send kode "continue with task 3"
 ```
 
