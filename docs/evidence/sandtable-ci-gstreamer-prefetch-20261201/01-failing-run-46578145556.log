@@ -1,0 +1,20 @@
+# sandtable 桌面安装包 run 46578145556 (job j1796101056sandtable), snapshot 2026-12-01T05:43:11Z
+url: https://github.com/cuihairu/sandtable/actions/runs/46578145556
+title: 桌面安装包  event: schedule  sha: ec628db1b5c3844a35eae9e4ffbc9410b6be1856  created: 2026-12-01T04:46:25Z  attempts: 2
+
+## attempt 1 jobs
+success	gate	2026-12-01T04:46:28Z	2026-12-01T04:46:31Z
+failure	ubuntu-24.04	2026-12-01T04:46:33Z	2026-12-01T04:49:47Z
+success	windows-2025	2026-12-01T04:46:33Z	2026-12-01T04:53:32Z
+success	macos-15	2026-12-01T04:46:34Z	2026-12-01T04:51:20Z
+success	headless CLI (linux-x64)	2026-12-01T04:46:33Z	2026-12-01T04:47:15Z
+skipped	nightly-release	2026-12-01T04:53:32Z	2026-12-01T04:53:32Z
+
+## failing step log (ubuntu-24.04 job 142405740035, attempt 1), error lines
+ubuntu-24.04	构建安装包	2026-12-01T04:49:46.0224362Z     Finished `release` profile [optimized] target(s) in 1m 14s
+ubuntu-24.04	构建安装包	2026-12-01T04:49:46.1775604Z     Bundling sandtable_0.1.0_amd64.deb (/home/runner/work/sandtable/sandtable/target/release/bundle/deb/sandtable_0.1.0_amd64.deb)
+ubuntu-24.04	构建安装包	2026-12-01T04:49:46.2029061Z  Downloading https://github.com/tauri-apps/tauri-gstreamer-plugin/releases/download/gst-plugin-tauri-v0.0.2/libgsttauriasset-x86_64.so
+ubuntu-24.04	构建安装包	2026-12-01T04:49:46.2222526Z         Info validating hash
+ubuntu-24.04	构建安装包	2026-12-01T04:49:46.2259736Z failed to bundle project: Failed to copy the asset GStreamer plugin: failed to download libgsttauriasset-x86_64.so: hash mismatch of downloaded file
+ubuntu-24.04	构建安装包	2026-12-01T04:49:46.2261796Z        Error failed to bundle project: Failed to copy the asset GStreamer plugin: failed to download libgsttauriasset-x86_64.so: hash mismatch of downloaded file
+ubuntu-24.04	构建安装包	2026-12-01T04:49:46.2324311Z ##[error]Command "tauri ["build","--bundles","deb,rpm","--features","custom-protocol"]" failed with exit code 1

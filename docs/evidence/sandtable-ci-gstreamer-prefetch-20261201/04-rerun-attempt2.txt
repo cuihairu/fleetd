@@ -1,0 +1,23 @@
+# Rerun of the failed job on the same commit (no code change) -> green
+
+command: gh run rerun 46578145556 --repo cuihairu/sandtable --failed   (attempt 2)
+run 46578145556: attempt=2 status=completed conclusion=success head=ec628db1b5c3 event=schedule updated=2026-12-01T05:40:10Z
+
+attempt 1 jobs (from 01-*.log): gate success | ubuntu-24.04 FAILURE 04:46:33Z -> 04:49:47Z | windows-2025 success | macos-15 success | headless CLI success | nightly-release skipped
+
+attempt 2 jobs:
+  success	2026-12-01T05:36:05Z -> 2026-12-01T05:39:40Z	ubuntu-24.04
+  success	2026-12-01T04:46:28Z -> 2026-12-01T04:46:31Z	gate
+  success	2026-12-01T04:46:34Z -> 2026-12-01T04:51:20Z	macos-15
+  success	2026-12-01T04:46:33Z -> 2026-12-01T04:53:32Z	windows-2025
+  success	2026-12-01T04:46:33Z -> 2026-12-01T04:47:15Z	headless CLI (linux-x64)
+  success	2026-12-01T05:39:44Z -> 2026-12-01T05:40:09Z	nightly-release
+
+attempt 2 ubuntu-24.04 (job 142425727560) bundle step, GStreamer plugin lines:
+1647:ubuntu-24.04	构建 wasm pkg(release)	2026-12-01T05:37:19.2230509Z ^[[1m^[[92m    Finished^[[0m `release` profile [optimized] target(s) in 5.95s
+1744:ubuntu-24.04	构建安装包	2026-12-01T05:39:05.7551283Z ^[[1m^[[92m    Finished^[[0m `release` profile [optimized] target(s) in 1m 21s
+1747:ubuntu-24.04	构建安装包	2026-12-01T05:39:06.2725621Z     Bundling sandtable_0.1.0_amd64.deb (/home/runner/work/sandtable/sandtable/target/release/bundle/deb/sandtable_0.1.0_amd64.deb)
+1748:ubuntu-24.04	构建安装包	2026-12-01T05:39:06.2937198Z  Downloading https://github.com/tauri-apps/tauri-gstreamer-plugin/releases/download/gst-plugin-tauri-v0.0.2/libgsttauriasset-x86_64.so
+1751:ubuntu-24.04	构建安装包	2026-12-01T05:39:08.6860174Z     Bundling sandtable-0.1.0-1.x86_64.rpm (/home/runner/work/sandtable/sandtable/target/release/bundle/rpm/sandtable-0.1.0-1.x86_64.rpm)
+1752:ubuntu-24.04	构建安装包	2026-12-01T05:39:11.1593307Z     Finished 2 bundles at:
+1806:ubuntu-24.04	上传安装包制品	2026-12-01T05:39:13.9404931Z Finished uploading artifact content to blob storage!

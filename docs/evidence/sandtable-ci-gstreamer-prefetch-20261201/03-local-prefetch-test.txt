@@ -1,0 +1,63 @@
+# Local test of the prefetch step script (2026-12-01, this machine, x86_64)
+
+script = the step's run: block extracted verbatim from desktop-package.yml@254f5c9
+  awk '/- name: 预取 GStreamer asset 插件/{f=1} f&&/run: \|/{g=1;next} g&&/^      # shell/{exit} g{sub(/^          /,""); print}'
+
+## case 1: happy path (real download, XDG_CACHE_HOME=/tmp/pf-ok)
+/tmp/pf-ok/tauri/gstreamer-1.0/x86_64/libgsttauriasset.so: OK
+asset plugin cached at /tmp/pf-ok/tauri/gstreamer-1.0/x86_64/libgsttauriasset.so
+rc=0
+ls:
+total 192
+-rw-rw-r-- 1 cui cui 194696 Dec  1 13:45 libgsttauriasset.so
+sha256 of cached file:
+7e94585bd146e20022df4fee574f10967840bae9ded3b5099a13b182cdb0d2f8  /tmp/pf-ok/tauri/gstreamer-1.0/x86_64/libgsttauriasset.so
+
+## case 2: failure path (hash replaced by all-zero -> download ok, verify fails every attempt)
+4:  x86_64) hash=0000000000000000000000000000000000000000000000000000000000000000 ;;
+/tmp/pf-bad/tauri/gstreamer-1.0/x86_64/libgsttauriasset.so: FAILED
+sha256sum: WARNING: 1 computed checksum did NOT match
+asset plugin attempt 1 failed; retrying
+/tmp/pf-bad/tauri/gstreamer-1.0/x86_64/libgsttauriasset.so: FAILED
+sha256sum: WARNING: 1 computed checksum did NOT match
+asset plugin attempt 2 failed; retrying
+/tmp/pf-bad/tauri/gstreamer-1.0/x86_64/libgsttauriasset.so: FAILED
+sha256sum: WARNING: 1 computed checksum did NOT match
+::warning::asset plugin prefetch failed, leaving the download to the bundler
+rc=0
+file left behind? no
+
+## case 3: unsupported arch (uname shim -> s390x)
+no prebuilt asset plugin for s390x, skipping
+rc=0
+cache dir created? no
+
+## actionlint (/home/cui/go/bin/actionlint)
+at 254f5c9:
+../sandtable/.github/workflows/desktop-package.yml:347:9: shellcheck reported issue in this script: SC2012:info:13:7: Use find instead of ls to better handle non-alphanumeric filenames [shellcheck]
+    |
+347 |         run: |
+    |         ^~~~
+../sandtable/.github/workflows/desktop-package.yml:347:9: shellcheck reported issue in this script: SC2012:info:2:7: Use find instead of ls to better handle non-alphanumeric filenames [shellcheck]
+    |
+347 |         run: |
+    |         ^~~~
+../sandtable/.github/workflows/desktop-package.yml:377:9: shellcheck reported issue in this script: SC2012:info:2:7: Use find instead of ls to better handle non-alphanumeric filenames [shellcheck]
+    |
+377 |         run: |
+    |         ^~~~
+rc=1
+at ec628db1 (before):
+<stdin>:315:9: shellcheck reported issue in this script: SC2012:info:13:7: Use find instead of ls to better handle non-alphanumeric filenames [shellcheck]
+    |
+315 |         run: |
+    |         ^~~~
+<stdin>:315:9: shellcheck reported issue in this script: SC2012:info:2:7: Use find instead of ls to better handle non-alphanumeric filenames [shellcheck]
+    |
+315 |         run: |
+    |         ^~~~
+<stdin>:345:9: shellcheck reported issue in this script: SC2012:info:2:7: Use find instead of ls to better handle non-alphanumeric filenames [shellcheck]
+    |
+345 |         run: |
+    |         ^~~~
+rc=1

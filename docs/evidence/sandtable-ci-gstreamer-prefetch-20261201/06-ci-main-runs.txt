@@ -1,0 +1,47 @@
+# ci.yml (push-triggered main CI) on sandtable main for the two commits of this job -- not part of the task, recorded for attribution
+
+history (gh api …/actions/workflows/ci.yml/runs?branch=main&per_page=12&status=failure): the 'test' job has been red on every push since 18d38fd0 (2026-11-28):
+  2026-12-01T05:58:00Z 3bbb4eba run 46586828665 ci: correct dispatch comment in desktop package workflow, lo
+  2026-12-01T03:29:44Z ec628db1 run 46568922964 fix CI: resume-proof doc comments after english translation;
+  2026-11-28T16:10:39Z 18d38fd0 run 46163734288 docs: translate chinese comments to english
+  2026-11-13T03:47:07Z c2389e49 run 43361235935 docs: record codex deep-audit findings
+
+== run 46584929292
+  head=254f5c9b attempt=2 status=completed conclusion=cancelled created=2026-12-01T05:42:33Z
+  cancelled	142434188956	2026-12-01T05:56:57Z -> 2026-12-01T05:58:04Z	桌面无头冒烟(启动链)
+  success	142434191018	2026-12-01T05:42:36Z -> 2026-12-01T05:44:15Z	Web 构建(wasm + 前端)
+  failure	142434191700	2026-12-01T05:42:36Z -> 2026-12-01T05:43:59Z	test
+== run 46586828665
+  head=3bbb4eba attempt=1 status=completed conclusion=failure created=2026-12-01T05:58:00Z
+  success	142434686143	2026-12-01T05:58:07Z -> 2026-12-01T05:59:28Z	Web 构建(wasm + 前端)
+  success	142434686236	2026-12-01T05:58:06Z -> 2026-12-01T06:01:45Z	桌面无头冒烟(启动链)
+  failure	142434686370	2026-12-01T05:58:07Z -> 2026-12-01T05:59:34Z	test
+
+'test' job 142428375331 (254f5c9): failing step = Clippy; the two errors (identical on ec628db1 job 142374873578, Clippy step; xlsx.rs unchanged since 18d38fd0, the first red):
+  2026-12-01T05:43:56.5505252Z error: doc list item without indentation
+  2026-12-01T05:43:56.5524628Z   --> crates/sandtable-cli/src/xlsx.rs:21:5
+  2026-12-01T05:43:56.5716298Z error: doc list item without indentation
+  2026-12-01T05:43:56.5717000Z   --> crates/sandtable-cli/src/xlsx.rs:22:5
+  2026-12-01T05:43:56.5765207Z error: could not compile `sandtable-cli` (lib) due to 2 previous errors
+  (not touched here: crates/sandtable-cli/src/xlsx.rs is a sibling seat's uncommitted working-tree change in the local checkout;
+   that change replaces '+ row number' with 'and row number', i.e. removes the nested list marker clippy complains about)
+
+'桌面无头冒烟(启动链)' job 142428375730 (254f5c9): failed in step 安装 wasm-pack(官方预编译) -- transient GitHub release asset download error:
+  1753:2026-12-01T05:44:04.8613192Z curl: (22) The requested URL returned error: 618
+  1754:2026-12-01T05:44:04.8639891Z wasm-pack-init: failed to download https://github.com/rustwasm/wasm-pack/releases/download/v0.13.1/wasm-pack-v0.13.1-x86_64-unknown-linux-musl.tar.gz
+  -> rerun of that single job (gh run rerun 46584929292 --job 142428375730) was cancelled by the concurrency group when 3bbb4eb was pushed;
+     the same job on 3bbb4eb (142434686236) passed:
+    success	Set up job
+    success	Run actions/checkout@v7.0.1
+    success	Run dtolnay/rust-toolchain@stable
+    success	Run Swatinem/rust-cache@v2.9.3
+    success	Run actions/setup-node@v7.1.0
+    success	安装桌面依赖与冒烟工具
+    success	安装 wasm-pack(官方预编译)
+    success	构建 wasm pkg(dev,smoke 不走 wasm 路径,类型与打包够用)
+    success	前端产物(npm run build)
+    success	无头冒烟(构建 + Xvfb 拉起 + 截屏判定)
+    success	Post Run actions/setup-node@v7.1.0
+    success	Post Run Swatinem/rust-cache@v2.9.3
+    success	Post Run actions/checkout@v7.0.1
+    success	Complete job

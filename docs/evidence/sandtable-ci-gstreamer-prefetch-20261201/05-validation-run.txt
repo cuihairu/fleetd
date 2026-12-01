@@ -1,0 +1,98 @@
+# Validation run of the fix (workflow_dispatch on sandtable main 254f5c9, nightly=false)
+
+https://github.com/cuihairu/sandtable/actions/runs/46584963620
+run 46584963620: event=workflow_dispatch status=completed conclusion=success head=254f5c9b5e8b attempt=1 created=2026-12-01T05:42:50Z updated=2026-12-01T05:50:02Z title=桌面安装包
+
+jobs:
+  success	2026-12-01T05:42:55Z -> 2026-12-01T05:49:47Z	windows-2025	(job 142428498123)
+  success	2026-12-01T05:42:54Z -> 2026-12-01T05:43:41Z	headless CLI (linux-x64)	(job 142428498365)
+  success	2026-12-01T05:42:54Z -> 2026-12-01T05:47:51Z	macos-15	(job 142428498409)
+  success	2026-12-01T05:42:53Z -> 2026-12-01T05:46:28Z	ubuntu-24.04	(job 142428498470)
+  skipped	2026-12-01T05:42:52Z -> 2026-12-01T05:42:52Z	gate	(job 142428499256)
+  success	2026-12-01T05:49:49Z -> 2026-12-01T05:50:02Z	nightly-release	(job 142431342451)
+
+ubuntu-24.04 (job 142428498470), step timings:
+  success	2026-12-01T05:42:54Z -> 2026-12-01T05:42:56Z	Set up job
+  success	2026-12-01T05:42:56Z -> 2026-12-01T05:42:57Z	Run actions/checkout@v7.0.1
+  success	2026-12-01T05:42:57Z -> 2026-12-01T05:43:07Z	Run dtolnay/rust-toolchain@stable
+  success	2026-12-01T05:43:07Z -> 2026-12-01T05:43:19Z	Run Swatinem/rust-cache@v2.9.3
+  success	2026-12-01T05:43:19Z -> 2026-12-01T05:43:24Z	Run actions/setup-node@v7.1.0
+  success	2026-12-01T05:43:24Z -> 2026-12-01T05:43:59Z	安装 Linux 桌面依赖
+  success	2026-12-01T05:43:59Z -> 2026-12-01T05:43:59Z	预取 GStreamer asset 插件(bundler 缓存)
+  success	2026-12-01T05:43:59Z -> 2026-12-01T05:43:59Z	安装 wasm-pack(官方预编译)
+  success	2026-12-01T05:43:59Z -> 2026-12-01T05:44:23Z	构建 wasm pkg(release)
+  success	2026-12-01T05:44:23Z -> 2026-12-01T05:44:34Z	前端产物(npm run build)
+  success	2026-12-01T05:44:34Z -> 2026-12-01T05:46:00Z	构建安装包
+  success	2026-12-01T05:46:00Z -> 2026-12-01T05:46:02Z	上传安装包制品
+  skipped	2026-12-01T05:46:02Z -> 2026-12-01T05:46:02Z	启动冒烟(裸产物 20s 进程存活)
+  skipped	2026-12-01T05:46:02Z -> 2026-12-01T05:46:02Z	启动冒烟(裸产物 20s 进程存活)
+  skipped	2026-12-01T05:46:02Z -> 2026-12-01T05:46:02Z	安装包冒烟(安装后 20s 进程存活)
+  skipped	2026-12-01T05:46:02Z -> 2026-12-01T05:46:02Z	安装包冒烟(安装后 20s 进程存活)
+  success	2026-12-01T05:46:02Z -> 2026-12-01T05:46:26Z	安装包冒烟(安装后 20s 进程存活)
+  success	2026-12-01T05:46:26Z -> 2026-12-01T05:46:26Z	Post Run actions/setup-node@v7.1.0
+  success	2026-12-01T05:46:26Z -> 2026-12-01T05:46:26Z	Post Run Swatinem/rust-cache@v2.9.3
+  success	2026-12-01T05:46:26Z -> 2026-12-01T05:46:26Z	Post Run actions/checkout@v7.0.1
+  success	2026-12-01T05:46:26Z -> 2026-12-01T05:46:26Z	Complete job
+
+ubuntu-24.04 log (raw, via /actions/jobs/<id>/logs): the prefetch step
+  (script echo lines 1608-1636 omitted; output:)
+  2026-12-01T05:43:59.4621439Z /home/runner/.cache/tauri/gstreamer-1.0/x86_64/libgsttauriasset.so: OK
+  2026-12-01T05:43:59.4623764Z asset plugin cached at /home/runner/.cache/tauri/gstreamer-1.0/x86_64/libgsttauriasset.so
+  2026-12-01T05:43:59.4650265Z ##[group]Run set -e
+  2026-12-01T05:43:59.4650492Z set -e
+
+ubuntu-24.04 log: bundler output from the tauri-action step (line 1742) onward.
+  No "Downloading ...libgsttauriasset" line: the bundler found the pre-seeded file and skipped its own download.
+  (attempt 2 of the failed run, same bundler, no cache: Downloading at 05:39:06.29Z, rpm bundling at 05:39:08.68Z.)
+  2026-12-01T05:45:55.4238871Z     Bundling sandtable_0.1.0_amd64.deb (/home/runner/work/sandtable/sandtable/target/release/bundle/deb/sandtable_0.1.0_amd64.deb)
+  2026-12-01T05:45:57.6932996Z     Bundling sandtable-0.1.0-1.x86_64.rpm (/home/runner/work/sandtable/sandtable/target/release/bundle/rpm/sandtable-0.1.0-1.x86_64.rpm)
+  2026-12-01T05:46:00.0357911Z     Finished 2 bundles at:
+  grep -c 'Downloading' in that step: 0
+
+ubuntu-24.04 log: installed-package smoke (deb)
+  2026-12-01T05:46:02.8396042Z installing target/release/bundle/deb/sandtable_0.1.0_amd64.deb (package sandtable)
+  2026-12-01T05:46:06.2370308Z running installed /usr/bin/sandtable-desktop
+  2026-12-01T05:46:26.2387512Z installed app alive after 20s, pid=6412; killing
+
+windows-2025 (job 142428498123) / macos-15 (job 142428498409): bundles + smoke result lines
+  job 142428498123:
+    2026-12-01T05:48:34.1908820Z     Finished 2 bundles at:
+    2026-12-01T05:48:58.2134256Z raw binary alive after 20s, pid=9000; killing
+    2026-12-01T05:49:21.2472210Z installed app alive after 20s, pid=6292; killing
+    2026-12-01T05:49:43.4008663Z msi-installed app alive after 20s, pid=2008; killing
+  job 142428498409:
+    2026-12-01T05:46:32.0333620Z     Bundling sandtable.app (/Users/runner/work/sandtable/sandtable/target/release/bundle/macos/sandtable.app)
+    2026-12-01T05:46:32.1346950Z     Bundling sandtable_0.1.0_aarch64.dmg (/Users/runner/work/sandtable/sandtable/target/release/bundle/dmg/sandtable_0.1.0_aarch64.dmg)
+    2026-12-01T05:46:56.1986400Z     Finished 2 bundles at:
+    2026-12-01T05:47:23.4366300Z raw binary alive after 20s, pid=5790; killing
+    2026-12-01T05:47:44.8298940Z installed app alive after 20s, pid=6206; killing
+
+nightly-release (job 142431342451): published the rolling nightly at 254f5c9 (prerelease, --latest=false)
+  2026-12-01T05:49:53.7550483Z shell: /usr/bin/bash -e {0}
+  2026-12-01T05:49:53.7550850Z env:
+  2026-12-01T05:49:53.7554184Z   GH_TOKEN: ***
+  2026-12-01T05:49:53.7554510Z   GH_REPO: cuihairu/sandtable
+  2026-12-01T05:49:53.7554840Z ##[endgroup]
+  2026-12-01T05:49:53.7659631Z dist/dmg/sandtable_0.1.0_aarch64.dmg
+  2026-12-01T05:49:53.7660119Z dist/deb/sandtable_0.1.0_amd64.deb
+  2026-12-01T05:49:53.7660532Z dist/sandtable-cli-linux-x64-254f5c9b.tar.gz
+  2026-12-01T05:49:53.7660943Z dist/msi/sandtable_0.1.0_x64_en-US.msi
+  2026-12-01T05:49:53.7661328Z dist/nsis/sandtable_0.1.0_x64-setup.exe
+  2026-12-01T05:49:53.7661953Z dist/rpm/sandtable-0.1.0-1.x86_64.rpm
+  2026-12-01T05:49:59.1024129Z https://github.com/cuihairu/sandtable/releases/tag/nightly
+  2026-12-01T05:50:00.5133444Z {"ref":"refs/tags/nightly","node_id":"REF_kwDOU-qxMbFyZWZzL3RhZ3MvbmlnaHRseQ","url":"https://api.github.com/repos/cuihairu/sandtable/git/refs/tags/nightly","object":{"sha"
+  2026-12-01T05:50:01.1150304Z https://github.com/cuihairu/sandtable/releases/tag/nightly
+  2026-12-01T05:50:01.1178783Z nightly release published at commit 254f5c9b
+  2026-12-01T05:50:01.1271092Z Cleaning up orphan processes
+
+rolling nightly release after the run (gh release view nightly --repo cuihairu/sandtable):
+  tag=nightly name=nightly 254f5c9b prerelease=true draft=false target=254f5c9b5e8b first_published=2026-10-21T16:45:42Z
+  asset	sandtable-0.1.0-1.x86_64.rpm	33534622
+  asset	sandtable-cli-linux-x64-254f5c9b.tar.gz	1808527
+  asset	sandtable_0.1.0_aarch64.dmg	30056798
+  asset	sandtable_0.1.0_amd64.deb	33529078
+  asset	sandtable_0.1.0_x64-setup.exe	19334264
+  asset	sandtable_0.1.0_x64_en-US.msi	24530944
+  (no version tag / formal release was created: tags are only nightly; releases are only nightly)
+  release	nightly	prerelease=true	draft=false	2026-10-21T16:45:42Z
+  tag	nightly	254f5c9b5e8b
