@@ -1,0 +1,6 @@
+run=https://github.com/cuihairu/fleetd/actions/runs/46707426715 head=785e2d7 event=push conclusion=success
+success	Build flagship + tray (native msvc)
+success	Test (windows runner, embedded python included)
+skipped	Failed tests (annotations + job summary)
+success	Upload flagship exes
+skipped	Publish nightly

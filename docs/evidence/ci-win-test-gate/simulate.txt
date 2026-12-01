@@ -1,0 +1,28 @@
+# actionlint .github/workflows/windows.yml
+clean
+# simulated failing target/test.log
+test menu_plan_lists_five_rows ... ok
+test socket_path_follows_the_userprofile_rule ... FAILED
+
+failures:
+
+---- socket_path_follows_the_userprofile_rule stdout ----
+thread 'socket_path_follows_the_userprofile_rule' panicked at 'assertion failed'
+
+failures:
+    socket_path_follows_the_userprofile_rule
+test result: FAILED. 1 failed; 12 passed; 0 ignored; 0 measured; 0 filtered out
+
+# step body run as on the runner (bash --noprofile --norc -eo pipefail), GITHUB_STEP_SUMMARY=summary.md; rc=0
+stdout:
+::error title=windows test failed::test socket_path_follows_the_userprofile_rule ... FAILED
+summary.md:
+## windows tests: FAILED
+```
+test socket_path_follows_the_userprofile_rule ... FAILED
+test result: FAILED. 1 failed; 12 passed; 0 ignored; 0 measured; 0 filtered out
+```
+
+# exit code through tee: sh -c 'echo out; echo err >&2; exit 101' 2>&1 | tee target/test2.log  -> rc=101, test2.log holds both streams:
+out
+err
