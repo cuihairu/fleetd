@@ -89,12 +89,23 @@ pub fn transition(prev: Option<&str>, up: bool) -> Option<&'static str> {
     }
 }
 
+/// The port the local face answers on: `[serve] bind`'s port when the
+/// config names one, else the default (CONFIG-URL-001). A `--port` on
+/// serve's own command line is invisible here — `infra-check` runs as its
+/// own process and only the config file is shared.
+pub fn local_face_port(bind: Option<&str>) -> u16 {
+    bind.and_then(fleetd_core::config::parse_bind)
+        .map(|(_, p)| p)
+        .unwrap_or(fleetd_core::config::DEFAULT_PORT)
+}
+
 /// Run one probe against one host. Bounded: TCP 3 s, ssh connect timeout 8 s.
-pub fn probe_host(host: &InfraHost) -> bool {
+/// `local_port` is this box's own HTTP face (see [`local_face_port`]).
+pub fn probe_host(host: &InfraHost, local_port: u16) -> bool {
     match host.kind {
         ProbeKind::LocalPort => {
-            // Flagship HTTP face on loopback 3790 (FLEETD-SERVE-001).
-            let addr = SocketAddr::from(([127, 0, 0, 1], 3790));
+            // Flagship HTTP face on loopback (FLEETD-SERVE-001).
+            let addr = SocketAddr::from(([127, 0, 0, 1], local_port));
             TcpStream::connect_timeout(&addr, TCP_TIMEOUT).is_ok()
                 // Facility plane part 2: the tmux server process alive. The
                 // server's comm is "tmux: server" (not "tmux"), so match it
@@ -151,8 +162,12 @@ fn load_state(path: &std::path::Path) -> std::collections::HashMap<String, Strin
 pub fn check_round(path: &std::path::Path) -> Result<Vec<(String, String)>> {
     let mut state = load_state(path);
     let mut written = Vec::new();
+    let bind = fleetd_core::config::FleetConfig::load(None)
+        .ok()
+        .and_then(|c| c.serve.bind);
+    let local_port = local_face_port(bind.as_deref());
     for host in REGISTERED_HOSTS {
-        let up = probe_host(host);
+        let up = probe_host(host, local_port);
         let event = transition(state.get(host.name).map(String::as_str), up);
         if let Some(kind) = event {
             let note = if up { "up" } else { "down" };
@@ -206,5 +221,16 @@ mod tests {
     fn registered_hosts_cover_the_spec_list() {
         let names: Vec<_> = REGISTERED_HOSTS.iter().map(|h| h.name).collect();
         assert_eq!(names, vec!["local", "work-runner", "imac"]);
+    }
+
+    #[test]
+    fn local_face_port_follows_the_config_and_falls_back_to_the_default() {
+        use fleetd_core::config::DEFAULT_PORT;
+        assert_eq!(local_face_port(Some("0.0.0.0:3790")), DEFAULT_PORT);
+        assert_eq!(local_face_port(Some("127.0.0.1:4000")), 4000);
+        // No config (a ship), or one that does not parse: the default.
+        assert_eq!(local_face_port(None), DEFAULT_PORT);
+        assert_eq!(local_face_port(Some("0.0.0.0")), DEFAULT_PORT);
+        assert_eq!(local_face_port(Some("junk")), DEFAULT_PORT);
     }
 }

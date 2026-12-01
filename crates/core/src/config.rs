@@ -67,6 +67,20 @@ impl Host {
     }
 }
 
+/// The one place the fleet's HTTP port is named (CONFIG-URL-001). Serve
+/// listens here unless `--port` / `--bind` / `[serve] bind` say otherwise;
+/// the loopback self-probe, the Windows service args and the relaunch
+/// script read this instead of spelling the number again.
+pub const DEFAULT_PORT: u16 = 3790;
+
+/// `"host:port"` as written in `[serve] bind` and `--bind`, or None when
+/// there is no numeric port after the last colon (an IPv6 literal needs
+/// brackets, as everywhere else).
+pub fn parse_bind(b: &str) -> Option<(String, u16)> {
+    b.rsplit_once(':')
+        .and_then(|(h, p)| p.parse::<u16>().ok().map(|p| (h.to_string(), p)))
+}
+
 /// `[serve]` section — the flagship's listen face (FLEETD-DASHBOARD-001).
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct ServeCfg {
@@ -513,5 +527,18 @@ tags = ["desktop"]
         assert_eq!(ws[0].name, "w1");
         assert!(ws[0].has_executor("shell"));
         assert_eq!(ws[0].max_concurrent(), 10);
+    }
+
+    #[test]
+    fn parse_bind_reads_host_port_and_refuses_the_rest() {
+        assert_eq!(
+            parse_bind("0.0.0.0:3790"),
+            Some(("0.0.0.0".to_string(), DEFAULT_PORT))
+        );
+        assert_eq!(parse_bind("[::]:4000"), Some(("[::]".to_string(), 4000)));
+        assert_eq!(parse_bind("127.0.0.1"), None);
+        assert_eq!(parse_bind("host:port"), None);
+        assert_eq!(parse_bind(":70000"), None);
+        assert_eq!(parse_bind(""), None);
     }
 }

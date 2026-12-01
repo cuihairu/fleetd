@@ -3792,14 +3792,10 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
         Ok(false) => {}
         Err(e) => eprintln!("fleetd serve: queue corruption probe skipped: {e:#}"),
     }
-    let mut port: u16 = 3790;
+    let mut port: u16 = fleetd_core::config::DEFAULT_PORT;
     let mut bind = "127.0.0.1".to_string();
-    let parse_bind = |b: &str| -> Option<(String, u16)> {
-        b.rsplit_once(':')
-            .and_then(|(h, p)| p.parse::<u16>().ok().map(|p| (h.to_string(), p)))
-    };
     match FleetConfig::load(None).ok().and_then(|c| c.serve.bind) {
-        Some(b) => match parse_bind(&b) {
+        Some(b) => match fleetd_core::config::parse_bind(&b) {
             Some((h, p)) => {
                 bind = h;
                 port = p;
@@ -3821,7 +3817,7 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
         bind = "0.0.0.0".to_string();
     }
     if let Some(b) = flag("--bind") {
-        match parse_bind(b) {
+        match fleetd_core::config::parse_bind(b) {
             Some((h, p)) => {
                 bind = h;
                 port = p;
@@ -4061,7 +4057,7 @@ pub fn run_serve_from_service() -> anyhow::Result<()> {
         "fleetd".to_string(),
         "serve".to_string(),
         "--port".to_string(),
-        "3790".to_string(),
+        fleetd_core::config::DEFAULT_PORT.to_string(),
     ];
     run_serve_cli(&args)
 }
@@ -4077,6 +4073,26 @@ mod tests {
 
     fn argv(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test]
+    fn tray_default_port_mirrors_the_core_constant() {
+        // The tray is dependency-free on purpose, so it cannot import the
+        // constant; the source text is pinned instead (include_str! is
+        // relative to this file, so the check needs no working directory).
+        let tray_src = include_str!("../crates/tray/src/board.rs");
+        let needle = format!(
+            "pub const DEFAULT_PORT: u16 = {};",
+            fleetd_core::config::DEFAULT_PORT
+        );
+        assert!(
+            tray_src.contains(&needle),
+            "tray DEFAULT_PORT drifted from fleetd_core::config::DEFAULT_PORT; want `{needle}`"
+        );
+        assert!(
+            !tray_src.contains("DEFAULT_FLAGSHIP"),
+            "a flagship address belongs in dashboard.conf / FLEETD_FLAGSHIP_URL, not in the tray source"
+        );
     }
 
     #[test]

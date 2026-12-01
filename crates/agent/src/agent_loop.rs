@@ -60,7 +60,7 @@ pub fn load_from(
         flagship: flagship_field
             .or_else(|| saved.as_ref().map(|c| c.flagship.clone()))
             .context(
-                "flagship url required (first run): fleetd agent --flagship http://host:3790",
+                "flagship url required (first run): fleetd agent --flagship http://<flagship>:<port>",
             )?,
         token: token
             .map(String::from)

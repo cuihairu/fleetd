@@ -2,10 +2,11 @@
 //! Windows menu handlers and the cross-platform unit tests: the tray stays
 //! dependency-free, and the URL shape stays aligned with DASH-3a.
 
-/// Serve's default TCP face (the same constant serve itself uses).
+/// Serve's default TCP face. Mirrors `fleetd_core::config::DEFAULT_PORT`
+/// by hand on purpose: the tray is dependency-free (core would drag iroh,
+/// tokio and rusqlite into a Windows tray), and the bin crate pins the
+/// two equal at compile time.
 pub const DEFAULT_PORT: u16 = 3790;
-/// The flagship board address the Windows seats reach from their LAN.
-pub const DEFAULT_FLAGSHIP: &str = "http://192.168.5.188:3790";
 
 /// `key=value` lines from %USERPROFILE%\.fleetd\dashboard.conf — the whole
 /// override surface (flagship=…, local_port=…). No UI, no toml dependency.
@@ -58,9 +59,27 @@ pub fn board_urls(flagship: &str, local_port: u16) -> (String, String) {
     )
 }
 
+/// The flagship board address, in order: `FLEETD_FLAGSHIP_URL` (the same
+/// variable the ship-side iroh liveness loop dials — one name for "where
+/// the flagship is"), then `flagship=` from dashboard.conf, else this
+/// machine: the default deployment is the flagship itself, so loopback is
+/// the honest fallback. A ship's tray says so in dashboard.conf or the
+/// environment; no fleet address lives in this file.
+pub fn resolve_flagship(env: Option<&str>, conf: Option<&str>) -> String {
+    fn http_only(s: &str) -> Option<&str> {
+        let s = s.trim();
+        (s.starts_with("http://") || s.starts_with("https://")).then_some(s)
+    }
+    env.and_then(http_only)
+        .or_else(|| conf.and_then(http_only))
+        .map(|s| s.trim_end_matches('/').to_string())
+        .unwrap_or_else(|| format!("http://127.0.0.1:{DEFAULT_PORT}"))
+}
+
 pub fn resolve_urls() -> (String, String) {
     let (flagship, local_port) = read_dashboard_conf();
-    let flagship = flagship.unwrap_or_else(|| DEFAULT_FLAGSHIP.to_string());
+    let env = std::env::var("FLEETD_FLAGSHIP_URL").ok();
+    let flagship = resolve_flagship(env.as_deref(), flagship.as_deref());
     let local_port = local_port.unwrap_or(DEFAULT_PORT);
     board_urls(&flagship, local_port)
 }
@@ -71,11 +90,34 @@ mod tests {
 
     #[test]
     fn board_urls_bare_roots_no_params() {
-        let (local, global) = board_urls("http://192.168.5.188:3790", 3790);
+        let (local, global) = board_urls("http://192.0.2.10:3790", 3790);
         assert_eq!(local, "http://127.0.0.1:3790/");
-        assert_eq!(global, "http://192.168.5.188:3790/");
+        assert_eq!(global, "http://192.0.2.10:3790/");
         let (local, _) = board_urls("http://fleet:3790", 4000);
         assert_eq!(local, "http://127.0.0.1:4000/");
+    }
+
+    #[test]
+    fn flagship_comes_from_env_then_conf_then_loopback() {
+        let d = format!("http://127.0.0.1:{DEFAULT_PORT}");
+        assert_eq!(resolve_flagship(None, None), d);
+        assert_eq!(resolve_flagship(Some("  "), Some("  ")), d);
+        // dashboard.conf speaks when the environment is silent.
+        assert_eq!(
+            resolve_flagship(None, Some("http://192.0.2.10:3790/")),
+            "http://192.0.2.10:3790"
+        );
+        // The environment wins over the file; trailing slashes fold to one root.
+        assert_eq!(
+            resolve_flagship(
+                Some("https://board.example:8443///"),
+                Some("http://192.0.2.10:3790")
+            ),
+            "https://board.example:8443"
+        );
+        // Anything that is not an http(s) URL is ignored, never opened.
+        assert_eq!(resolve_flagship(Some("ftp://bad"), None), d);
+        assert_eq!(resolve_flagship(None, Some("junk")), d);
     }
 
     #[test]

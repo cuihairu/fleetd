@@ -422,12 +422,13 @@ pub fn system_stdlib_dir() -> Option<String> {
 /// journald unit to read them from. Ends in `pgrep` so a dead serve fails
 /// the ssh round.
 fn remote_restart_script(dir: &str, ld: &str) -> String {
+    let port = fleetd_core::config::DEFAULT_PORT;
     format!(
         "if systemctl --user cat fleetd.service >/dev/null 2>&1; then \
              systemctl --user restart fleetd.service; sleep 2; \
          else \
              pkill -x fleetd || true; sleep 1; \
-             {ld} setsid nohup {dir}/fleetd serve --port 3790 --http >$HOME/{dir}/serve.log 2>&1 & \
+             {ld} setsid nohup {dir}/fleetd serve --port {port} --http >$HOME/{dir}/serve.log 2>&1 & \
              sleep 1; \
          fi; pgrep -x fleetd"
     )
@@ -700,7 +701,10 @@ mod tests {
         assert!(script.starts_with("if systemctl --user cat fleetd.service"));
         assert!(script.contains("systemctl --user restart fleetd.service"));
         assert!(script.contains("pkill -x fleetd || true"), "set -e must not abort on nothing to kill");
-        assert!(script.contains("setsid nohup .fleetd/fleetd serve --port 3790 --http"));
+        assert!(script.contains(&format!(
+            "setsid nohup .fleetd/fleetd serve --port {} --http",
+            fleetd_core::config::DEFAULT_PORT
+        )));
         assert!(script.contains("LD_LIBRARY_PATH=$HOME/.fleetd/runtime/lib setsid"));
         assert!(script.contains(">$HOME/.fleetd/serve.log"), "bare ships keep the serve log");
         assert!(script.trim_end().ends_with("fi; pgrep -x fleetd"), "a dead serve fails the round");

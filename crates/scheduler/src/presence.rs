@@ -234,14 +234,15 @@ mod tests {
 
     #[test]
     fn death_hook_carries_seat_placeholder_and_kind() {
-        let cmd = death_hook_command(3790);
+        let cmd = death_hook_command(4000);
         // The seat comes from tmux expansion at fire time, never baked in.
         assert!(cmd.contains("#{session_name}"));
         // JSON quotes are escaped for the sh layer (\" inside the run-shell).
         assert!(cmd.contains(r#"\"kind\":\"pane_died\""#));
-        // Both faces: unix socket first, TCP loopback fallback.
+        // Both faces: unix socket first, TCP loopback fallback on the port
+        // serve was actually given (not a number spelled into the hook).
         assert!(cmd.contains("--unix-socket"));
-        assert!(cmd.contains("127.0.0.1:3790/v1/events"));
+        assert!(cmd.contains("127.0.0.1:4000/v1/events"));
         assert!(cmd.starts_with("run-shell '"));
         // Exactly the two outer single quotes — the payload must not break
         // the run-shell quoting.

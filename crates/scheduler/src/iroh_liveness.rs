@@ -14,7 +14,7 @@
 //! the loop finds itself in the discovery answer and goes idle.
 //!
 //! Configuration is environment only (ships run without a fleet.toml):
-//! - `FLEETD_FLAGSHIP_URL`  `http://<flagship>:3790` — unset: loop idle.
+//! - `FLEETD_FLAGSHIP_URL`  `http://<flagship>:<port>` — unset: loop idle.
 //! - `FLEETD_SELF_HOST`     the name this ship is pinned under; unset with
 //!   a non-loopback flagship: loop idle (it would claim `local`).
 //! - `FLEETD_IROH_HB_SECS`  beat interval, default 120, floor 15.
@@ -653,13 +653,13 @@ mod tests {
         );
         assert_eq!(
             LivenessCfg::from_parts(
-                Some(" http://192.168.5.188:3790/ "),
+                Some(" http://192.0.2.10:3790/ "),
                 Some(" work-runner "),
                 None
             )
             .unwrap(),
             Some(LivenessCfg {
-                flagship_url: "http://192.168.5.188:3790".into(),
+                flagship_url: "http://192.0.2.10:3790".into(),
                 self_host: "work-runner".into(),
                 interval_secs: DEFAULT_INTERVAL_SECS,
             })
@@ -682,7 +682,7 @@ mod tests {
         assert!(LivenessCfg::from_parts(Some("http://f:3790"), Some("wr"), Some("soon")).is_err());
         // A non-loopback flagship without a self name would claim "local".
         let err =
-            LivenessCfg::from_parts(Some("http://192.168.5.188:3790"), None, None).unwrap_err();
+            LivenessCfg::from_parts(Some("http://192.0.2.10:3790"), None, None).unwrap_err();
         assert!(err.contains("FLEETD_SELF_HOST"), "{err}");
         // A loopback flagship is this machine: allowed, claims "local".
         assert_eq!(
@@ -694,15 +694,15 @@ mod tests {
         );
         // Bad URLs.
         for bad in [
-            "https://192.168.5.188:3790",
-            "http://192.168.5.188",
-            "http://192.168.5.188:3790/v1",
-            "http://192.168.5.188:3790?x=1",
-            "http://192.168.5.188:3790#f",
-            "http://user:pw@192.168.5.188:3790",
-            "http://192.168.5.188:port",
-            "http://192.168.5.188:0",
-            "192.168.5.188:3790",
+            "https://192.0.2.10:3790",
+            "http://192.0.2.10",
+            "http://192.0.2.10:3790/v1",
+            "http://192.0.2.10:3790?x=1",
+            "http://192.0.2.10:3790#f",
+            "http://user:pw@192.0.2.10:3790",
+            "http://192.0.2.10:port",
+            "http://192.0.2.10:0",
+            "192.0.2.10:3790",
             "",
         ] {
             assert!(parse_flagship_url(bad).is_err(), "{bad:?} must be refused");
