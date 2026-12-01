@@ -1,0 +1,30 @@
+# web gates (croupier-i18n worktree, pnpm 11.11.0, node v24.21.0)
+## after push A (4eafc8103, lockfile 1.x node-server)
+pnpm install --frozen-lockfile: ok
+pnpm run tsc: rc=0 (0 errors)
+dashboard_vnext_guard.sh: PASSED: Dashboard PageSpec guard passed
+pnpm test (jest, full, 7 workers, load ~22): 
+Test Suites: 488 passed, 488 total
+Tests:       4 skipped, 5795 passed, 5799 total
+Snapshots:   3 passed, 3 total
+Time:        417.796 s
+jest rc=0
+
+## after push B (97affd523, lockfile node-server 2.1.11 + sweep)
+pnpm install --frozen-lockfile: ok (WARN peer: @utoo/pack declares ^1.19.11)
+pnpm run tsc: rc=0 (0 errors)
+dashboard_vnext_guard.sh: PASSED
+pnpm test (jest, full): 
+Test Suites: 1 failed, 487 passed, 488 total
+Tests:       1 failed, 4 skipped, 5794 passed, 5799 total
+Snapshots:   3 passed, 3 total
+Time:        400.712 s, estimated 413 s
+jest rc=1
+failing test: SupervisorDrawer.test.tsx › '失败：Error.message 进 message.error…' — Exceeded timeout of 5000 ms (suite took 46 s under load); re-run in isolation: 27 passed / 27 total; CI runs jest with --testTimeout=20000
+
+## sdks/js after push C
+Test Suites: 2 skipped, 39 passed, 39 of 41 total
+Tests:       7 skipped, 470 passed, 477 total
+## sdks/plugins/js after push C: build rc=0 typecheck rc=0 verify:proto rc=0 test:
+Test Suites: 6 passed, 6 total
+Tests:       66 passed, 66 total

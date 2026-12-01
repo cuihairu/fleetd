@@ -1,0 +1,26 @@
+# CI runs on cuihairu/croupier main after the three pushes (snapshot 2026-12-01T05:22:42Z)
+# commits: A 4eafc8103 deps(web): bump hono, @hono/node-server, bound glob override
+#          B 97affd523 deps(web): move @hono/node-server to 2.x, sweep new audit advisories
+#          C 00af74d97 deps(sdks): bump cross-spawn in js sdk lockfiles, resync probeplugin.proto
+# format: run-id <TAB> commit <TAB> event <TAB> status <TAB> conclusion <TAB> workflow <TAB> created <TAB> url
+
+46580339332	00af74d9	push	completed	success	Build and Push SDK Example Images	2026-12-01T05:04:48Z	https://github.com/cuihairu/croupier/actions/runs/46580339332
+46580339149	00af74d9	push	completed	success	CI - Plugin SDK (JS)	2026-12-01T05:04:48Z	https://github.com/cuihairu/croupier/actions/runs/46580339149
+46580339233	00af74d9	push	completed	success	CI - Core	2026-12-01T05:04:48Z	https://github.com/cuihairu/croupier/actions/runs/46580339233
+46580339243	00af74d9	push	completed	success	CI - JavaScript SDK	2026-12-01T05:04:48Z	https://github.com/cuihairu/croupier/actions/runs/46580339243
+46580339170	00af74d9	push	completed	success	CodeQL (SAST)	2026-12-01T05:04:48Z	https://github.com/cuihairu/croupier/actions/runs/46580339170
+46580339325	00af74d9	push	completed	success	Docker	2026-12-01T05:04:48Z	https://github.com/cuihairu/croupier/actions/runs/46580339325
+46578448189	4eafc810	push	completed	success	CI - Core	2026-12-01T04:48:59Z	https://github.com/cuihairu/croupier/actions/runs/46578448189
+46578448330	4eafc810	push	completed	success	CI - Dashboard	2026-12-01T04:48:59Z	https://github.com/cuihairu/croupier/actions/runs/46578448330
+46578448223	4eafc810	push	completed	success	CodeQL (SAST)	2026-12-01T04:48:59Z	https://github.com/cuihairu/croupier/actions/runs/46578448223
+46578448016	4eafc810	push	completed	success	Docker	2026-12-01T04:48:59Z	https://github.com/cuihairu/croupier/actions/runs/46578448016
+46578478615	4eafc810	dynamic	completed	failure	npm_and_yarn in /web for @hono/node-server, @hono/node-server, glob, hono, hono, hono, hono, hono - Update #1742603565	2026-12-01T04:49:13Z	https://github.com/cuihairu/croupier/actions/runs/46578478615
+46579824041	97affd52	push	completed	success	CI - Dashboard	2026-12-01T05:00:30Z	https://github.com/cuihairu/croupier/actions/runs/46579824041
+46579824148	97affd52	push	completed	success	CI - Core	2026-12-01T05:00:30Z	https://github.com/cuihairu/croupier/actions/runs/46579824148
+46579824065	97affd52	push	completed	success	CodeQL (SAST)	2026-12-01T05:00:30Z	https://github.com/cuihairu/croupier/actions/runs/46579824065
+46579823943	97affd52	push	completed	success	Docker	2026-12-01T05:00:30Z	https://github.com/cuihairu/croupier/actions/runs/46579823943
+46579850779	97affd52	dynamic	completed	failure	npm_and_yarn in /sdks/js, /sdks/plugins/js, /web for @hono/node-server, cross-spawn, cross-spawn, cross-spawn - Update #1742636870	2026-12-01T05:00:42Z	https://github.com/cuihairu/croupier/actions/runs/46579850779
+
+# Dependabot alerts after push C: open=0, fixed today=15
+# No 'Deploy Self Hosted' run: that workflow is workflow_dispatch only (not triggered by push); none was dispatched for this job.
+# The two red rows are Dependabot Updates dynamic runs whose alert list was stale at job creation (see 02-intermediate-runs.log); no Dependabot run was created after push C (zero open alerts).

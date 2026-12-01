@@ -1,0 +1,7 @@
+# max build (MOCK=all) smoke in an isolated copy with node-server 2.1.11 (same web lockfile as 97affd523 for the hono packages)
+  utoo pack v1.5.2 built in 20449ms
+  ➜  Assets:  124 files
+rc=0, dist/index.html present, 124 files (CI green run 46419220998 also 124)
+
+# @utoo/pack usage map: only esm/commands/dev.js imports @hono/node-server (serve), @hono/node-server/serve-static, @hono/node-ws; esm/commands/build.js has no @hono import
+# CI builds with utoo pack v1.5.2 (run 46419220998 'Build mock web' step); CI's max dev for Playwright sets PLAYWRIGHT_BUNDLER=webpack (utoopack off)

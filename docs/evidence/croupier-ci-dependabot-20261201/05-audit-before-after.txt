@@ -1,0 +1,21 @@
+# pnpm audit in web/ (npm audit DB)
+## before (fb42d67ee138): {'info': 0, 'low': 2, 'moderate': 5, 'high': 3, 'critical': 0}
+  high      body-parser        2.3.0     GHSA-27r3-jxmh-p828    patched >=2.4.0
+  high      probe-image-size   7.3.0     GHSA-gjj5-9665-rwrc    patched >=7.3.1
+  high      zod                4.4.3     GHSA-mrhx-c7xc-m3w5    patched >=4.6.6
+  low       elliptic           6.6.1     GHSA-848j-6mx2-7j84    patched >=6.6.2
+  low       katex              0.16.47   GHSA-238p-pmpm-9mq7    patched >=0.18.2
+  moderate  @hono/node-server  1.19.19   GHSA-rmxm-3fg6-px4f    patched >=2.1.3
+  moderate  glob               10.5.0    GHSA-3g3m-2fjr-6pw4    patched >=13.0.7
+  moderate  pbkdf2             3.1.6     GHSA-477h-4r7f-fvrx    patched >=3.1.7
+  moderate  react-router       6.30.6    GHSA-wrjc-x8rr-h8h6    patched >=7.18.0
+  moderate  react-router       6.30.6    GHSA-337j-9hxr-rhxg    patched >=7.18.0
+## after (97affd523): {'info': 0, 'low': 2, 'moderate': 3, 'high': 0, 'critical': 0}
+  low       elliptic           6.6.1     GHSA-848j-6mx2-7j84    patched >=6.6.2
+  low       katex              0.16.47   GHSA-238p-pmpm-9mq7    patched >=0.18.2
+  moderate  glob               10.5.0    GHSA-3g3m-2fjr-6pw4    patched >=13.0.7
+  moderate  react-router       6.30.6    GHSA-wrjc-x8rr-h8h6    patched >=7.18.0
+  moderate  react-router       6.30.6    GHSA-337j-9hxr-rhxg    patched >=7.18.0
+
+# remaining after: elliptic (Dependabot #77 dismissed tolerable_risk), katex (#426 dismissed tolerable_risk), react-router x2 (#222/#224 dismissed),
+# glob 10.5.0 GHSA-3g3m-2fjr-6pw4 (not a Dependabot alert yet; needs 13.0.7+, jest 30 / rimraf 5 declare ^10.x — recorded in pnpm-workspace.yaml retention note)

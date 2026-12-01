@@ -1,0 +1,30 @@
+# Dependabot Updates run 46576425475 (fb42d67ee138, the failing run in the job brief) — error lines
+url: https://github.com/cuihairu/croupier/actions/runs/46576425475
+title: npm_and_yarn in /web for @hono/node-server, @hono/node-server, glob, hono, hono, hono, hono, hono - Update #1742552720
+conclusion: failure created: 2026-12-01T04:32:05Z
+2026/12/01 04:32:45 INFO <job_1742552720> Job specified dependencies: @hono/node-server, glob, hono
+2026/12/01 04:33:06 INFO <job_1742552720> No update possible for @hono/node-server 1.19.17
+updater | 2026/12/01 04:33:07 INFO <job_1742552720> Security update not possible for @hono/node-server in group npm_and_yarn
+2026/12/01 04:33:18 INFO <job_1742552720> No update possible for glob 7.2.3
+updater | 2026/12/01 04:33:18 INFO <job_1742552720> Security update not possible for glob in group npm_and_yarn
+updater | 2026/12/01 04:33:30 INFO <job_1742552720> No update possible for hono 4.13.13
+updater | 2026/12/01 04:33:30 INFO <job_1742552720> Security update not possible for hono in group npm_and_yarn
+| Type                         | Details                                       |
+| security_update_not_possible | {                                             |
+|                              |   "dependency-name": "@hono/node-server",     |
+|                              |   "latest-resolvable-version": "1.19.17",     |
+|                              |   "lowest-non-vulnerable-version": "2.1.6",   |
+|                              |   "conflicting-dependencies": []              |
+|                              | }                                             |
+| security_update_not_possible | {                                             |
+|                              |   "dependency-name": "glob",                  |
+|                              |   "latest-resolvable-version": "7.2.3",       |
+|                              |   "lowest-non-vulnerable-version": "14.0.6",  |
+|                              |   "conflicting-dependencies": []              |
+|                              | }                                             |
+| security_update_not_possible | {                                             |
+|                              |   "dependency-name": "hono",                  |
+|                              |   "latest-resolvable-version": "4.13.13",     |
+|                              |   "lowest-non-vulnerable-version": "4.13.16", |
+|                              |   "conflicting-dependencies": []              |
+|                              | }                                             |

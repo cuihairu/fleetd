@@ -1,0 +1,19 @@
+# Dependabot alerts fixed on 2026-12-01 (state=fixed, sorted by fixed_at)
+418	GHSA-gjj5-9665-rwrc	probe-image-size	web/pnpm-lock.yaml	high	2026-12-01T05:00:37Z
+427	GHSA-477h-4r7f-fvrx	pbkdf2	web/pnpm-lock.yaml	medium	2026-12-01T05:00:37Z
+475	GHSA-mrhx-c7xc-m3w5	zod	web/pnpm-lock.yaml	high	2026-12-01T05:00:37Z
+476	GHSA-27r3-jxmh-p828	body-parser	web/pnpm-lock.yaml	high	2026-12-01T05:00:37Z
+491	GHSA-rmxm-3fg6-px4f	@hono/node-server	web/pnpm-lock.yaml	medium	2026-12-01T05:00:37Z
+499	GHSA-jpvv-r467-5p4w	@hono/node-server	web/pnpm-lock.yaml	medium	2026-12-01T04:49:08Z
+500	GHSA-4h7h-rv7c-7m2v	hono	web/pnpm-lock.yaml	medium	2026-12-01T04:49:08Z
+501	GHSA-h7mg-cq63-vhpq	hono	web/pnpm-lock.yaml	medium	2026-12-01T04:49:08Z
+502	GHSA-3gg2-335m-rxc6	hono	web/pnpm-lock.yaml	low	2026-12-01T04:49:08Z
+503	GHSA-4m76-xfj5-7975	hono	web/pnpm-lock.yaml	medium	2026-12-01T04:49:08Z
+504	GHSA-46wx-v44x-9hh2	hono	web/pnpm-lock.yaml	medium	2026-12-01T04:49:08Z
+531	GHSA-qxr8-q827-836c	glob	web/pnpm-lock.yaml	medium	2026-12-01T04:49:09Z
+533	GHSA-ghv9-86vm-4v8m	cross-spawn	sdks/js/pnpm-lock.yaml	critical	2026-12-01T05:04:52Z
+534	GHSA-ghv9-86vm-4v8m	cross-spawn	sdks/plugins/js/pnpm-lock.yaml	critical	2026-12-01T05:04:52Z
+536	GHSA-ghv9-86vm-4v8m	cross-spawn	web/pnpm-lock.yaml	critical	2026-12-01T05:00:37Z
+
+# open alerts after push C
+0

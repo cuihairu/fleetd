@@ -1,0 +1,22 @@
+# Dependabot Updates run 46578478615 (4eafc8103, 1 min after push A): stale alert list — #531 already fixed 04:49:09, job created 04:49:13; #491 still open (fixed by push B)
+url: https://github.com/cuihairu/croupier/actions/runs/46578478615
+title: npm_and_yarn in /web for @hono/node-server, @hono/node-server, glob, hono, hono, hono, hono, hono - Update #1742603565
+conclusion: failure
+2026/12/01 04:50:17 INFO <job_1742603565> Job specified dependencies: @hono/node-server, glob, hono
+2026/12/01 04:50:43 INFO <job_1742603565> No update possible for @hono/node-server 1.19.19
+updater | 2026/12/01 04:50:43 INFO <job_1742603565> Security update not possible for @hono/node-server in group npm_and_yarn
+2026/12/01 04:50:58 INFO <job_1742603565> No update possible for glob 7.2.3
+updater | 2026/12/01 04:50:58 INFO <job_1742603565> Security update not possible for glob in group npm_and_yarn
+
+# Dependabot Updates run 46579850779 (97affd523, 1 min after push B): cross-spawn 7.0.6 in sdks/js + sdks/plugins/js (alerts #533/#534 created 04:49, fixed by push C 05:04:52); web cross-spawn already 7.1.2
+url: https://github.com/cuihairu/croupier/actions/runs/46579850779
+title: npm_and_yarn in /sdks/js, /sdks/plugins/js, /web for @hono/node-server, cross-spawn, cross-spawn, cross-spawn - Update #1742636870
+conclusion: failure
+2026/12/01 05:01:47 INFO <job_1742636870> No update possible for cross-spawn 7.0.6
+2026/12/01 05:01:54 INFO <job_1742636870> No update possible for cross-spawn 7.0.6
+2026/12/01 05:01:56 INFO <job_1742636870> Job specified dependencies: @hono/node-server, cross-spawn
+2026/12/01 05:02:15 INFO <job_1742636870> No update possible for cross-spawn 7.1.2
+updater | 2026/12/01 05:01:40 INFO <job_1742636870> Job specified dependencies: @hono/node-server, cross-spawn
+updater | 2026/12/01 05:01:48 INFO <job_1742636870> Security update not possible for cross-spawn in group npm_and_yarn
+updater | 2026/12/01 05:01:50 INFO <job_1742636870> Job specified dependencies: @hono/node-server, cross-spawn
+updater | 2026/12/01 05:01:54 INFO <job_1742636870> Security update not possible for cross-spawn in group npm_and_yarn
