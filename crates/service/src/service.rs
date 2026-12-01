@@ -79,7 +79,11 @@ pub fn launchd_plist(exe: &str) -> String {
 pub fn windows_commands(exe: &str) -> Vec<String> {
     vec![
         format!(
-            r#"sc create FleetD binPath= "\"{exe}\" serve" start= auto DisplayName= "fleetd flagship service""#,
+            // binPath must carry --service: main() dispatches to the SCM
+            // service_main only when that argument is present (src/main.rs).
+            // Without it the SCM start clock (30 s) kills the plain `serve`
+            // run with 1053 before the dispatcher answers.
+            r#"sc create FleetD binPath= "\"{exe}\" serve --service" start= auto DisplayName= "fleetd flagship service""#,
             exe = exe
         ),
         format!(r#"sc failure FleetD reset= 86400 actions= restart/5000"#),
@@ -117,7 +121,7 @@ mod tests {
         assert_eq!(cmds.len(), 4); // create, failure-recovery, tray task, start
         assert!(cmds[0].contains("sc create FleetD"));
         assert!(cmds[0].contains("start= auto"));
-        assert!(cmds[0].contains(" serve")); // pure service, no tray flags
+        assert!(cmds[0].contains("serve --service")); // SCM dispatch flag: main() routes to service_main only with it
         assert!(cmds[1].contains("sc failure FleetD")); // auto-restart
         assert!(cmds[2].contains("/SC ONLOGON")); // tray face
         assert!(cmds[2].contains(" tray")); // tray is its own process
