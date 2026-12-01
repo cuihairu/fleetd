@@ -8,6 +8,7 @@ description = "fleetd relay: heartbeat pull protocol, forward queue (protocol + 
 [dependencies]
 fleetd-core = { path = "../core" }
 register = { path = "../register" }
+store = { path = "../store" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -66,6 +66,7 @@
 - [x] SELFUPDATE-001b [P3] fleet.toml `[update]` 配置段未落（D10 如实登记，内置三机清单够用）：验收=fleet.toml 可覆盖 host 清单（c1ea8ac：`FleetConfig.update: UpdateCfg{hosts}` 缺段/空表回落内置三机；`selfupdate::update_hosts/shape_for/run_update`，`fleetd update --all [--restart]` 逐台跑 guard 一次、失败退出非零，单台 `--host` 按 `shape_for` 路由不再硬编码 imac；实弹 `--all` 抓出三坑并修：local 重建后 `/proc/self/exe` 带 ` (deleted)` 让 linux 船 scp 失败→`on_disk_path`(6f64263)、windows `& fleetd.exe.bak` 被 PATHEXT 拒跑 `bak ?`→Start-Process 探针(6f64263)、scheduler build.rs 监不存在的 `.git/HEAD` 每次全量重编→936e921；pushed 标签改读被发的二进制/工件 commit(8a48f9d)；真机 work-runner/local/imac 三船 `--all` rc=0，证据 docs/evidence/p3-batch-b/）
 - [x] PROFILE-TIMEOUT-NOSTORE [P3] profile 面脚本超时（PROBE-SCRIPT-DEADLINE 后 None=空 profile）仍被 `profile_face` 当真写进缓存（1s 帽实弹把 local profile 存空，默认帽重跑才恢复）：验收=脚本超时时 `resources profile` 报 timeout 且不写缓存，旧缓存保留（dcc5e1a：`collect_profile` 返回 `Option<HostProfile>`，None=脚本没应答，`profile_face` 报错不写缓存不动 caps 行；真机 1s 帽 rc=1 "cache left untouched"，profile-cache 行 length=6337 sha 逐字节不变，默认帽命中 [cached]，证据 docs/evidence/p3-batch-b/profile-cache.log）
 - [ ] LIBTMUX-MIGRATE [P3] tmux_run 14 处调用点渐进迁 libtmux typed API（随 EXECUTOR-001 后续）
+- [ ] SERVE-NO-IROH-001 [P3] `fleetd serve` 无条件装 tmux death-awareness（全局 remain-on-exit + pane-died hooks）并起 iroh accept/liveness/gateway 面（AGENT-LOOP-SPAWN-001 实弹时 scratch serve 也开了 0.0.0.0 iroh 监听）：加 `--no-iroh`（或 `FLEETD_NO_IROH=1`）与 `--no-tmux-hooks` 让 scratch/单测 serve 零副作用：验收=scratch serve 日志无 iroh face/tmux death-awareness 两行且 `ss -ltn` 无新监听，生产 serve 行为不变
 
 ## 阻塞（需用户拍板 / 外部条件）
 

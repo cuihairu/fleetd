@@ -2595,6 +2595,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "store",
  "toml",
 ]
 

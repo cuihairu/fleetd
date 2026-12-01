@@ -1,0 +1,10 @@
+# cell 1: ship agent with PATH=/usr/bin:/bin (no claude anywhere)
+$ fleetd agent --flagship http://127.0.0.1:3799 --seat ship-x --workdir /tmp/al001/ws   (env -i HOME=/tmp/al001/ship PATH=/usr/bin:/bin FLEETD_DB=<scratch>)
+agent pid=3736724
+--- agent.log
+fleetd agent: seat=ship-x flagship=http://127.0.0.1:3799 interval=30s workdir=/tmp/al001/ws
+[1796160811] beat ok (no dispatch)
+--- flagship tasks
+pull-25a8342f-1796160803|ship-x|pending-pull
+--- agent_seen
+ship-x|0|-

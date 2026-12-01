@@ -1,0 +1,16 @@
+# cell 2: ~/.local/bin/claude on the ship = script that exits 3 at once (refusing: disclaimer)
+installed at 05:33:43; next beat hands the task out, the launch dies inside the grace window, the beat after reports it
+--- agent.log after the handout beat (05:34:15)
+fleetd agent: seat=ship-x flagship=http://127.0.0.1:3799 interval=30s workdir=/tmp/al001/ws
+[1796160811] beat ok (no dispatch)
+[1796160841] dispatch pull-25a8342f-1796160803 (repo repo): 113 chars
+[1796160841] launch failed: launch /tmp/al001/ship/.local/bin/claude for dispatch pull-25a8342f-1796160803: /tmp/al001/ship/.local/bin/claude died with exit status: 3 25 ms after launch — log /tmp/al001/ship/.fleetd/agent-runs/pull-25a8342f-1796160803/stderr.log tail: refusing: disclaimer
+--- flagship tasks (launch failed, report not yet sent)
+pull-25a8342f-1796160803|dispatched
+--- agent.log after the reporting beat (05:34:46)
+[1796160841] launch failed: launch /tmp/al001/ship/.local/bin/claude for dispatch pull-25a8342f-1796160803: /tmp/al001/ship/.local/bin/claude died with exit status: 3 25 ms after launch — log /tmp/al001/ship/.fleetd/agent-runs/pull-25a8342f-1796160803/stderr.log tail: refusing: disclaimer
+[1796160871] beat ok (no dispatch)
+--- flagship tasks
+pull-25a8342f-1796160803|failed|1796160871
+--- events
+ship-x|agent.launch.failed|{"error":"launch /tmp/al001/ship/.local/bin/claude for dispatch pull-25a8342f-1796160803: /tmp/al001/ship/.local/bin/claude died with exit status: 3 25 ms after launch — log /tmp/al001/ship/.fleetd/agent-runs/pull-25a8342f-1796160803/stderr.log tail: refusing: disclaimer","id":"pull-25a8342f-1796160803"}

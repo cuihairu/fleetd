@@ -1,0 +1,15 @@
+# cargo clippy --workspace --all-targets
+rc=0
+lines naming agent_loop.rs or crates/relay/src: 0
+manifest warnings (pre-existing, unrelated):
+warning: `fleetd` (manifest) generated 1 warning
+warning: `fleetd-core` (manifest) generated 2 warnings
+warning: `scheduler` (manifest) generated 1 warning
+warning: `service` (manifest) generated 1 warning
+
+# cargo clippy -p agent -p relay --all-targets
+rc=0
+lines naming agent_loop.rs or crates/relay/src: 0
+
+# rustfmt --check --edition 2021 crates/agent/src/agent_loop.rs crates/relay/src/{relay,forward,lib}.rs
+rc=0

@@ -144,13 +144,13 @@ L0 领域模型  core（config/topology/agent/schedule/dispatcher/verdict）
 | `store` | ledger（SQLite 台账）、dispatch_io（派单副作用）、queue（任务队列）、oplog（操作日志）、notify（infra_down→ntfy 推送）、watch、resources | 持久化 + 写副作用 | 不做调度 |
 | `probe` | probe | 机器事实采集（清单式探测命令逐条 15s 帽，`FLEETD_PROBE_TIMEOUT_SECS` 覆盖；脚本面 run_bash_script/run_ps1_script 脚本本体 120s 帽，`FLEETD_PROBE_SCRIPT_TIMEOUT_SECS` 覆盖，scp/收尾 ssh 仍 15s；超时=None 与主机不可达同义） | 不写台账 |
 | `register` | registry | ship 心跳登记/存活 | — |
-| `relay` | forward、relay | 任务队列投递/取件 | — |
+| `relay` | forward、relay | 任务队列投递/取件（心跳体 `ready=false` 扣单不发；`launch_failed` 把取走的单置 `failed` 并记 `agent.launch.failed` 事件） | — |
 | `scheduler` | scheduler 循环、jobs、events、headless（`dispatch-file --headless` / `watch` 结构化通道：claude/codex/opencode 三张 `HeadlessSpec`、本地走 `core::launch`、远端 unix 命令前台查 binary）、pyhost、selfupdate（自我更新+6h auto_tick）、attach、infra（设施探测）、machines、review、review_check（自动化检查席：review 态按任务书 `verify:` 命令在 `head_at_finish` 的 scratch 检出里跑，`FLEETD_DB` 指向 scratch；全绿=pass 留日志为证，红=打回；无 `verify:`/user-verify/本地无检出=跳过，检查器自身失败=defer 不动）、iroh_face（iroh accept/dial 面）、iroh_liveness（船侧周期 liveness hb + `/v1/iroh` 发现文档）、route_state（via 决策+迟滞状态） | 调度执行面 | 不装服务（归 service） |
 | `report` | summary、fleet_view | 只读聚合/视图 | 不写任何状态 |
 | `service` | service 定义生成、scm_service | 服务安装/SCM 握手 | 不做调度（serve 入口用回调注入） |
 | `mcp` | mcp_server、tools | agent 调用舰队能力 | — |
 | `tray` | tray、tray_frames、afunix（Windows AF_UNIX 客户端） | Windows 托盘 | — |
-| `agent` | agent_loop | ship 心跳/领任务/驱动席位 | — |
+| `agent` | agent_loop | ship 心跳/领任务/拉起 headless claude（`core::launch` 定位+宽限窗，失败随下一拍回报——AGENT-LOOP-SPAWN-001） | — |
 | `vault` | http（unix socket 上的 HTTP GET）、persona（Connect API 后端）、file（`~/.fleetd/secrets/<identity>/<item>/<field>`，0600） | 实现 `core::cred::SecretProvider`，`from_env()` 按 `FLEETD_CRED_BACKEND` 选后端 | 不写台账（`cred.resolved/denied` 审计行由 CLI 面写）、任何错误/日志不带值 |
 
 ### 依赖边（目标态）
@@ -159,12 +159,12 @@ L0 领域模型  core（config/topology/agent/schedule/dispatcher/verdict）
 main(fleetd) → 全部
 mcp        → core, register, store
 tray       → (独立，socket 拉 serve 状态)
-agent      → core, relay
+agent      → core, relay, store
 vault      → core
 service    → (无内部依赖；SCM 用回调)
 report     → core, store
 scheduler  → core, store, report, relay
-relay      → core, register
+relay      → core, register, store
 register   → core
 probe      → (独立)
 store      → core
@@ -187,7 +187,7 @@ core       → (无)
 用户/CLI → fleetd dispatch task.md seat
   → 调度闸门：gates 检查（noauto/disabled/agent busy/cooldown）
   → store::dispatch_io: 台账记 fired
-  → 交付：headless spawn（无人值守；`core::launch` 前台定位 binary 并 spawn，宽限窗内死亡 = 报错、不记 dispatched 行——DISPATCH-SPAWN-001；`dispatch-file --headless` 同口径——DISPATCH-SPAWN-002）或 tmux 投递（interactive）
+  → 交付：headless spawn（无人值守；`core::launch` 前台定位 binary 并 spawn，宽限窗内死亡 = 报错、不记 dispatched 行——DISPATCH-SPAWN-001；`dispatch-file --headless` 同口径——DISPATCH-SPAWN-002；船侧 `fleetd agent` 领到 pull 任务拉起时同口径，起不来随下一拍回报、旗舰置 `failed`——AGENT-LOOP-SPAWN-001）或 tmux 投递（interactive）
   → agent 跑完 → Stop hook → fleetd event / curl 事件端点
   → scheduler::events: 采集 HEAD/dirty → core::verdict::classify
   → store::ledger: 事件入账 + 派单收口
@@ -209,4 +209,5 @@ core       → (无)
 | flagship 关 agent | 已实现（CLI-002）：`serve --no-agent` / `FLEETD_NO_AGENT` / `[flagship] agent_enabled`，dispatch 跳过本机条目，`fleetd agent` 不启动 | — |
 | 检查席只会跑声明的命令 | GATE-002：`verify:` 命令绿 + `screenshot:` 存在即 pass；截图内容不判、无 `verify:` 的单不碰（仍靠人工/LLM 审查，积压见 GATE-003）；生产 job 待旗舰更新后再注册 | 带视觉的审查席 / MCP `fleet_review_auto` 触发面 |
 | 派单行仍有两个账本 | DISPATCH-SPAWN-001/002 后 machine、legacy、`dispatch-file --headless` 三条路线启动失败都不记行；但 legacy 路线（`dispatch_legacy`）的 `tasks` 行仍写 `~/.fleetd/fleetd.db`（CONFIG-PATH-MIGRATE「行在哪就还读哪」），dashboard/events/`fleetd ledger` 只读 `~/.fleetd/ledger.db`（machine 路线已统一，8a1bb15；`--headless` 的 `dispatches` 行一直在 ledger.db） | todo DISPATCH-LEDGER-001（统一到 `ledger::open`，先拍板 hermes 侧旧写入方） |
+| pull 任务取走即 dispatched | AGENT-LOOP-SPAWN-001 后拉不起来的单会回 `failed`（带原因事件）；但拉起后 agent 进程死掉/船失联的单停在 `dispatched`，没有租约/超时回收 | 取件租约 + 超时回队（或人工 `relay` 子命令重排） |
 | tray 通道 | 已走 AF_UNIX（Windows raw WinSock）；Unix=home，Windows=ProgramData | 更旧系统回退策略待定 |

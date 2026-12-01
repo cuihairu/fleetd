@@ -1,0 +1,52 @@
+# cargo test -p agent -p relay (FLEETD_DB=/tmp/gw-test-ledger-3.db)
+     Running unittests src/lib.rs (target/debug/build/agent/a3160c2773e42ff8/out/agent-a3160c2773e42ff8)
+running 7 tests
+test agent_loop::tests::beat_body_carries_ready_and_only_a_real_failure ... ok
+test agent_loop::tests::dispatch_ids_become_safe_directory_names ... ok
+test agent_loop::tests::launch_pull_refuses_an_empty_task ... ok
+test agent_loop::tests::launch_pull_refuses_a_missing_binary_before_anything_runs ... ok
+test agent_loop::tests::agent_config_persists_on_first_run ... ok
+test agent_loop::tests::launch_pull_turns_an_early_death_into_the_reported_error ... ok
+test agent_loop::tests::launch_pull_starts_the_agent_with_the_task_and_keeps_stderr_apart ... ok
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.24s
+     Running unittests src/lib.rs (target/debug/build/relay/c152d7390a1bc8cf/out/relay-c152d7390a1bc8cf)
+running 2 tests
+test relay::tests::heartbeat_rejects_a_bad_seat ... ok
+test relay::tests::pull_exchange_marks_unstarted_dispatches_failed_and_holds_when_not_ready ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+   Doc-tests agent
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+   Doc-tests relay
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+# cargo test --workspace (FLEETD_DB=/tmp/gw-test-ledger-3.db) — per-crate results
+                 agent src/lib.rs                         test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.23s
+                fleetd src/main.rs                        test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+           fleetd-core src/lib.rs                         test result: ok. 245 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 217.55s
+ csp-dual-machine-demo tests/csp_dual_machine_demo.rs     test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+                   mcp src/lib.rs                         test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+                 probe src/lib.rs                         test result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.05s
+              register src/lib.rs                         test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+                 relay src/lib.rs                         test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+                report src/lib.rs                         test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+             scheduler src/lib.rs                         test result: ok. 169 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.94s
+               service src/lib.rs                         test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+                 store src/lib.rs                         test result: ok. 106 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.68s
+       fleetd-tray-lib src/lib.rs                         test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+                  tray src/main.rs                        test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+                 vault src/lib.rs                         test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+                 agent doc-tests                          test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+           fleetd_core doc-tests                          test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+                   mcp doc-tests                          test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+                 probe doc-tests                          test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+              register doc-tests                          test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+                 relay doc-tests                          test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+                report doc-tests                          test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+             scheduler doc-tests                          test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+               service doc-tests                          test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+                 store doc-tests                          test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+       fleetd_tray_lib doc-tests                          test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+                 vault doc-tests                          test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+total: passed=605 failed=0 ignored=1 (rc=0)

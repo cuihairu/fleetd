@@ -1,0 +1,17 @@
+# 00 before: production agent, ship has no claude at all; task queued on the same scratch flagship
+$ fleetd agent --flagship http://127.0.0.1:3799 --seat ship-0 --workdir /tmp/al001/ws0   (env -i HOME=/tmp/al001/ship0 PATH=/usr/bin:/bin)
+queued pull id=3 seat=ship-0 (delivered on next heartbeat)
+--- agent log
+fleetd agent: seat=ship-0 flagship=http://127.0.0.1:3799 interval=30s workdir=/tmp/al001/ws0
+[1796160939] dispatch pull-14a759f5-1796160939: 113 chars
+[1796160939] launched in /tmp/al001/ws0
+--- flagship tasks for ship-0
+pull-14a759f5-1796160939|ship-0|dispatched
+--- ship run dir
+/tmp/al001/ship0/.fleetd/agent-runs/pull-14a759f5-1796160939/
+0 session-id
+65 stderr.log
+113 task.md
+stderr.log: nohup: failed to run command 'claude': No such file or directory
+--- launch events for ship-0 (expected: none — the old agent never reports)
+0

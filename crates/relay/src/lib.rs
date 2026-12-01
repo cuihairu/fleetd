@@ -11,4 +11,4 @@ pub mod relay;
 
 pub use forward::queue_pull;
 pub use forward::PullDispatch;
-pub use relay::{heartbeat, Heartbeat, HeartbeatReply};
+pub use relay::{heartbeat, Heartbeat, HeartbeatReply, LaunchFailure};

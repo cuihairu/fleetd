@@ -6,6 +6,8 @@ use anyhow::{Context, Result};
 use register::registry::db;
 use rusqlite::Connection;
 
+use crate::relay::LaunchFailure;
+
 /// Pending pull-dispatch handed back on the next heartbeat.
 #[derive(Debug, serde::Serialize)]
 pub struct PullDispatch {
@@ -42,6 +44,34 @@ pub(crate) fn pending_pull(c: &Connection, seat: &str) -> Result<Option<PullDisp
         }));
     }
     Ok(None)
+}
+
+/// A handed-out pull-dispatch never started on the ship: `dispatched` →
+/// `failed`, with the ship's reason in the event stream (the ship's agent
+/// log keeps the full text). Only a row still sitting at `dispatched` for
+/// that seat moves — an unknown id, another seat's task or a task that
+/// already finished is left alone, so a repeated report is harmless.
+pub(crate) fn fail_pull(c: &Connection, seat: &str, failure: &LaunchFailure) -> Result<()> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let changed = c.execute(
+        "UPDATE tasks SET state = 'failed', finished_at = ?2
+         WHERE id = ?1 AND host = ?3 AND state = 'dispatched'",
+        rusqlite::params![failure.id, now, seat],
+    )?;
+    if changed > 0 {
+        let note = serde_json::json!({ "id": failure.id, "error": failure.error });
+        store::ledger::record_event(
+            c,
+            seat,
+            "agent.launch.failed",
+            None,
+            Some(&note.to_string()),
+        )?;
+    }
+    Ok(())
 }
 
 /// Tiny unique suffix without a uuid dependency.

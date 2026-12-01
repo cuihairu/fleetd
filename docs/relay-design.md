@@ -27,9 +27,11 @@ dev 是 **fleetd 公网接入点（Public Relay / Rendezvous）**，不是第二
 
 - `fleetd agent --flagship <url> [--flagship <url2> ...] --name <seat> --workdir <dir>`
 - 多 flagship URL 按序试：主 ZT 内网 → 备 dev 公网；失败自动切换、恢复自动回主。
-- 心跳（默认 30s）：POST `/v1/agent/heartbeat` 带 {seat, head, dirty, ver}。
+- 心跳（默认 30s）：POST `/v1/agent/heartbeat` 带 {seat, head, dirty, ready[, launch_failed{id,error}]}（设计里的 `ver` 未实装）。
+  `ready=false`（船上找不到 agent 二进制）时旗舰扣住该席的 pull 任务不发；上一单没拉起来的 `launch_failed` 每拍重发直到被收下，
+  旗舰把那条 task 置 `failed` 并记 `agent.launch.failed` 事件（AGENT-LOOP-SPAWN-001，2026-12-02）。
 - 断线重连：循环重试，失败仅记日志，进程不死。
-- 任务下发：心跳响应内嵌待派任务（pull 模式）；执行完结果随下次心跳回执。
+- 任务下发：心跳响应内嵌待派任务（pull 模式）；拉起失败随下一拍 `launch_failed` 回执，执行结果靠后续拍的 head/dirty（显式结果回执未实装）。
 - Windows 无 SSH 也成立：只要出站 HTTP 通就能被管。
 
 ### F3. flagship 端 agent 接入点

@@ -398,3 +398,24 @@ run 目录里 `session-id` 为空、`stderr.log` 首行 `nohup: failed to run co
 - `crates/agent/src/agent_loop.rs:185` 船侧 agent 自己拉 claude 的同款 `setsid nohup … &` + `echo launched` 模板不在本单范围
   （它是 agent 运行时的会话拉起，不是派单；同款「后台 127 前台 0」），登记 todo AGENT-LOOP-SPAWN-001。远端 unix 变体
   （`remote_launch_cmd`）仍只有单测，旗舰更新到含 455ad41 的构建后在真船（imac/work-runner）实弹一次（todo 保留）。
+
+## 2026-12-02 增补（AGENT-LOOP-SPAWN-001 船侧 agent 拉起失败回报）
+
+`fleetd agent`（船侧心跳环）领到 pull 任务后用 `bash -c "cd … && { setsid nohup claude --bg … & } && echo launched"` 拉起 claude，
+与 DISPATCH-SPAWN-001 同款：claude 不在船上 PATH 时 127 在后台子 shell，agent 日志照写 `launched in …`；而旗舰在**取件时**就把
+task 置 `dispatched`（`relay::forward::pending_pull`），没有任何回执路径——那行永远停在 `dispatched`，下一拍还会把队列里的下一张
+也取走（生产二进制 g8a1bb15 在 scratch 旗舰下实测：无 claude 的船 → `launched in` + `dispatched` + stderr.log 首行 nohup 127）。
+落地件：船侧 `launch_pull` 改走 `core::launch::start_split`（任务书写进 `~/.fleetd/agent-runs/<id>/task.md`，stdout → `session-id`，
+stderr → `stderr.log`，2 s 宽限窗），失败不出 `launched` 行；心跳体加 `ready`（每拍 `locate("claude")`，找不到 = false）与
+`launch_failed{id,error}`（失败后每拍重发，直到有一拍得到回应）；旗舰 `relay::heartbeat` 收到 `launch_failed` 就把仍停在 `dispatched`
+的那行置 `failed` 并记 `agent.launch.failed` 事件（JSON 带 id 与错误尾），`ready=false` 时不发单。relay crate 加 `store` 依赖（记事件）。
+证据 docs/evidence/agent-loop-spawn-001/（生产 agent 复现 + scratch 旗舰三格实弹 + 7 项 agent / 2 项 relay 单测）。
+
+已代决：
+- 船拉不起来 → 旗舰置 `failed`（终态，带原因事件），不是回队 `pending-pull`：回去会在下一拍再被取走再失败，空转；要重派用 `relay queue`。
+- `ready=false` 扣单：缺 binary 是船级故障，不该把队列一张张烧成 failed；binary 回来后下一拍自动恢复取件。老 agent 不带 `ready`
+  字段按 true 处理（兼容）。旧旗舰配新 agent 时若仍把单发给缺 binary 的船，agent 把它当 `launch_failed` 回报而不是留幽灵行。
+- 只覆盖「拉不起来」；拉起后进程死掉/船失联的单仍停在 `dispatched`（无租约/超时回收），登记 architecture.md 已知缺口。
+- 实弹用 scratch 旗舰（`serve --http --port 3799 --no-agent`，scratch HOME/FLEETD_DB/UDS/pid 锁）+ scratch 船 HOME，不碰生产 serve 与账本；
+  真 `claude --bg` 的免责声明限制同 DISPATCH-SPAWN-002，正向格用假 agent。
+

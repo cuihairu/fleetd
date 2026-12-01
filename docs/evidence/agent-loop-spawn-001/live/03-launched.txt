@@ -1,0 +1,28 @@
+# cell 3: ~/.local/bin/claude on the ship = script that survives (sleeps); second task queued
+queued pull id=2 seat=ship-x (delivered on next heartbeat)
+--- agent.log (05:35:26)
+[1796160871] beat ok (no dispatch)
+[1796160901] dispatch pull-1e30d69f-1796160892 (repo repo): 113 chars
+[1796160903] launched: pid 3755314 (run /tmp/al001/ship/.fleetd/agent-runs/pull-1e30d69f-1796160892)
+--- flagship tasks
+pull-25a8342f-1796160803|failed
+pull-1e30d69f-1796160892|dispatched
+--- ship run dir
+ 
+ 
+100 .
+100 ..
+0 session-id
+0 stderr.log
+113 task.md
+ 
+ 
+ 
+100 .
+100 ..
+0 session-id
+21 stderr.log
+113 task.md
+session-fake-3755314
+fake agent killed
+no fake claude left

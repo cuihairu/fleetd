@@ -13,7 +13,9 @@ observes every machine it owns.
   agent-connected). A headless launch that cannot start (agent binary missing
   from PATH and `~/.local/bin`, or it dies at once) fails the dispatch with
   the log tail and writes no `dispatched` row — `dispatch-file --headless`
-  (claude `--bg` / codex / opencode) follows the same rule.
+  (claude `--bg` / codex / opencode) and the ship-side `fleetd agent` pull
+  loop follow the same rule (the flagship marks a pull task `failed` and
+  logs why; a ship without the agent binary has its pulls held).
 - **Seat lifecycle**: `seat fire / send / stop / disable / enable / list /
   gate-check` — full control over seat processes and their dispatch gates.
 - **Adversarial review gate (GATE-001)**: a dispatch cannot be marked done
