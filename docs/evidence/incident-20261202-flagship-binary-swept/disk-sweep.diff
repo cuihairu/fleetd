@@ -1,0 +1,13 @@
+--- /home/cui/.hermes/scripts/disk-sweep.sh.bak-20261202	2026-11-17 17:00:09.697923469 +0800
++++ /home/cui/.hermes/scripts/disk-sweep.sh	2026-12-02 03:15:19.753257687 +0800
+@@ -12,7 +12,9 @@
+ # 2026-11-17: rillane 移出静态保护——验证常态已挪 work-runner，本地改走
+ # 动态规则（见下方 RILLANE 段）：target/debug 超 20G 且无活跃 cargo 进程
+ # （cwd 在仓内）→ cargo clean。静态名单只余其余在跑席位。
+-PROTECTED_REPOS="persona kode meshlet chirp cage unidict falcon"
++# 2026-12-02: fleetd 加入——旗舰 systemd 单元 ExecStart 指向 workspaces/fleetd/target/release/fleetd，
++# 删了 serve 重启不起、几十个 fleetd job 命令找不到二进制（03:00 cleanup-build-dirs 已干过一次）。
++PROTECTED_REPOS="persona kode meshlet chirp cage unidict falcon fleetd"
+ # rillane 本地深清阈值（MB）：target/debug 超此值且无活跃 cargo → cargo clean
+ RILLANE_TARGET_CLEAN_MB="${DISK_SWEEP_RILLANE_CLEAN_MB:-20480}"
+ 

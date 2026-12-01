@@ -1,0 +1,36 @@
+--- /home/cui/scripts/cleanup-build-dirs.sh.bak-20261202	2026-11-25 18:15:25.299357509 +0800
++++ /home/cui/scripts/cleanup-build-dirs.sh	2026-12-02 03:15:19.753110310 +0800
+@@ -4,6 +4,11 @@
+ # that have not been modified in the last 24h.
+ # The 24h mtime rule is the safety guard: anything being actively built
+ # (CI runners, local compiles, npm installs) has a recent mtime and is skipped.
++# The fleetd checkout is skipped entirely: the flagship's systemd unit runs
++# workspaces/fleetd/target/release/fleetd and ~35 fleetd jobs call that same
++# path, while the restore builds happen in ~/.cache (so the directory looks
++# stale). On 2026-12-02 03:00 this script removed it and every job failed
++# until the binary was put back (incident note in fleetd todo.md).
+ 
+ set -uo pipefail
+ 
+@@ -12,15 +17,17 @@
+ TS=$(date '+%F %T')
+ 
+ count() {
+-  find "$WS" -maxdepth 3 -type d \( -name target -o -name 'target-*' -o -name node_modules \) \
+-    -prune -mmin +1440 2>/dev/null | wc -l
++  find "$WS" -maxdepth 3 \( -path "$WS/fleetd" -prune \) -o \
++    \( -type d \( -name target -o -name 'target-*' -o -name node_modules \) -prune -mmin +1440 -print \) \
++    2>/dev/null | wc -l
+ }
+ 
+ N=$(count)
+ if [ "$N" -gt 0 ]; then
+   echo "[$TS] removing $N stale build dirs" >>"$LOG"
+-  find "$WS" -maxdepth 3 -type d \( -name target -o -name 'target-*' -o -name node_modules \) \
+-    -prune -mmin +1440 -print0 2>/dev/null | xargs -0 -r rm -rf --
++  find "$WS" -maxdepth 3 \( -path "$WS/fleetd" -prune \) -o \
++    \( -type d \( -name target -o -name 'target-*' -o -name node_modules \) -prune -mmin +1440 -print0 \) \
++    2>/dev/null | xargs -0 -r rm -rf --
+   echo "[$TS] done. $(df -h --output=avail / | tail -1) free" >>"$LOG"
+ else
+   echo "[$TS] nothing to clean" >>"$LOG"
