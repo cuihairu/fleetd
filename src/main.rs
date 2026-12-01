@@ -1040,15 +1040,31 @@ fn dispatch_via_machines(
             }
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
-        // Record in ledger (same tasks row as the legacy path).
-        let conn = Connection::open(db_path())?;
-        init_db(&conn)?;
+        // Record in ledger (same tasks row shape as the legacy path).
+        // MACHINE-ACCOUNTING defect 2: this used dispatch_db_path() (the
+        // fleetd.db / legacy-hermes fallback) while every other face —
+        // dashboard, dispatches, events — reads ~/.fleetd/ledger.db, so the
+        // row landed in a database nothing else reads. Open the same ledger
+        // the gate check above uses; failures error out instead of leaving
+        // a stray database behind.
+        let conn = ledger::open().context("open ledger for tasks row")?;
         let id = format!("{}-{}", now(), repo);
         conn.execute(
             "INSERT INTO tasks (id, host, repo, task_file, state, created_at) VALUES (?1, ?2, ?3, ?4, 'dispatched', ?5)",
             rusqlite::params![id, handle.machine_id, repo, task_file, now()],
         )?;
         println!("LEDGER id={} host={} state=dispatched", id, handle.machine_id);
+        // MACHINE-ACCOUNTING defect 1: this pool dies with the CLI process,
+        // so the resident flagship never saw the job and /v1/machines read
+        // 0 running. Hand the delivered job over the flagship socket; best
+        // effort — serve down must not fail an already-delivered dispatch.
+        match scheduler::events::adopt_via_socket(&handle.job_id, &handle.machine_id, repo) {
+            Some(reply) => println!("ADOPTED machine={} reply={reply}", handle.machine_id),
+            None => eprintln!(
+                "fleetd: flagship socket unavailable; dashboard running count will not include job {}",
+                handle.job_id
+            ),
+        }
         Ok(())
     })
 }
@@ -4355,8 +4371,18 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
                     erx,
                     std::sync::Arc::new(|_: &str| {}),
                     std::sync::Arc::new(move || {
+                        // MACHINE-ACCOUNTING-001: release adopted CLI jobs
+                        // whose seat posted a finish event (Stop hooks land
+                        // in the ledger even when the hook's direct POST to
+                        // this process fails), then publish the merged
+                        // snapshot — CLI-routed jobs add to the mailbox's
+                        // own running count.
+                        scheduler::events::drain_adopt_releases_from_ledger();
                         if let Ok(mut w) = snap.write() {
-                            *w = stats_pool.stats();
+                            *w = fleetd_core::adopt::merge_into(
+                                stats_pool.stats(),
+                                scheduler::events::now_secs(),
+                            );
                         }
                     }),
                 );

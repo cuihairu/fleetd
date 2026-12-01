@@ -3,6 +3,7 @@
 //! Persistence lives in `store`, machine facts in `probe`, business views in
 //! `report`, service lifecycle in `service`, server IO in `scheduler`.
 
+pub mod adopt;
 pub mod agent;
 pub mod attach;
 pub mod config;

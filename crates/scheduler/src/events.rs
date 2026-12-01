@@ -57,6 +57,97 @@ pub fn fetch_machines_via_socket() -> Option<Vec<MachineStat>> {
     None // windows named-pipe face lands with the windows service build
 }
 
+/// Wall clock in whole seconds, the only form the ledger and the adopted
+/// registry use. One helper so call sites stay honest about the unit.
+pub fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// CLI side of machine-route adoption (MACHINE-ACCOUNTING-001): register a
+/// job the one-shot dispatch CLI launched outside the resident pool, so the
+/// flagship counts it in /v1/machines until the seat's Stop hook releases
+/// it. Best effort: None = no flagship listening (serve down, or the CLI
+/// runs somewhere without the socket) — dispatch itself is unaffected.
+#[cfg(unix)]
+pub fn adopt_via_socket(job_id: &str, machine: &str, seat: &str) -> Option<String> {
+    use std::os::unix::net::UnixStream;
+    let payload = serde_json::json!({ "job_id": job_id, "machine": machine, "seat": seat })
+        .to_string();
+    let mut s = UnixStream::connect(flagship_socket_path()).ok()?;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(3))).ok()?;
+    s.set_write_timeout(Some(std::time::Duration::from_secs(3))).ok()?;
+    let req = format!(
+        "POST /v1/machines/adopt HTTP/1.1\r\nHost: fleetd\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    );
+    s.write_all(req.as_bytes()).ok()?;
+    let mut buf = Vec::new();
+    let _ = s.read_to_end(&mut buf);
+    let raw = String::from_utf8_lossy(&buf).to_string();
+    Some(raw.split("\r\n\r\n").nth(1)?.trim().to_string())
+}
+
+#[cfg(not(unix))]
+pub fn adopt_via_socket(_job_id: &str, _machine: &str, _seat: &str) -> Option<String> {
+    None
+}
+
+/// Bump the live snapshot's running count for one machine (adopt path):
+/// makes the adopted job visible immediately instead of waiting up to a
+/// full reconcile tick for the authoritative merge. No snapshot published
+/// in this process (plain CLI) = nothing to poke.
+fn poke_machine_running(machine: &str, add: usize) {
+    if let Some(snap) = LIVE_MACHINES.get() {
+        if let Ok(mut v) = snap.write() {
+            for m in v.iter_mut().filter(|m| m.id == machine) {
+                m.running += add;
+            }
+        }
+    }
+}
+
+/// MACHINE-ACCOUNTING-001, flagship-side release drain. On this class of
+/// flagship the Stop hook's direct POST to the TCP face fails (serve is
+/// UDS-only by default) and its fallback `fleetd event` ingests into the
+/// ledger from a one-shot process — the in-process release hook above never
+/// sees it. The machines tick therefore also sweeps the ledger: finish-kind
+/// events (stop / session_end / stop_failure / pane_died) newer than the
+/// watermark release that seat's adopted jobs. The time guard inside
+/// release_seat_at keeps history from releasing jobs adopted later.
+/// Returns entries released.
+pub fn drain_adopt_releases_from_ledger() -> usize {
+    static WATERMARK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    let since = WATERMARK.load(std::sync::atomic::Ordering::Relaxed);
+    let Ok(c) = ledger::open() else {
+        return 0;
+    };
+    let Ok(mut st) = c.prepare(
+        "SELECT seat, ts FROM events WHERE ts > ?1 \
+         AND kind IN ('stop','session_end','stop_failure','pane_died')",
+    ) else {
+        return 0;
+    };
+    let rows = st.query_map(rusqlite::params![since], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+    });
+    let mut released = 0;
+    let mut max_ts = since;
+    if let Ok(rows) = rows {
+        for row in rows.flatten() {
+            let (seat, ts) = row;
+            released += fleetd_core::adopt::release_seat_at(&seat, ts);
+            if ts > max_ts {
+                max_ts = ts;
+            }
+        }
+    }
+    WATERMARK.store(max_ts, std::sync::atomic::Ordering::Relaxed);
+    released
+}
+
 const MAX_BODY: usize = 256 * 1024;
 
 /// Parse a JSON seat event body. Kept strict on the fields the verdict needs.
@@ -106,6 +197,11 @@ pub fn take_queue_wakeup() -> bool {
 /// Ingest one event into the ledger and return the verdict.
 pub fn ingest(raw: &str) -> Result<String> {
     let ev = parse_body(raw)?;
+    // MACHINE-ACCOUNTING-001: a Stop-hook POST is the adopted CLI job's
+    // agent finishing — take it back out of the machines snapshot. This
+    // process's registry only matters on the flagship; everywhere else the
+    // seat has no adopted jobs and the call is a cheap no-op.
+    fleetd_core::adopt::release_seat_at(&ev.seat, now_secs());
     let c = ledger::open()?;
     // Stop-hook POST = seat liveness proof (D-4 heartbeat-fix): refresh any
     // queued job the seat holds so reclaim doesn't eat live work.
@@ -121,6 +217,8 @@ pub fn ingest(raw: &str) -> Result<String> {
 /// Returns (verdict, decision_summary).
 pub fn ingest_and_dispatch(raw: &str, auto: bool) -> Result<(String, String)> {
     let ev = parse_body(raw)?;
+    // Same adopted-job release as ingest(): both faces carry Stop hooks.
+    fleetd_core::adopt::release_seat_at(&ev.seat, now_secs());
     let c = ledger::open()?;
     let verdict = ledger::ingest(&c, &ev)?;
     // CLI-002 callback rides on the same path as the plain ingest face.
@@ -433,6 +531,71 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
                         200,
                         "[]".to_string(), // no live pool in this process
                     ),
+                }
+            }
+        }
+        // Machine-route adoption (MACHINE-ACCOUNTING-001): the dispatch CLI
+        // launched a job through its own one-shot pool; this face hands it
+        // to the resident flagship so the machine plane shows one truth.
+        // Body: {"job_id","machine","seat"}. Loopback only — it mutates the
+        // live snapshot.
+        Some("POST") if request_line.contains("/v1/machines/adopt") => {
+            if !loopback_peer(stream) {
+                (403, r#"{"error":"loopback only"}"#.to_string())
+            } else {
+                match serde_json::from_str::<serde_json::Value>(&body) {
+                    Err(_) => (400, r#"{"error":"invalid json body"}"#.to_string()),
+                    Ok(v) => {
+                        let get = |k: &str| {
+                            v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string()
+                        };
+                        let (job_id, machine, seat) = (get("job_id"), get("machine"), get("seat"));
+                        if job_id.is_empty() || machine.is_empty() || seat.is_empty() {
+                            (400, r#"{"error":"job_id, machine and seat are required"}"#.to_string())
+                        } else {
+                            let running = fleetd_core::adopt::adopt(
+                                &job_id,
+                                &machine,
+                                &seat,
+                                now_secs(),
+                            );
+                            poke_machine_running(&machine, 1);
+                            (
+                                200,
+                                format!(r#"{{"ok":true,"machine":"{machine}","running":{running}}}"#),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        // Adoption release (MACHINE-ACCOUNTING-001 operator face): clear
+        // adopted entries by job_id or by seat when the Stop hook cannot do
+        // it (agent killed with no hook). Body: {"job_id"} or {"seat"}.
+        Some("POST") if request_line.contains("/v1/machines/release") => {
+            if !loopback_peer(stream) {
+                (403, r#"{"error":"loopback only"}"#.to_string())
+            } else {
+                match serde_json::from_str::<serde_json::Value>(&body) {
+                    Err(_) => (400, r#"{"error":"invalid json body"}"#.to_string()),
+                    Ok(v) => {
+                        let job_id = v.get("job_id").and_then(|x| x.as_str());
+                        let seat = v.get("seat").and_then(|x| x.as_str());
+                        match (job_id, seat) {
+                            (None, None) => {
+                                (400, r#"{"error":"job_id or seat required"}"#.to_string())
+                            }
+                            (Some(id), _) => {
+                                let released =
+                                    fleetd_core::adopt::release_job(id) as usize;
+                                (200, format!(r#"{{"ok":true,"released":{released}}}"#))
+                            }
+                            (None, Some(s)) => {
+                                let released = fleetd_core::adopt::release_seat(s);
+                                (200, format!(r#"{{"ok":true,"released":{released}}}"#))
+                            }
+                        }
+                    }
                 }
             }
         }
