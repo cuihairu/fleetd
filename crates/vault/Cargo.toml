@@ -9,3 +9,6 @@ description = "fleetd vault: credential backends behind the SecretProvider seam 
 fleetd-core = { path = "../core" }
 anyhow.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Networking_WinSock"] }
