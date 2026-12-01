@@ -1,0 +1,90 @@
+crates/core/src/hostexec.rs:458: CJK in comment: /// "断线了立马重新连接"): flapping ZT/LAN links get an immediate 3-attempt
+crates/core/src/presence.rs:376: CJK in comment: /// `blocked` verb: `- [ ]` lines; blocked markers BLOCKED / 阻塞 / ⛔).
+crates/core/src/queue.rs:6: CJK in comment: //! User mandate behind the design (2026-11-29 三问): ① a global queue
+crates/core/src/reviewer.rs:1: CJK in comment: //! Reviewer trait abstraction (ROLE-001, 2026-11-29 施工).
+crates/core/src/schedule.rs:2: CJK in comment: //! 2026-11-27 下沉自 server::scheduler——fleetd-mcp 的 job 工具也需要
+crates/core/src/schedule.rs:3: CJK in comment: //! 解析/解释 schedule,纯面放 core 避免拖入 pyhost 依赖。
+crates/core/src/singleinstance.rs:1: CJK in comment: //! Single-instance lock (2026-11-29 user order: "这个需要实现不能重复运行").
+crates/mcp/src/lib.rs:3: CJK in comment: //! 独立入口(fleetd mcp 子命令):对 Claude/Cursor 等外部 AI 客户端暴露
+crates/mcp/src/lib.rs:4: CJK in comment: //! fleet 查询/操作工具。与旗舰 HTTP 面(scheduler/events)无运行时耦合,
+crates/mcp/src/lib.rs:5: CJK in comment: //! 单独成 crate(2026-11-27 拆分:此前误混入 flagship 服务层)。
+crates/register/src/lib.rs:3: CJK in comment: //! 注册中心(2026-11-27 拆分):agent_seen 表的登记/存活/计数——纯 API 层,
+crates/register/src/lib.rs:4: CJK in comment: //! 不含协议形态(Heartbeat 类型在 fleetd-relay)也不含转发队列(tasks 表在
+crates/register/src/lib.rs:5: CJK in comment: //! fleetd-relay::forward;转发经 bump_pulls 只增计数,表结构互不知晓)。
+crates/register/src/registry.rs:1: CJK in comment: //! 注册中心面:节点心跳登记(agent_seen)与存活汇总。
+crates/register/src/registry.rs:2: CJK in comment: //! 2026-11-27 拆为独立 crate fleetd-register(注册中心/转发两相分离)。
+crates/relay/src/forward.rs:1: CJK in comment: //! 转发面:pull 任务队列与待投递取件(flagship 侧投递、ship 侧心跳领走)。
+crates/relay/src/forward.rs:2: CJK in comment: //! 2026-11-27 从 relay.rs 按职责拆出(注册/汇总/转发三面)。
+crates/relay/src/lib.rs:3: CJK in comment: //! 中继协议层(2026-11-27 拆分):flagship 侧的 heartbeat 端点处理与 ship 侧
+crates/relay/src/lib.rs:4: CJK in comment: //! 的心跳拉单循环共用同一契约(Heartbeat/HeartbeatReply/PullDispatch),
+crates/relay/src/lib.rs:5: CJK in comment: //! 单独成 crate 让 server(端点)与 agent(循环)各自依赖,协议形态单一事实。
+crates/relay/src/relay.rs:1: CJK in comment: //! relay 协议与编排面:Heartbeat/Reply 类型 + heartbeat 编排(调 register
+crates/relay/src/relay.rs:2: CJK in comment: //! 登记 + forward 取件)。登记细节在 fleetd-register,队列细节在 forward。
+crates/scheduler/src/events.rs:71: CJK in comment: /// R5 auto-continuation (2026-11-29 用户令「优先把 fleet 功能开发完成」):
+crates/scheduler/src/events.rs:133: CJK in comment: // R5 execution (2026-11-29 用户令): when a round completes and the repo
+crates/scheduler/src/events.rs:246: CJK in comment: /// 泛化到 Read+Write:HTTP 解析只做读写,UnixListener/插座面同链路复用
+crates/scheduler/src/events.rs:247: CJK in comment: /// (2026-11-27 UNIX socket 默认面拆分)。
+crates/scheduler/src/events.rs:379: CJK in comment: // Local status face for the tray (2026-11-27 用户令「tray 尽量用
+crates/scheduler/src/events.rs:380: CJK in comment: // UNIX socket 通信」): loopback-only, no token — the tray pulls
+crates/scheduler/src/events.rs:1151: CJK in comment: /// 本机 socket 面(2026-11-27 默认):AF_UNIX,路径 ~/.fleetd/flagship.sock。
+crates/scheduler/src/events.rs:1152: CJK in comment: /// Windows 10 1803+ 原生 AF_UNIX(std::os::windows::net::UnixListener 同 API)。
+crates/scheduler/src/events.rs:1153: CJK in comment: /// 每次 bind 前清残留 socket 文件。
+crates/scheduler/src/events.rs:1201: CJK in comment: /// `\\.\pipe\flagship` — AF_UNIX 的 Windows 正统对应物；与 unix socket 同一
+crates/scheduler/src/events.rs:1202: CJK in comment: /// HTTP-over-stream 协议，handle_stream 直接复用。2026-11-29 用户令回填
+crates/scheduler/src/events.rs:1203: CJK in comment: /// （TRAY-001 曾绕道 loopback TCP，违背 D-1，本函数是其纠正）。
+crates/scheduler/src/events.rs:1407: CJK in comment: /// Socket 路径约定(unix=~/.fleetd/flagship.sock;windows=%PROGRAMDATA%\fleetd\
+crates/scheduler/src/events.rs:1408: CJK in comment: /// flagship.sock)。windows 不能跟 home:the flagship may run as the
+crates/scheduler/src/events.rs:1411: CJK in comment: /// both sides agree on (2026-11-29, imac service shape 实测抓到断裂)。
+crates/scheduler/src/lib.rs:2: CJK in comment: //! 服务器面层——依赖 fleetd-core 的账本/派单原语。
+crates/scheduler/src/selfupdate.rs:716: CJK in comment: // Release-gate rule (2026-11-29 用户令): fleetd has no published
+crates/service/src/service.rs:78: CJK in comment: /// (2026-11-27 用户令「serve 应该以服务的方式运行」).
+crates/store/src/ledger.rs:1313: CJK in comment: /// orchestrator decides (宁可积压不可虚过).
+crates/store/src/ledger.rs:2422: CJK in comment: /// that drives the tray rotation speed (2026-11-27 用户令:跑任务时 icon 缓转).
+crates/store/src/queue.rs:320: CJK in comment: /// 满载即失败 is the bug being fixed). Priority clamps into 0..=9 (0
+crates/store/src/queue.rs:574: CJK in comment: /// A seat reports completion. GATE linkage (user ③: 完成必须显式标 done,
+crates/store/src/queue_snapshot.rs:2: CJK in comment: //! (SRCQUEUE-001 persistence increment ②, 2026-11-30, 用户令「重启不丢任务」).
+crates/tray/src/board.rs:53: CJK in comment: /// The one board URL the tray opens (TRAY-MENU-DEDUP, 2026-12-01 用户令
+crates/tray/src/board.rs:54: CJK in comment: /// 「面板重复」): the flagship's bare root, no URL parameters (2026-11-30
+crates/tray/src/board.rs:81: CJK in comment: /// The URL behind the menu's one `打开看板` row: the `resolve_flagship` order
+crates/tray/src/menu.rs:1: CJK in comment: //! Right-click menu plan (TRAY-MENU-DEDUP, 2026-12-01 用户令「tray 右键展示
+crates/tray/src/menu.rs:2: CJK in comment: //! 的面板有重复」). Pure rows + labels so the menu's shape is pinned by a unit
+crates/tray/src/menu.rs:7: CJK in comment: //! (TRAY-002), `打开本机看板` and `打开全局看板` (TRAY-001). On the flagship
+crates/tray/src/menu.rs:9: CJK in comment: //! the same data. Now there is one `打开看板` row: the flagship address via
+crates/tray/src/menu.rs:19: CJK in comment: /// ("fleetd 0.1.0 — 2 在飞"); id 0, never matched in WM_COMMAND.
+crates/tray/src/menu.rs:22: CJK in comment: /// `打开看板`: opens the flagship's web board in the default browser.
+crates/tray/src/menu.rs:23: CJK in comment: /// Was two rows (本机 / 全局) before TRAY-MENU-DEDUP.
+crates/tray/src/menu.rs:25: CJK in comment: /// `退出 fleetd`.
+crates/tray/src/menu.rs:42: CJK in comment: /// The whole menu, top to bottom: status | — | 打开看板 | — | 退出 fleetd.
+crates/tray/src/tray.rs:15: CJK in comment: //! Data plane (FLEETD-TRAY-002, 2026-11-29 用户定案否决 loopback HTTP):
+crates/tray/src/tray.rs:23: CJK in comment: //! plan in menu.rs: status | — | 打开看板 (browser, flagship board) | — |
+crates/tray/src/tray.rs:24: CJK in comment: //! 退出 fleetd.
+crates/tray/src/tray.rs:65: CJK in comment: /// never a retry storm (FLEETD-TRAY-002 断连行为).
+crates/tray/src/tray.rs:68: CJK in comment: /// Rotation cadence by in-flight dispatch count (2026-11-27 用户令「任务越多
+crates/tray/src/tray.rs:69: CJK in comment: /// 转动越快，最快也要看得清」): 0 tasks = idle drift (1.2 s/frame), each
+crates/tray/src/tray.rs:89: CJK in comment: // --- Right-click menu (2026-11-27 用户令「右键能看状态」) -------------------
+crates/tray/src/tray.rs:93: CJK in comment: // pure plan in menu.rs (TRAY-MENU-DEDUP, 2026-12-01): status | — | 打开看板
+crates/tray/src/tray.rs:94: CJK in comment: // | — | 退出 fleetd.
+crates/tray/src/tray.rs:96: CJK in comment: /// 用户令「面板重复」: it showed what the board rows show). No row sends this
+crates/tray/src/tray.rs:100: CJK in comment: /// `打开看板`: the flagship board in the browser. Before TRAY-MENU-DEDUP
+crates/tray/src/tray.rs:101: CJK in comment: /// this was two rows — 103 打开本机看板 (127.0.0.1) and 104 打开全局看板
+crates/tray/src/tray.rs:106: CJK in comment: /// "fleetd 0.1.0 — 2 在飞". Written by the tick before the menu opens.
+crates/tray/src/tray.rs:193: CJK in comment: // `打开看板` row opens the flagship address: env > dashboard.conf > loopback
+crates/tray/src/tray.rs:222: CJK in comment: // Admiral framing (2026-11-27 用户令): the human running this fleet is the
+crates/tray/src/tray.rs:255: CJK in comment: /// from the menu by TRAY-MENU-DEDUP (12-01 用户令「面板重复」); kept whole so
+crates/tray/src/tray.rs:664: CJK in comment: /// standalone 进程主线程阻塞:窗口线程活着进程就活着;用户菜单退出路径
+crates/tray/src/tray.rs:665: CJK in comment: /// process::exit(0) 直接收进程,不需要跨线程协调。
+crates/tray/src/tray.rs:780: CJK in comment: // status row, separator, one `打开看板` row carrying MENU_BOARD,
+crates/tray/src/tray.rs:781: CJK in comment: // separator, `退出 fleetd` carrying MENU_QUIT — and never the native
+jobs/idle_watch.py:2: CJK in docstring: """Seat gate + idle nudge, Python port of fleet-idle-watch.sh + fire_idle.sh.
+src/main.rs:1197: CJK in comment: // 复用现有 claim/release) — the gate only judges availability,
+src/main.rs:1339: CJK in comment: // Single-instance lock (D-12, 2026-11-29 用户令): a second serve/tray
+src/main.rs:2251: CJK in comment: // D-15 (2026-11-29 用户令「启动会话没告诉 claude 用 fleet」):
+src/main.rs:2799: CJK in comment: // Natural-language dispatch: fleetd dispatch "修一下 kode 的登录超时"
+src/main.rs:3787: CJK in comment: // Tray is a SEPARATE process now (`fleetd tray`, 2026-11-27 用户令
+src/main.rs:3788: CJK in comment: // 「tray 和 serve 拆开」): serve never spawns it; the OS service
+src/main.rs:4016: CJK in comment: // 通信面(D-1):默认本机 IPC 面(unix=AF_UNIX ~/.fleetd/flagship.sock,
+src/main.rs:4017: CJK in comment: // windows=named pipe \\.\pipe\flagship);--http 显式才加 TCP HTTP 面。
+src/main.rs:4018: CJK in comment: // 2026-11-29 用户令:windows 不再默认 loopback TCP(违背 D-1 的 TRAY-001
+src/main.rs:4019: CJK in comment: // 偏离已回填为 serve_on_named_pipe)。--http keeps BOTH faces for relay。
+
+i18n gate: 88 CJK comment occurrence(s) in 24 file(s) — comments must be English.
