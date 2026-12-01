@@ -1,0 +1,4 @@
+dispatch 1 (gate002probe): passed — 1 verify command(s) green, 0 screenshot(s) present [/tmp/gate002-home/.fleetd/checks/1.log]
+review auto: 1 passed, 0 failed, 0 skipped, 0 deferred
+dispatch 2 (gate002probe): failed — `test "$(cat greeting.txt)" = bye` exited 1 [/tmp/gate002-home/.fleetd/checks/2.log]
+review auto: 0 passed, 1 failed, 0 skipped, 0 deferred

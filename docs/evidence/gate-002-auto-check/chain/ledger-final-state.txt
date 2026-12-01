@@ -1,0 +1,15 @@
+# scratch ledger /tmp/gate002-home/.fleetd/ledger.db — final state
+## dispatches
+1|gate002probe|done|completed|208e879|0e3229e|0||/tmp/gate002-home/.fleetd/checks/1.log|1796156049|1796156055
+2|gate002probe|review_failed||0e3229e|8d5b950|1|auto-check: `test "$(cat greeting.txt)" = bye` exited 1 (log /tmp/gate002-home/.fleetd/checks/2.log)||1796156086|
+## events
+1|2026-12-02 04:14:15|gate002probe|stop|completed|
+2|2026-12-02 04:14:15|gate002probe|review_pending||dispatch 1 awaits adversarial review
+3|2026-12-02 04:14:25|gate002probe|review_auto_passed||dispatch 1 passed by the auto checker: 1 verify command(s) green, 0 screenshot(s) present; evidence /tmp/gate002-home/.fleetd/checks/1.log
+4|2026-12-02 04:14:47|gate002probe|stop|completed|
+5|2026-12-02 04:14:47|gate002probe|review_pending||dispatch 2 awaits adversarial review
+6|2026-12-02 04:14:55|gate002probe|review_rejected||dispatch 2 bounced: auto-check: `test "$(cat greeting.txt)" = bye` exited 1 (log /tmp/gate002-home/.fleetd/checks/2.log)
+## tasks (legacy face — empty: the NL dispatch face records dispatches only)
+## schema
+schema_history|[{"version":1,"description":"baseline tables (tasks/seats/jobs/job_runs/events/dispatches/presence/memory)","applied_at":1796156047},{"version":2,"description":"seats: seat-control gate (stopped_by/stopped_at) + executor dimension","applied_at":1796156047},{"version":3,"description":"dispatches: adversarial review gate (state/acceptance/evidence_path/review_note/reject_count) + legacy backfill","applied_at":1796156047},{"version":4,"description":"events: note column for gate notifications","applied_at":1796156047},{"version":5,"description":"task_queue: global task queue (exclusive claim, priority, reclaim)","applied_at":1796156047},{"version":6,"description":"task_watch: per-task watchdog state (progress head, stall count)","applied_at":1796156047},{"version":7,"description":"task_queue: four-source columns (source/kind/dedup_key) + inline task_brief + completed_at; task_archive table","applied_at":1796156047},{"version":8,"description":"load_samples: water-level history + hourly rollups (LOADGUARD-001)","applied_at":1796156047},{"version":9,"description":"dispatches: env_spec/data_spec JSON columns (JOB-PAYLOAD trio)","applied_at":1796156047},{"version":10,"description":"task_queue: requires JSON column (RES-CAPS-001 capability routing)","applied_at":1796156047},{"version":11,"description":"ci_check_pending: delayed CI check queue (WEBHOOK-001 supplement)","applied_at":1796156047},{"version":12,"description":"iroh_endpoints: EndpointId <-> host identity map (IROH-001)","applied_at":1796156047},{"version":13,"description":"iroh_endpoints: pinned trust flag; heartbeat claims no longer write rows (IROH-007)","applied_at":1796156047}]
+schema_version|13

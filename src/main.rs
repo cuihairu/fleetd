@@ -3979,8 +3979,50 @@ fn main() -> Result<()> {
                         );
                     }
                 }
+                Some("auto") => {
+                    // The checker seat (GATE-002): one idempotent pass over
+                    // the review backlog, or one dispatch by id. Verdicts
+                    // print one line each; the exit code is about the
+                    // checker, never about the work it judged.
+                    let only: Option<i64> = match args.get(3) {
+                        None => None,
+                        Some(a) => Some(a.parse().context("dispatch id must be a number")?),
+                    };
+                    let opts = scheduler::review_check::Options::from_env();
+                    let tick = scheduler::review_check::auto_tick(&c, only, &opts)?;
+                    if tick.busy {
+                        println!("review auto: another checker tick is running; nothing done");
+                        return Ok(());
+                    }
+                    for o in &tick.outcomes {
+                        match &o.log {
+                            Some(log) => println!(
+                                "dispatch {} ({}): {} — {} [{}]",
+                                o.id,
+                                o.seat,
+                                o.verdict.as_str(),
+                                o.detail,
+                                log.display()
+                            ),
+                            None => println!(
+                                "dispatch {} ({}): {} — {}",
+                                o.id,
+                                o.seat,
+                                o.verdict.as_str(),
+                                o.detail
+                            ),
+                        }
+                    }
+                    if let Some(id) = only {
+                        if tick.outcomes.is_empty() {
+                            println!("dispatch {id}: not in the review state; nothing to check");
+                        }
+                    }
+                    let (p, f, s, d) = tick.counts();
+                    println!("review auto: {p} passed, {f} failed, {s} skipped, {d} deferred");
+                }
                 _ => {
-                    println!("usage: fleetd review list | review pass <id> --evidence <path> | review fail <id> --reason \"...\"");
+                    println!("usage: fleetd review list | review pass <id> --evidence <path> | review fail <id> --reason \"...\" | review auto [<id>]");
                 }
             }
         }
@@ -3992,7 +4034,7 @@ fn main() -> Result<()> {
             run_serve_cli(&args)?;
         }
         _ => {
-            println!("fleetd: dispatch <自然语言任务> [--callback <url>] | status | hosts | machines | cleanup | cleanup targets [--apply] | dispatch-file <task.md> <repo> [--callback <url>] | callback | cred check|resolve <IDENTITY/ITEM/FIELD> | event <seat> | blocked | seat ... | review list|pass|fail | memory ... | infra-check | load [host]|sample|sample-remote <host> | serve [--no-agent]");
+            println!("fleetd: dispatch <自然语言任务> [--callback <url>] | status | hosts | machines | cleanup | cleanup targets [--apply] | dispatch-file <task.md> <repo> [--callback <url>] | callback | cred check|resolve <IDENTITY/ITEM/FIELD> | event <seat> | blocked | seat ... | review list|pass|fail|auto [<id>] | memory ... | infra-check | load [host]|sample|sample-remote <host> | serve [--no-agent]");
             status(cfg.as_ref().context("config required")?)?;
         }
     }

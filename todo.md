@@ -16,7 +16,9 @@
 
 ## 对抗检查闸续篇（GATE-001 已落 dad1317）
 
-- [ ] GATE-002 [P2] 自动化检查席：review 态由检查席自动跑测试/看截图再 pass（GATE-001 边界明示「下一单」；任务书 FLEETD-GATE-E2E 做 chain test）：验收=一张 adversarial 单无人工介入走完 dispatch→active→review→pass→done
+- [x] GATE-002 [P2] 自动化检查席：review 态由检查席自动跑测试/看截图再 pass（GATE-001 边界明示「下一单」；任务书 FLEETD-GATE-E2E 做 chain test）：验收=一张 adversarial 单无人工介入走完 dispatch→active→review→pass→done（`scheduler::review_check` + `fleetd review auto [<id>]`：任务书声明 `verify: <命令>` 才算检查席的单（可多条文件序全跑），scratch 共享克隆检出 head_at_finish 跑、`FLEETD_DB` 指 scratch 账本、每条 600s/总 1800s 帽，先核 origin 默认分支已推；绿=review_pass 证据 `~/.fleetd/checks/<id>.log` + 事件 `review_auto_passed`，红=review_fail 打回带失败命令；无 verify/user-verify/无检出=跳过，检查器自身错=deferred 不动。实弹：scratch 账本上真 `fleetd dispatch` → 席位 commit/push → stop → review → MCP `job_add` 的真 fleetd job 跑 `review auto` → done（红单同链打回），单测 570/0/1（新增 23）。已代决：只跑声明命令、截图只验存在、user-verify 永不自动过、检查器=CLI 面+job 不进 serve；证据 docs/evidence/gate-002-auto-check/）
+- [ ] GATE-002-FOLLOWUP [P2] 旗舰更新到含 GATE-002 的构建后注册生产 `review-auto` job（MCP `job_add`，`*/10 * * * *`，生产二进制 `review auto`，日志 `>> ~/.fleetd/checks/auto.log`）：阻塞=旗舰 update（本树 v13 开不了 v14 生产账本；TOOLENV-001 兄弟席提交是前置）：验收=生产账本上一张带 `verify:` 的单无人工介入 done、`job_stats` 有 ok 记录
+- [ ] DISPATCH-SPAWN-001 [P1] dispatch_legacy local 分支启动失败不回写台账：`nohup claude … &` 在后台子 shell 里 127，前台 `bash -c` 退 0，`tasks` 照记 dispatched（2026-12-02 03:57 实测 /tmp/fleetd/fleetd-fleetd.log 首行 `nohup: failed to run command 'claude'`，tasks 却有 1796155047-fleetd）；`machine.rs` `HeadlessExecutor::deliver_blocking` local 分支同款：验收=claude 不在 PATH 时派单报错且无 dispatched 行（或落 failed），claude 在时代码路径不变，单测覆盖
 - [ ] GATE-003 [P1] 清理 review 积压：dispatches 表 8 张（GATE-001/DASHBOARD-001×3/RES-002/DBMETA-001/SERVE-001/SCHED-MACHINE-001）+ task_queue 3 张（j1795991996 打回申辩 / j1795993065 SRCQUEUE-001 / j1795993751 SEATKB-001）滞留 >24h：阻塞=审查方过闸（席位不自批），需用户或编排方 fleet_review_decide
 
 ## 执行面（EXECUTOR-001 任务书 + D2/D5/D6）
@@ -29,7 +31,7 @@
 - [ ] AGENT-F2 [P2] 常驻 Agent pull 模式（SCHED-MACHINE-001 明示范围外，AgentMachine 现为占位 submit 即拒）：agent API 类型化参数进/结构化 JSON 出、bundle 回推、审计；任务书 FLEETD-AGENT-F2：验收=无逐命令 ssh 状态下 work-runner 经 agent 完成 exec 往返
 - [ ] QUEUE-002 [P2] tier2/3 抢占执行落地（QUEUE-001 记录「悬 TMUXHOOK」）：验收=高优单到时低优 running 席被挂起、tmux 会话留尸体、恢复可续
 - [ ] RELIABILITY-001 [P2] presence 三态收口 queued/thinking/idle（防「卡住」误判循环，thinking 已有地基）：验收=状态矩阵单测 + 真机 30 分钟无误报
-- [ ] TASKWATCH-001 [P2] 验收探针自动化（terminal-status watchdog 自检已落 975e256）：任务声明 evidence（测试命令/截图）→ Completed 时自动跑探针，绿才进 review：验收=一张声明测试命令的单自动跑绿后进 review
+- [x] TASKWATCH-001 [P2] 验收探针自动化（terminal-status watchdog 自检已落 975e256）：任务声明 evidence（测试命令/截图）→ Completed 时自动跑探针，绿才进 review：验收=一张声明测试命令的单自动跑绿后进 review（由 GATE-002 覆盖，已代决：声明面是 `verify:`/`screenshot:`，探针跑在 review 态而不是 Completed 之前，红即打回，比原口径多留一条 review 记录；实弹见 docs/evidence/gate-002-auto-check/）
 - [ ] SCHEMA-V14-TOOLENV [P1] 兄弟席 TOOLENV-001 的 v14 迁移（`tool_env` 表）未提交就被其构建打到生产账本（12-01 21:24:16，旗舰 serve v13 全面拒开 3h53m，01:17 以 1f2318a+v14 工作树构建恢复，`fleetd`/`fleetd.bak` 均为 v14）：阻塞=兄弟席提交 TOOLENV-001（主 checkout 脏 ledger.rs/toolenv 提交前不得再 build 出来跑 CLI/测试）；预防=测试与一次性 CLI 默认不打生产账本（`webhook::tests::foreign_repo_answers_403_even_when_signed` 裸 `store::ledger::open()`，现靠 FLEETD_DB 绕）：验收=cargo test --workspace 不带 FLEETD_DB 全绿且生产 ledger.db mtime 不变；旗舰待 TOOLENV-001 落地后走正规 update 换到含 c689dd8 的构建（GATEWAY-FORWARD-004 前置）；update 后首个 serve tick（6h）journal 须打 `fleetd selfupdate: up to date` 且 `target/release/fleetd` sha 不变（SELFUPDATE-TICK-ROLLBACK 的部署面验收）
 
 ## 工具面 / 凭据 / 运维面

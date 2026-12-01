@@ -938,16 +938,24 @@ fn close_dispatch(
     Ok(())
 }
 
+/// True when a dispatch tag IS the task text (natural-language dispatches
+/// paste the whole brief as the tag): any gate or trio declaration in it
+/// means so. False = the tag names a task file (GATE-002's checker reads
+/// the text differently in each case).
+pub fn tag_is_inline(tag: &str) -> bool {
+    // any trio/acceptance/verify declaration in the tag means the tag IS the text
+    fleetd_core::gate::parse_acceptance(tag).is_some()
+        || !fleetd_core::gate::parse_verify(tag).is_empty()
+        || !fleetd_core::job::declared_keys(tag).is_empty()
+}
+
 /// Resolve the task text behind a dispatch tag: the tag itself when it
 /// looks like inline task text (carries declarations or many words), else a
 /// task file on disk (seat fire / relay queue pass full paths), else a bare
 /// task-file name under `~/.fleetd/tasks/` and then the legacy hermes
 /// scratch dir (`paths::task_file_paths`). None = nothing readable.
-fn task_text_for_tag(tag: &str) -> Option<String> {
-    // any trio/acceptance declaration in the tag means the tag IS the text
-    let looks_inline = fleetd_core::gate::parse_acceptance(tag).is_some()
-        || !fleetd_core::job::declared_keys(tag).is_empty();
-    if looks_inline {
+pub fn task_text_for_tag(tag: &str) -> Option<String> {
+    if tag_is_inline(tag) {
         return Some(tag.to_string());
     }
     let mut candidates = vec![std::path::PathBuf::from(tag.trim())];
@@ -971,7 +979,10 @@ fn task_text_for_tag(tag: &str) -> Option<String> {
 fn task_spec_for_tag(tag: &str) -> fleetd_core::gate::TaskSpec {
     use fleetd_core::gate::{parse_acceptance, TaskSpec};
     if let Some(a) = parse_acceptance(tag) {
-        return TaskSpec { acceptance: a };
+        return TaskSpec {
+            acceptance: a,
+            ..Default::default()
+        };
     }
     if let Some(text) = task_text_for_tag(tag) {
         return TaskSpec::from_task_text(&text);
@@ -1954,6 +1965,29 @@ mod tests {
             )
             .unwrap();
         assert!(env3.expect("refusal stored").starts_with("invalid: illegal env-repo"));
+    }
+
+    #[test]
+    fn verify_only_tag_is_inline_task_text_and_stays_adversarial() {
+        // GATE-002: a natural-language brief that declares only `verify:`
+        // is still the task text itself (not a file path); the gate reads
+        // its checks off it and the acceptance stays the safe default.
+        let c = mem();
+        let tag = "fix the login\nverify: cargo test login\nscreenshot: docs/shot.png\n";
+        assert!(tag_is_inline(tag));
+        assert_eq!(task_text_for_tag(tag).as_deref(), Some(tag));
+        record_dispatch(&c, "servify", tag, Some("aaa1111")).unwrap();
+        let (acc, spec): (String, Option<String>) = c
+            .query_row(
+                "SELECT acceptance, env_spec FROM dispatches WHERE seat='servify'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(acc, "adversarial");
+        assert!(spec.is_none(), "verify is a gate key, not a trio key");
+        // A path that merely contains the word is a file tag, not text.
+        assert!(!tag_is_inline("/home/cui/workspaces/kode/tasks/verify.md"));
     }
 
     #[test]

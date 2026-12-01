@@ -1,0 +1,14 @@
+=== review auto — dispatch 2 (seat gate002probe) at 2026-12-02 04:14:55 ===
+task text: inline tag; workspace /home/cui/workspaces/gate002probe
+baseline 0e3229e -> head 8d5b950877160974b19721154b25af69675ad90b
+
+--- scratch checkout ---
+git clone --shared /home/cui/workspaces/gate002probe -> /tmp/fleetd-check-2/repo
+checked out 8d5b950877160974b19721154b25af69675ad90b
+
+--- push check ---
+head is contained in refs/remotes/origin/main (workspace tracking ref)
+
+--- $ test "$(cat greeting.txt)" = bye ---
+-> exit 1 in 7 ms (budget 600s)
+FAILED: `test "$(cat greeting.txt)" = bye` exited 1

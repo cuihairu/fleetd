@@ -51,6 +51,14 @@ impl Acceptance {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TaskSpec {
     pub acceptance: Acceptance,
+    /// `verify: <shell command>` declarations (GATE-002) — the mechanical
+    /// checks the auto checker runs against the seat's declared head, in
+    /// file order. Empty = the dispatch owes a human/LLM checker.
+    pub verify: Vec<String>,
+    /// `screenshot: <path>` declarations — artifacts the checker must find
+    /// on disk next to the verify commands (existence, size, image
+    /// signature; the content is for a reviewer with eyes).
+    pub screenshots: Vec<String>,
 }
 
 impl TaskSpec {
@@ -58,7 +66,17 @@ impl TaskSpec {
     pub fn from_task_text(text: &str) -> TaskSpec {
         TaskSpec {
             acceptance: parse_acceptance(text).unwrap_or_default(),
+            verify: parse_verify(text),
+            screenshots: parse_screenshots(text),
         }
+    }
+
+    /// The dispatch declares a mechanical check the auto checker may run:
+    /// at least one verify command, and not a mode that reserves the
+    /// verdict for the user (user-verify is passed in person, never by a
+    /// script).
+    pub fn auto_checkable(&self) -> bool {
+        !self.verify.is_empty() && self.acceptance != Acceptance::UserVerify
     }
 }
 
@@ -106,6 +124,44 @@ pub fn parse_evidence(text: &str) -> Option<String> {
     found
 }
 
+/// Every `<key>: <value>` declaration in the text, in file order — the
+/// list-shaped counterpart of `parse_acceptance` / `parse_evidence` (those
+/// keep one value; a task may declare several checks). Same conventions:
+/// list markers, surrounding whitespace and backticks tolerated, the
+/// full-width colon accepted, empty values dropped.
+fn decl_values(text: &str, key: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for line in text.lines() {
+        let t = line.trim().trim_start_matches('-').trim_start_matches('*');
+        let t = t.trim();
+        let prefixed = t
+            .strip_prefix(key)
+            .or_else(|| t.strip_prefix(key.replace(':', "：").as_str()));
+        if let Some(rest) = prefixed {
+            let rest = rest.trim().trim_matches('`').trim();
+            if !rest.is_empty() {
+                found.push(rest.to_string());
+            }
+        }
+    }
+    found
+}
+
+/// Scan task text for `verify: <shell command>` declarations (GATE-002):
+/// the checks the auto checker runs in a scratch checkout of the seat's
+/// declared head. Every declaration is kept in order — the dispatch owes
+/// all of them green.
+pub fn parse_verify(text: &str) -> Vec<String> {
+    decl_values(text, "verify:")
+}
+
+/// Scan task text for `screenshot: <path>` declarations (GATE-002): the
+/// artifacts the auto checker must find on disk (repo-relative paths
+/// resolve inside that scratch checkout; absolute paths as written).
+pub fn parse_screenshots(text: &str) -> Vec<String> {
+    decl_values(text, "screenshot:")
+}
+
 /// What the gate decides when a seat reports a verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateDecision {
@@ -147,7 +203,10 @@ mod tests {
     use super::*;
 
     fn spec(a: Acceptance) -> TaskSpec {
-        TaskSpec { acceptance: a }
+        TaskSpec {
+            acceptance: a,
+            ..Default::default()
+        }
     }
 
     // --- gate(): three acceptance tiers × Completed / non-Completed ---
@@ -290,5 +349,61 @@ mod tests {
     fn full_width_colon_accepted() {
         let t = "acceptance：self-check";
         assert_eq!(parse_acceptance(t), Some(Acceptance::SelfCheck));
+    }
+
+    // --- verify / screenshot declarations (GATE-002) ---
+
+    #[test]
+    fn verify_declarations_kept_in_order() {
+        let t = "# task\nacceptance: adversarial\nverify: cargo test -q\n\
+                 - verify: `cargo clippy -- -D warnings`\nverify：bash ci.sh\n";
+        assert_eq!(
+            parse_verify(t),
+            vec![
+                "cargo test -q".to_string(),
+                "cargo clippy -- -D warnings".to_string(),
+                "bash ci.sh".to_string(),
+            ]
+        );
+        // Empty values drop; prose that merely mentions the word does not count.
+        assert!(parse_verify("verify:\nverify:   \nplease verify the build\n").is_empty());
+        // The plural key is a different declaration.
+        assert!(parse_verify("screenshots: docs/a.png").is_empty());
+    }
+
+    #[test]
+    fn screenshot_declarations_parsed() {
+        let t = "screenshot: docs/shots/home.png\n- screenshot: `/tmp/after.jpg`\n";
+        assert_eq!(
+            parse_screenshots(t),
+            vec![
+                "docs/shots/home.png".to_string(),
+                "/tmp/after.jpg".to_string()
+            ]
+        );
+        assert!(parse_screenshots("no screenshots declared").is_empty());
+    }
+
+    #[test]
+    fn task_spec_carries_the_declarations() {
+        let t = "acceptance: adversarial\nverify: true\nscreenshot: a.png";
+        let s = TaskSpec::from_task_text(t);
+        assert_eq!(s.verify, vec!["true".to_string()]);
+        assert_eq!(s.screenshots, vec!["a.png".to_string()]);
+        assert!(s.auto_checkable());
+    }
+
+    #[test]
+    fn auto_checkable_needs_a_command_and_never_a_user_verify_mode() {
+        // Nothing declared: a human/LLM checker owes the review.
+        assert!(!TaskSpec::default().auto_checkable());
+        // Screenshots alone are existence, not a judgement.
+        assert!(!TaskSpec::from_task_text("screenshot: a.png").auto_checkable());
+        // user-verify is passed in person; the script must not.
+        assert!(
+            !TaskSpec::from_task_text("acceptance: user-verify\nverify: true").auto_checkable()
+        );
+        // An unreadable mode stays adversarial, which the checker may run.
+        assert!(TaskSpec::from_task_text("acceptance: trust-me\nverify: true").auto_checkable());
     }
 }

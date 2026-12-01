@@ -1,0 +1,3 @@
+1|gate002probe|gate002probe: add greeting.txt containing hi
+acceptance: adversarial
+verify: test "$(cat greeting.txt)" = hi|208e879|adversarial|active|1796156049

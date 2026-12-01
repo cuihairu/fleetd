@@ -1,0 +1,8 @@
+# cargo clippy -p scheduler -p store -p fleetd-core --all-targets
+rc=0 (81 warning lines, all pre-existing in other files; diagnostics pointing at review_check.rs / gate.rs: 0)
+
+# rustfmt --check --edition 2021 crates/scheduler/src/review_check.rs crates/core/src/gate.rs
+rc=0 (src/main.rs and crates/store/src/ledger.rs carry pre-existing fmt diffs outside this change; the one new main.rs line was formatted by hand)
+
+# cargo build --release
+    Finished `release` profile [optimized] target(s) in 50.66s

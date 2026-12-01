@@ -14,6 +14,7 @@ pub mod iroh_liveness;
 pub mod jobs;
 pub mod loadwatch;
 pub mod presence;
+pub mod review_check;
 pub mod route_state;
 pub mod pyhost;
 pub mod scheduler;

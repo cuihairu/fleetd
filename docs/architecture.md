@@ -49,7 +49,7 @@
 | MCP | 让 agent 自己调用舰队能力 | MCP server |
 | 脚本宿主 | 让钩子用真 Python 写，不用 shell 拼 | 内嵌 CPython |
 | 任务队列 | 持久排队、原子认领、死席回收、watchdog | `queue`、`taskwatch` |
-| 对抗复核 | 完成前必过 review + evidence | `review list/pass/fail`、`mcp fleet_review_*` |
+| 对抗复核 | 完成前必过 review + evidence；任务书声明 `verify:` 命令的单由检查席自动跑绿再 pass（GATE-002） | `review list/pass/fail/auto`、`mcp fleet_review_*` |
 | 机器池 | 按机器能力路由负载、满则改道 | `machines`、`/v1/machines` |
 | 远程执行 | 受控远程 run/ps1/shot/log/put/get | `host` |
 | 自我更新 | 全舰队版本对账 + hash 比对 + 回滚 + nightly | `update`、`selfupdate status` |
@@ -145,7 +145,7 @@ L0 领域模型  core（config/topology/agent/schedule/dispatcher/verdict）
 | `probe` | probe | 机器事实采集（清单式探测命令逐条 15s 帽，`FLEETD_PROBE_TIMEOUT_SECS` 覆盖；脚本面 run_bash_script/run_ps1_script 脚本本体 120s 帽，`FLEETD_PROBE_SCRIPT_TIMEOUT_SECS` 覆盖，scp/收尾 ssh 仍 15s；超时=None 与主机不可达同义） | 不写台账 |
 | `register` | registry | ship 心跳登记/存活 | — |
 | `relay` | forward、relay | 任务队列投递/取件 | — |
-| `scheduler` | scheduler 循环、jobs、events、headless、pyhost、selfupdate（自我更新+6h auto_tick）、attach、infra（设施探测）、machines、review、iroh_face（iroh accept/dial 面）、iroh_liveness（船侧周期 liveness hb + `/v1/iroh` 发现文档）、route_state（via 决策+迟滞状态） | 调度执行面 | 不装服务（归 service） |
+| `scheduler` | scheduler 循环、jobs、events、headless、pyhost、selfupdate（自我更新+6h auto_tick）、attach、infra（设施探测）、machines、review、review_check（自动化检查席：review 态按任务书 `verify:` 命令在 `head_at_finish` 的 scratch 检出里跑，`FLEETD_DB` 指向 scratch；全绿=pass 留日志为证，红=打回；无 `verify:`/user-verify/本地无检出=跳过，检查器自身失败=defer 不动）、iroh_face（iroh accept/dial 面）、iroh_liveness（船侧周期 liveness hb + `/v1/iroh` 发现文档）、route_state（via 决策+迟滞状态） | 调度执行面 | 不装服务（归 service） |
 | `report` | summary、fleet_view | 只读聚合/视图 | 不写任何状态 |
 | `service` | service 定义生成、scm_service | 服务安装/SCM 握手 | 不做调度（serve 入口用回调注入） |
 | `mcp` | mcp_server、tools | agent 调用舰队能力 | — |
@@ -192,6 +192,10 @@ core       → (无)
   → scheduler::events: 采集 HEAD/dirty → core::verdict::classify
   → store::ledger: 事件入账 + 派单收口
   → core::dispatcher::decide: 下一步（派下一个/提醒继续/续作/不动）
+  → GATE-001：Completed 落 review（self-check 除外）
+  → 检查席 `fleetd review auto`（GATE-002，fleetd job 定时）：任务书有 `verify:` 的单 →
+    scratch 共享克隆检出 head_at_finish → 推送核对（origin 默认分支）→ 逐条跑 verify（每条帽/总帽）
+    → `screenshot:` 文件存在且是图片 → 绿 review_pass（证据=日志）+ review_auto_passed 事件 / 红 review_fail
 ```
 
 ## 7. 已知缺口（诚实登记）
@@ -203,4 +207,5 @@ core       → (无)
 | transcript 增量监听 | 无 | 无法用介质活性判断 running/idle/stuck |
 | 周期对账 | 只有 headless 模式读 stream.jsonl | interactive 席位无兜底 |
 | flagship 关 agent | 已实现（CLI-002）：`serve --no-agent` / `FLEETD_NO_AGENT` / `[flagship] agent_enabled`，dispatch 跳过本机条目，`fleetd agent` 不启动 | — |
+| 检查席只会跑声明的命令 | GATE-002：`verify:` 命令绿 + `screenshot:` 存在即 pass；截图内容不判、无 `verify:` 的单不碰（仍靠人工/LLM 审查，积压见 GATE-003）；生产 job 待旗舰更新后再注册 | 带视觉的审查席 / MCP `fleet_review_auto` 触发面 |
 | tray 通道 | 已走 AF_UNIX（Windows raw WinSock）；Unix=home，Windows=ProgramData | 更旧系统回退策略待定 |

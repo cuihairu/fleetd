@@ -161,7 +161,7 @@ executor 列。与 libtmux 集成合并为 FLEETD-EXECUTOR-001（队列 #7）。
   review/bounced 列。
 
 边界：检查方本单仍是编排方（Hermes）人工/半自动过闸；自动化检查器（跑测试/看截图的
-review 席）是下一单。review 态超时不设自动过闸——宁可积压不可虚过。
+review 席）是下一单——已落 GATE-002，见文末 2026-12-02 增补。review 态超时不设自动过闸——宁可积压不可虚过。
 
 ## D8. 机器抽象 CSP 化（2026-11-28 派单 FLEETD-SCHED-MACHINE-001）[已落地]
 
@@ -325,3 +325,31 @@ serve 周期 liveness hb（spoke→hub）落地，设计见 docs/design/iroh-tra
 `vault::from_env()` 按 `FLEETD_CRED_BACKEND` 选；`fleetd cred check|resolve`，`[update] token_ref` 在 CLI update 面解出后
 `set_var("GITHUB_TOKEN")` 给 gh 子进程——scheduler 零改动。设计与已代决项见 docs/vault-design.md「已落地」节，
 证据 docs/evidence/vault-001-cred-seam/。
+
+## 2026-12-02 增补（GATE-002 自动化检查席）
+
+GATE-001 边界里的「下一单」：review 态的单由检查席自动跑。落地件 `scheduler::review_check` + CLI `fleetd review auto [<id>]`
+（fleetd job 定时跑；MCP 面不加，审查方照旧 `fleet_review_decide`）：
+- 触发面是 opt-in：任务书声明 `verify: <shell 命令>`（可多条，文件序全跑）才算「检查席的单」；无声明的单每拍跳过，
+  仍靠人工/LLM 审查（GATE-003 积压照旧）。`screenshot: <path>` 只验存在+非空+图片签名，内容不判。
+- 跑法：`workspaces/<seat>` 的共享克隆在 scratch 目录检出 `head_at_finish`（hex 校验后才用），命令在该检出里跑，
+  `FLEETD_DB` 指向 scratch 账本、`FLEETD_CHECK_DIR` 指向 scratch 根（测试跑不到生产账本）；每条帽 600s / 总帽 1800s
+  （`FLEETD_CHECK_CMD_SECS` / `FLEETD_CHECK_TOTAL_SECS`）。先核「done = commit+push」：head 含于 origin 默认分支的
+  tracking ref 才算，无 tracking ref 就真 fetch（`FLEETD_CHECK_OFFLINE=1` 关网）。
+- 判定：全绿 → `review_pass`（证据 = `~/.fleetd/checks/<id>.log`）+ 事件 `review_auto_passed`；任一红 / 截图缺 /
+  未推 / head 不合法 → `review_fail` 打回（原因带失败命令与日志路径，走 GATE-001 的 reject_count 与升级链）；
+  user-verify / 无 `verify:` / 无任务文本 / 无本地检出 → skipped 不动；检查器自身错（clone/checkout 失败、远端不可达、
+  spawn 错）→ deferred 原地等下一拍。同拍跨进程锁 `~/.fleetd/checks/.lock`（内容记 pid+时间，过期接管）。
+- 任务书文本取 `git show <baseline>:<path>`（席位派单后改写自己的 verify 段不算数），行内 tag 取 tag 本身；
+  `tag_is_inline` 认 `verify:` 声明，verify-only 的 tag 不再被当成文件路径。
+- 验收：18 项单测链（temp 裸 origin + 工作区克隆 + 内存账本）+ scratch 账本实弹链 `fleetd dispatch` → 席位 commit/push →
+  stop 事件 → review → 真 fleetd job 跑 `review auto` → done（红单同链打回），证据 docs/evidence/gate-002-auto-check/。
+
+已代决：
+- 自动化的范围止于「声明的命令绿 + 截图在」：不读截图内容、不跑 LLM 审查（那仍是人工/编排方的面）。
+- `user-verify` 永不自动过（硬门留给用户）；`self-check` 不经 review，本就无关。
+- 检查器是 CLI 面 + fleetd job，不塞进 serve 进程：长命令有总帽，serve tick 不能被它拖住，独立进程失败不影响调度面。
+- 生产 `review-auto` job（`*/10 * * * *`）待旗舰更新到含本提交的构建后再注册：本树 v13、生产账本 v14，v13 二进制开不了
+  生产账本；实弹链用 scratch 账本 + 真 fleetd job 过。TASKWATCH-001（声明测试命令自动跑探针）由本单覆盖：探针跑在
+  review 态而不是 Completed 之前，红即打回，比原口径多留一条 review 记录。
+

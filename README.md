@@ -15,6 +15,12 @@ observes every machine it owns.
   gate-check` — full control over seat processes and their dispatch gates.
 - **Adversarial review gate (GATE-001)**: a dispatch cannot be marked done
   without passing review with evidence. `review list / pass / fail`.
+- **Automated checker (GATE-002)**: a task that declares `verify: <shell
+  command>` lines is checked by `fleetd review auto` — the commands run in a
+  scratch checkout of the seat's declared head (scratch `FLEETD_DB`, push to
+  the default branch verified first); green passes with the log as evidence,
+  red bounces the seat with the failing command. Tasks without a `verify:`
+  block stay with a human reviewer; `user-verify` is never auto-passed.
 - **Presence & events**: Stop-hook driven seat state (working/idle/dead),
   pane-died detection, structured event log (`events` table).
 - **Resource plane**: per-machine facts (executors/tools/devices/runtime) via
