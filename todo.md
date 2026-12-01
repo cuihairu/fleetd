@@ -93,6 +93,7 @@
 
 ## GATEWAY-FORWARD（AI 模型请求 mesh 转发到统一网关；设计 docs/design/gateway-forward.md）
 
-- [ ] GATEWAY-FORWARD-001 [P1] 转发面实现：ship 侧 `127.0.0.1:8081` 监听（`FLEETD_GATEWAY_LISTEN` 可配，无旗舰不启）+ iroh ALPN `fleetd/gateway/1` 双向字节管道（TCP-over-QUIC，不解析 HTTP/SSE 不缓存）+ 旗舰侧 accept 后 dial 本机 loopback:8081 + 并发闸（默认 16，env 可配）+ 旗舰不可达 30s 内降级关监听。验收：非流式/SSE 各一跑通、并发 17 拒 1、关旗舰后新连接被拒而非挂起。证据 docs/evidence/gateway-forward/。
+- [x] GATEWAY-FORWARD-001 [P1] 转发面实现：ship 侧 `127.0.0.1:8081` 监听（`FLEETD_GATEWAY_LISTEN` 可配，无旗舰不启）+ iroh ALPN `fleetd/gateway/1` 双向字节管道（TCP-over-QUIC，不解析 HTTP/SSE 不缓存）+ 旗舰侧 accept 后 dial 本机 loopback:8081 + 并发闸（默认 16，env 可配）+ 旗舰不可达 30s 内降级关监听。验收：非流式/SSE 各一跑通、并发 17 拒 1、关旗舰后新连接被拒而非挂起。证据 docs/evidence/gateway-forward/。（c689dd8：`scheduler::gateway` 两端面 + serve 接线；实测 models 88 模型与直连一致、SSE 首块 +0.13s/86 块逐段到、17 路 0.03s 内 reset、旗舰 kill 后 6.1s 拒连+在飞 5.0s 被 cut、重启后 10.8s 自愈；落地拍板=每连接新拨不缓存（iroh selected_path 钉旧口）+ inflight 显式 close + dial 失败即重探；单测 11 个、workspace 513 全绿；只验了 Linux loopback 两进程模拟，真船接入见 004）
+- [ ] GATEWAY-FORWARD-004 [P2] 真船接入：work-runner（Linux）/cuihaitao（Windows）serve 环境加 `FLEETD_GATEWAY_LISTEN`（默认即 8081，船上无 Bifrost 不冲突）、确认旗舰 pin + `FLEETD_FLAGSHIP_URL` 已有，升级到 ≥c689dd8 重启 serve；验收=船上 `curl 127.0.0.1:8081/v1/models`（带 x-bf-vk）经隧道返回模型列表、流式 chat 一条、`systemctl --user stop fleetd` 后 30s 内拒连、start 后自动恢复；Windows 船 tray 无关、serve 为服务（env 走服务注册表，参考 IROH-HB-IMAC 的做法）。证据 docs/evidence/gateway-forward-ship/。
 - [ ] GATEWAY-FORWARD-002 [P1] Bifrost 收面：8081 从 0.0.0.0 收回 loopback（LAN 席位改走 ① Direct 面或 ③ gateway 隧道），VK 仍为唯一鉴权；部署面操作+验证 LAN 直连不再可达、隧道路径仍通。证据同上目录。LAN 席位先行改 base_url 收编（cuihaitao/openclaw）。
 - [ ] GATEWAY-FORWARD-003 [P2] 席位收编清单：各 ship 席位 base_url 指向 ship 本地 `127.0.0.1:8081`，保留直连兜底切换说明（VK 不变，一行 env 切回）；台账记录每台机器切换前后证据。
