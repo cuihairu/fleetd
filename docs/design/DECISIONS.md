@@ -24,6 +24,10 @@
 - 托盘菜单/tooltip 数据从 socket 拉；菜单"打开面板"= 原生窗口直绘 summary
 - 不弹浏览器、不出现 URL/端口概念
 - **被 TRAY-001 违背**（open_panel = cmd start http://…）
+- **TRAY-MENU-DEDUP（2026-12-01 用户令「tray 右键展示的面板有重复」）**：菜单收敛为
+  状态行 | — | `打开看板`（浏览器开旗舰地址，env > dashboard.conf > loopback）| — | `退出 fleetd`；
+  原生面板从菜单退役为隐藏路径（代码与 WM_COMMAND 101 臂保留，加一行即回滚）；
+  「本机/全局看板」两项合一。结构由 `crates/tray/src/menu.rs` 纯函数钉死并有单测。
 
 ## D-3 对抗检查闸：过闸才算 done（有效，GATE-001）
 - 派单完成必须 review pass + evidence；状态机在 dispatches 表

@@ -17,8 +17,11 @@
 //! socket (`flagship.sock`) with a one-line command protocol — no TCP, no
 //! ports, no HTTP anywhere on this wire. The gear spins by live in-flight
 //! count; a dead flagship grays the gear and the tray recovers on its own
-//! when serve comes back. The panel is a native window drawn from the same
-//! socket — no browser, no URL.
+//! when serve comes back. The native panel window drawn from the same socket
+//! is a hidden path since TRAY-MENU-DEDUP (2026-12-01): no menu row opens
+//! it, the code stays for a one-revert rollback. The menu itself is the pure
+//! plan in menu.rs: status | — | 打开看板 (browser, flagship board) | — |
+//! 退出 fleetd.
 
 // Windows-only desktop face. serve is a pure service on every platform;
 // macOS/Linux desktop indicators are future UDS-socket faces (not "tray").
@@ -47,6 +50,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::afunix;
+use crate::menu::MenuRow;
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 64;
@@ -85,11 +89,18 @@ static G_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 // --- Right-click menu (2026-11-27 用户令「右键能看状态」) -------------------
 // Status line lives in a global set by the tick (UTF-16 ready); the status
 // row is disabled with id 0 (never matched in WM_COMMAND), menu ids are
-// small consts so WM_COMMAND can act on them.
+// small consts so WM_COMMAND can act on them. The rows themselves are the
+// pure plan in menu.rs (TRAY-MENU-DEDUP, 2026-12-01): status | — | 打开看板
+// | — | 退出 fleetd.
+/// Native panel (TRAY-002). Retired from the menu by TRAY-MENU-DEDUP (12-01
+/// 用户令「面板重复」: it showed what the board rows show). No row sends this
+/// id; the WM_COMMAND arm stays so one added row brings the panel back.
 const MENU_OPEN_PANEL: usize = 101;
 const MENU_QUIT: usize = 102;
-const MENU_LOCAL_BOARD: usize = 103;
-const MENU_GLOBAL_BOARD: usize = 104;
+/// `打开看板`: the flagship board in the browser. Before TRAY-MENU-DEDUP
+/// this was two rows — 103 打开本机看板 (127.0.0.1) and 104 打开全局看板
+/// (flagship) — over the same data; one row is left and takes the 103 slot.
+const MENU_BOARD: usize = 103;
 
 /// Status text shown as the disabled first row of the menu, e.g.
 /// "fleetd 0.1.0 — 2 在飞". Written by the tick before the menu opens.
@@ -175,14 +186,14 @@ fn board_lines(json: &str) -> Vec<String> {
     lines
 }
 
-// --- Browser board entries (TRAY-001, 2026-11-30) ---------------------------
-// Board URL contract (user 2026-11-30 ruling): bare roots, no URL params —
-// serve knows this machine's own host identity. The local board is this
-// machine's own serve; the global board is the flagship's. `?host=<name>` is
-// a remote/phone concern (peering into one machine), never the tray's.
-// Addresses: a tiny override file wins, then the serve default — the pure
-// builders live in board.rs (tested on every platform); this side only
-// shells out to the browser.
+// --- Browser board entry (TRAY-001, 2026-11-30; one row since TRAY-MENU-DEDUP)
+// Board URL contract (user 2026-11-30 ruling): bare root, no URL params —
+// serve knows this machine's own host identity. `?host=<name>` is a
+// remote/phone concern (peering into one machine), never the tray's. The one
+// `打开看板` row opens the flagship address: env > dashboard.conf > loopback
+// (board::resolve_board_url; on the flagship that is this machine's own
+// serve). The pure builders live in board.rs (tested on every platform);
+// this side only shells out to the browser.
 
 /// Open a URL in the default browser. ShellExecuteW with "open" — the
 /// shell picks the user's browser; no browser process is spawned here.
@@ -201,7 +212,8 @@ unsafe fn open_url(url: &str) {
     );
 }
 
-/// Build the context menu. Returns (menu, handled); caller destroys the menu.
+/// Build the context menu by rendering the pure plan (menu::menu_rows, pinned
+/// by a unit test on every platform). Returns the menu; caller destroys it.
 unsafe fn build_menu() -> HMENU {
     let menu = CreatePopupMenu();
     if menu.is_null() {
@@ -214,24 +226,34 @@ unsafe fn build_menu() -> HMENU {
         .ok()
         .and_then(|slot| slot.clone())
         .unwrap_or_else(|| "fleetd — running".into());
-    let wide = utf16(&status);
-    AppendMenuW(menu, MF_DISABLED, 0, wide.as_ptr());
-    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-    let open_label = utf16("打开面板 (fleet overview)");
-    AppendMenuW(menu, MF_STRING, MENU_OPEN_PANEL, open_label.as_ptr());
-    // Board entries (TRAY-001): the browser, not the native panel — the
-    // web board carries the dual views + host drilldown (DASH-3a).
-    let local_label = utf16("打开本机看板 (this machine)");
-    AppendMenuW(menu, MF_STRING, MENU_LOCAL_BOARD, local_label.as_ptr());
-    let global_label = utf16("打开全局看板 (flagship)");
-    AppendMenuW(menu, MF_STRING, MENU_GLOBAL_BOARD, global_label.as_ptr());
-    let quit_label = utf16("退出 fleetd");
-    AppendMenuW(menu, MF_STRING, MENU_QUIT, quit_label.as_ptr());
+    for row in crate::menu::menu_rows() {
+        match row {
+            MenuRow::Status => {
+                let wide = utf16(&status);
+                AppendMenuW(menu, MF_DISABLED, 0, wide.as_ptr());
+            }
+            MenuRow::Separator => {
+                AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+            }
+            // The board in the browser, not the native panel — the web board
+            // carries the dual views + host drilldown (DASH-3a).
+            MenuRow::Board => {
+                let wide = utf16(row.label());
+                AppendMenuW(menu, MF_STRING, MENU_BOARD, wide.as_ptr());
+            }
+            MenuRow::Quit => {
+                let wide = utf16(row.label());
+                AppendMenuW(menu, MF_STRING, MENU_QUIT, wide.as_ptr());
+            }
+        }
+    }
     menu
 }
 
 /// Open the native panel window (FLEETD-TRAY-002: socket data drawn by the
-/// process itself — no browser, no URL, nothing to shell out to).
+/// process itself — no browser, no URL, nothing to shell out to). Retired
+/// from the menu by TRAY-MENU-DEDUP (12-01 用户令「面板重复」); kept whole so
+/// the rollback is adding one row, not rewriting the panel.
 unsafe fn open_panel() {
     if G_PANEL_OPEN.load(Ordering::SeqCst) {
         return; // one panel at a time
@@ -525,14 +547,12 @@ unsafe extern "system" fn tray_wnd_proc(
         }
         WM_COMMAND => {
             match wparam & 0xffff {
+                // Hidden path since TRAY-MENU-DEDUP: no row sends 101, the
+                // arm stays so the native panel is one menu row away.
                 MENU_OPEN_PANEL => open_panel(),
-                MENU_LOCAL_BOARD => {
-                    let (local, _) = crate::board::resolve_urls();
-                    unsafe { open_url(&local) };
-                }
-                MENU_GLOBAL_BOARD => {
-                    let (_, global) = crate::board::resolve_urls();
-                    unsafe { open_url(&global) };
+                MENU_BOARD => {
+                    let url = crate::board::resolve_board_url();
+                    unsafe { open_url(&url) };
                 }
                 MENU_QUIT => {
                     G_EXIT.store(true, Ordering::SeqCst);
@@ -754,18 +774,81 @@ mod tests {
     }
 
     #[test]
-    fn socket_path_follows_the_userprofile_rule() {
-        // The path rule is %USERPROFILE%\.fleetd\flagship.sock (same file the
-        // serve side binds). The env override wins when set.
+    fn build_menu_renders_the_pure_plan() {
+        // Walk the real HMENU (Windows CI, and wine on the Linux seats): the
+        // shell menu must be exactly the pure plan in menu.rs — disabled
+        // status row, separator, one `打开看板` row carrying MENU_BOARD,
+        // separator, `退出 fleetd` carrying MENU_QUIT — and never the native
+        // panel's id (TRAY-MENU-DEDUP: the panel is a hidden path).
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetMenuItemCount, GetMenuItemID, GetMenuState, GetMenuStringW, MF_BYPOSITION,
+        };
+        unsafe {
+            let menu = build_menu();
+            assert!(!menu.is_null());
+            let rows = crate::menu::menu_rows();
+            let count = GetMenuItemCount(menu);
+            assert_eq!(count as usize, rows.len(), "one HMENU item per planned row");
+            let mut acting_ids = Vec::new();
+            for pos in 0..count {
+                let state = GetMenuState(menu, pos as u32, MF_BYPOSITION);
+                let mut buf = [0u16; 128];
+                let len = GetMenuStringW(
+                    menu,
+                    pos as u32,
+                    buf.as_mut_ptr(),
+                    buf.len() as i32,
+                    MF_BYPOSITION,
+                );
+                let label = String::from_utf16_lossy(&buf[..len as usize]);
+                match rows[pos as usize] {
+                    MenuRow::Separator => {
+                        assert_ne!(state & MF_SEPARATOR, 0, "row {pos} must be a separator");
+                    }
+                    MenuRow::Status => {
+                        assert_ne!(
+                            state & MF_DISABLED,
+                            0,
+                            "row {pos} must be the disabled status line"
+                        );
+                        assert!(label.starts_with("fleetd"), "status row reads {label:?}");
+                    }
+                    row => {
+                        assert_eq!(
+                            state & (MF_SEPARATOR | MF_DISABLED),
+                            0,
+                            "row {pos} must be clickable"
+                        );
+                        assert_eq!(label, row.label(), "row {pos} label");
+                        acting_ids.push(GetMenuItemID(menu, pos) as usize);
+                    }
+                }
+            }
+            assert_eq!(acting_ids, vec![MENU_BOARD, MENU_QUIT]);
+            assert!(
+                !acting_ids.contains(&MENU_OPEN_PANEL),
+                "the native panel stays hidden"
+            );
+            DestroyMenu(menu);
+        }
+    }
+
+    #[test]
+    fn socket_path_follows_the_programdata_rule() {
+        // Was socket_path_follows_the_userprofile_rule, asserting
+        // %USERPROFILE%\.fleetd\flagship.sock — the TRAY-001 rule. TRAY-002
+        // moved the socket to ProgramData (serve runs as LocalSystem, the
+        // tray as the console user: homes differ) and this assertion was
+        // never followed; the windows CI test step's continue-on-error hid
+        // it. Pinned to the real rule now; the env override still wins.
         std::env::set_var("FLEETD_FLAGSHIP_SOCK", "Z:\\tmp\\probe.sock");
         assert_eq!(
             afunix::socket_path().as_deref(),
             Some("Z:\\tmp\\probe.sock")
         );
         std::env::remove_var("FLEETD_FLAGSHIP_SOCK");
-        if let Ok(home) = std::env::var("USERPROFILE") {
-            let expected = format!("{}\\.fleetd\\flagship.sock", home.trim_end_matches('\\'));
-            assert_eq!(afunix::socket_path().as_deref(), Some(expected.as_str()));
-        }
+        let base = std::env::var("PROGRAMDATA").unwrap_or_else(|_| r"C:\ProgramData".into());
+        let expected = format!("{}\\fleetd\\flagship.sock", base.trim_end_matches('\\'));
+        assert_eq!(afunix::socket_path().as_deref(), Some(expected.as_str()));
     }
 }

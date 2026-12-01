@@ -41,11 +41,11 @@
 ### ⑦ Windows Tray ✅ 可行（fleetd 仓已有 crates/tray！）
 - 仓库现状：`crates/tray/src/main.rs` 存在（Windows tray 原型已有代码）
 - 方案：tray 常驻托盘→右键菜单：
-  - 「打开本机看板」→ 默认浏览器开 `http://127.0.0.1:<port>/`（serve 就在本机，server 端自知 host 身份，**不需要 host 参数**）
-  - 「打开全局看板」→ `http://<flagship>:<port>/`（全局视图，无需参数）
-  - 仅"远程指定某台机器"的场景才需要 `?host=<name>`（如从手机看 cuihaitao）；tray 两个菜单项都不带参数
+  - 「打开看板」→ 默认浏览器开旗舰看板裸根 `http://<flagship>:<port>/`（地址 `FLEETD_FLAGSHIP_URL` > `dashboard.conf` > 本机 loopback；旗舰上就是本机 serve，server 端自知 host 身份，**不需要 host 参数**）
+  - 历史：2026-11-30 曾是「打开本机看板」(`127.0.0.1:<port>`)+「打开全局看板」两项，2026-12-01 TRAY-MENU-DEDUP（用户令「面板重复」）合并为一项——旗舰上三项全是同一份 serve，船上两项是同一份数据的两个皮；结构由 `crates/tray/src/menu.rs` 纯函数钉死（状态行 | — | 打开看板 | — | 退出 fleetd）
+  - 仅"远程指定某台机器"的场景才需要 `?host=<name>`（如从手机看 cuihaitao）；tray 菜单项不带参数
   - 「席位状态」「队列概览」等快捷项（可选二期）
-- 本机看板 vs 全局看板：同一个 serve 的页面，URL 参数区分（本机模式锁定 host=自己；全局=flagship 上的 serve）
+- 本机看板 vs 全局看板：同一个 serve 的页面，URL 参数区分（本机模式锁定 host=自己；全局=flagship 上的 serve）；tray 只开旗舰那一个
 - Windows 打包：现有 cargo-wix/nightly 管道复用
 - macOS：明确不做（用户令），代码里留 cfg(windows) 门
 

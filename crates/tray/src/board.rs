@@ -10,6 +10,9 @@ pub const DEFAULT_PORT: u16 = 3790;
 
 /// `key=value` lines from %USERPROFILE%\.fleetd\dashboard.conf — the whole
 /// override surface (flagship=…, local_port=…). No UI, no toml dependency.
+/// `local_port=` still parses so old files stay valid, but since
+/// TRAY-MENU-DEDUP (2026-12-01) nothing reads it: the local board row went
+/// with its URL.
 pub fn parse_dashboard_conf(text: &str) -> (Option<String>, Option<u16>) {
     let mut flagship = None;
     let mut port = None;
@@ -47,16 +50,15 @@ fn read_dashboard_conf() -> (Option<String>, Option<u16>) {
         .unwrap_or((None, None))
 }
 
-/// The two board URLs (user 2026-11-30 ruling): bare roots, no URL
-/// parameters — serve knows the local host's own identity, so the local
-/// board is `http://127.0.0.1:<port>/` and the global board is the
-/// flagship's bare root. Picking one machine (`?host=<name>`) is a
-/// remote/phone concern only, never the tray's.
-pub fn board_urls(flagship: &str, local_port: u16) -> (String, String) {
-    (
-        format!("http://127.0.0.1:{local_port}/"),
-        format!("{flagship}/"),
-    )
+/// The one board URL the tray opens (TRAY-MENU-DEDUP, 2026-12-01 用户令
+/// 「面板重复」): the flagship's bare root, no URL parameters (2026-11-30
+/// ruling — serve knows the local host's own identity; picking one machine
+/// with `?host=<name>` is a remote/phone concern only, never the tray's).
+/// Before 12-01 this was a `(local, global)` pair and the menu carried both;
+/// the local half `http://127.0.0.1:<local_port>/` had no other reader, so it
+/// went with its row. `flagship` comes from `resolve_flagship`.
+pub fn board_url(flagship: &str) -> String {
+    format!("{flagship}/")
 }
 
 /// The flagship board address, in order: `FLEETD_FLAGSHIP_URL` (the same
@@ -76,12 +78,14 @@ pub fn resolve_flagship(env: Option<&str>, conf: Option<&str>) -> String {
         .unwrap_or_else(|| format!("http://127.0.0.1:{DEFAULT_PORT}"))
 }
 
-pub fn resolve_urls() -> (String, String) {
-    let (flagship, local_port) = read_dashboard_conf();
+/// The URL behind the menu's one `打开看板` row: the `resolve_flagship` order
+/// (env > dashboard.conf > loopback) with the root's trailing slash. On the
+/// flagship this machine's own serve answers; a ship's tray reaches the
+/// fleet board.
+pub fn resolve_board_url() -> String {
+    let (flagship, _) = read_dashboard_conf();
     let env = std::env::var("FLEETD_FLAGSHIP_URL").ok();
-    let flagship = resolve_flagship(env.as_deref(), flagship.as_deref());
-    let local_port = local_port.unwrap_or(DEFAULT_PORT);
-    board_urls(&flagship, local_port)
+    board_url(&resolve_flagship(env.as_deref(), flagship.as_deref()))
 }
 
 #[cfg(test)]
@@ -89,12 +93,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn board_urls_bare_roots_no_params() {
-        let (local, global) = board_urls("http://192.0.2.10:3790", 3790);
-        assert_eq!(local, "http://127.0.0.1:3790/");
-        assert_eq!(global, "http://192.0.2.10:3790/");
-        let (local, _) = board_urls("http://fleet:3790", 4000);
-        assert_eq!(local, "http://127.0.0.1:4000/");
+    fn board_url_bare_root_no_params() {
+        // Was board_urls_bare_roots_no_params over the (local, global) pair:
+        // `local == http://127.0.0.1:<port>/` (3790, then 4000) went with
+        // the retired local row (TRAY-MENU-DEDUP); `global == <flagship>/`
+        // stays as the one URL.
+        assert_eq!(
+            board_url("http://192.0.2.10:3790"),
+            "http://192.0.2.10:3790/"
+        );
+        assert_eq!(board_url("http://fleet:3790"), "http://fleet:3790/");
+        // Loopback flagship = the default deployment (the flagship itself):
+        // the same address the retired local row used to open.
+        assert_eq!(
+            board_url(&resolve_flagship(None, None)),
+            "http://127.0.0.1:3790/"
+        );
+        assert!(!board_url("http://192.0.2.10:3790").contains(['?', '#']));
     }
 
     #[test]

@@ -1,0 +1,6 @@
+# cargo test -p tray --target x86_64-pc-windows-gnu --no-run (linux seat, mingw) — 2026-12-01T12:33:47+08:00
+   Compiling tray v0.1.0 (/home/cui/workspaces/fleetd/crates/tray)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.66s
+  Executable unittests src/lib.rs (target/x86_64-pc-windows-gnu/debug/build/tray/79605033b4909c52/out/fleetd_tray_lib-79605033b4909c52.exe)
+  Executable unittests src/main.rs (target/x86_64-pc-windows-gnu/debug/build/tray/d9e2fe2b37191d56/out/tray-d9e2fe2b37191d56.exe)
+exit=0

@@ -34,5 +34,5 @@ fleetd watch <run-id>
 Windows 版 fleetd 带系统托盘(木色齿轮):
 
 - **空闲**时慢速漂移;**在飞任务越多转得越快**(封顶 0.4 秒/帧,始终清晰可辨)
-- 右键菜单:状态行(`fleetd <版本> — flagship :<端口>`)、打开面板、退出
+- 右键菜单:状态行(`fleetd <版本> — <在飞数> 在飞`)、`打开看板`(默认浏览器开旗舰看板,地址取 `FLEETD_FLAGSHIP_URL` > `dashboard.conf` > 本机 loopback;旗舰上就是本机 serve)、`退出 fleetd`。原生「打开面板」与「本机/全局看板」两项 2026-12-01 起合并退役(内容重复,TRAY-MENU-DEDUP;面板代码保留,只是菜单里不再出现)
 - `fleetd service install` 同时注册开机自启(ONSTART)+ 登录托盘(ONLOGON)

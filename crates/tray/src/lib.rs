@@ -1,7 +1,9 @@
 //! fleetd-tray library face. The tray binary is Windows-only, but the board
-//! URL contract (TRAY-001) is pure and testable everywhere.
+//! URL contract (TRAY-001) and the menu plan (TRAY-MENU-DEDUP) are pure and
+//! testable everywhere.
 
 pub mod board;
+pub mod menu;
 
 #[cfg(target_os = "windows")]
 pub mod afunix;
