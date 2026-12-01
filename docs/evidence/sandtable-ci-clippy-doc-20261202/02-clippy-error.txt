@@ -1,0 +1,46 @@
+    Checking sandtable-cli v0.1.0 (/home/runner/work/sandtable/sandtable/crates/sandtable-cli)
+   Compiling jsonptr v0.7.1
+error: doc list item without indentation
+  --> crates/sandtable-cli/src/xlsx.rs:21:5
+   |
+21 | //!   them (the same discipline as the calibration layer's rule that errors
+   |     ^^
+   |
+   = help: if this is supposed to be its own paragraph, add a blank line
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#doc_lazy_continuation
+   = note: `-D clippy::doc-lazy-continuation` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::doc_lazy_continuation)]`
+help: indent this line
+   |
+21 | //!     them (the same discipline as the calibration layer's rule that errors
+   |       ++
+
+error: doc list item without indentation
+  --> crates/sandtable-cli/src/xlsx.rs:22:5
+   |
+22 | //!   never echo raw data values);
+   |     ^^
+   |
+   = help: if this is supposed to be its own paragraph, add a blank line
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#doc_lazy_continuation
+help: indent this line
+   |
+22 | //!     never echo raw data values);
+   |       ++
+
+error: could not compile `sandtable-cli` (lib) due to 2 previous errors
+warning: build failed, waiting for other jobs to finish...
+##[error]Process completed with exit code 101.
+Post job cleanup.
+[command]/usr/bin/git version
+git version 2.56.1
+Temporarily overriding HOME='/home/runner/work/_temp/4b0c0bbe-d99c-43cf-91c9-a397075dd4fa' before making global git config changes
+Adding repository directory to the temporary git global config as a safe directory
+[command]/usr/bin/git config --global --add safe.directory /home/runner/work/sandtable/sandtable
+Removing SSH command configuration
+[command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+[command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Removing HTTP extra header
+[command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+[command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.ht
+Removing includeIf entries pointing to credentials config files
