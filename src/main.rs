@@ -4561,12 +4561,17 @@ mod tests {
             assert_eq!(std::env::var("GITHUB_TOKEN").unwrap(), "ghp_dummy_0123456789");
         }
         assert_eq!(std::env::var("GITHUB_TOKEN").unwrap(), "ghp_previous");
-        // World-readable file: refused before anything is exported.
-        set_mode(&file, 0o644);
-        let e = export_update_token(Some(&cfg)).unwrap_err().to_string();
-        assert!(e.contains("0600"), "{e}");
-        assert_eq!(std::env::var("GITHUB_TOKEN").unwrap(), "ghp_previous");
-        set_mode(&file, 0o600);
+        // World-readable file: refused before anything is exported. The
+        // mode gate is unix-only (file.rs checks are cfg(unix)), so on
+        // windows assert the export path still works with the same file.
+        #[cfg(unix)]
+        {
+            set_mode(&file, 0o644);
+            let e = export_update_token(Some(&cfg)).unwrap_err().to_string();
+            assert!(e.contains("0600"), "{e}");
+            assert_eq!(std::env::var("GITHUB_TOKEN").unwrap(), "ghp_previous");
+            set_mode(&file, 0o600);
+        }
         // The ledger rows carry the reference and the fingerprint, not the value.
         let c = ledger::open().unwrap();
         let mut st = c
