@@ -28,7 +28,7 @@ fleetd 不绑定某一个 agent。对 fleetd 来说，一个 code agent = 三件
 | Agent | 启动 | 状态介质 | 结束信号（hook 差异） |
 |---|---|---|---|
 | claude（interactive/tmux） | tmux send-keys 注入任务文本 | `~/.claude/projects/<dir>/*.jsonl`（transcript 增量=活性） | Stop hook：settings.json 配 hooks.Stop，命中时回调 `fleetd event` |
-| claude（headless） | `claude -p --output-format stream-json` 一次一个进程 | `stream.jsonl`（spawn 时重定向，事件即真相） | 进程退出码 + stream 里的 result 事件；无需 hook |
+| claude（headless） | `claude --bg --permission-mode <mode> "<task>"` 一次一个进程，可 `claude attach <id>` 接回 | `session-id`（stdout 重定向；非空 = 已启动）+ `stderr.log`；状态 `claude agents --json` | 进程退出码；全新 CLAUDE_CONFIG_DIR 下 `--bg` 配 bypassPermissions 要先交互接受一次免责声明，否则立刻退出 1（启动面当启动失败报错） |
 | codex | `codex exec --json "<task>"` | `stream.jsonl`（`--json` 全事件流） | 无 hook 体系；进程退出 + JSONL 末尾 event 即完成 |
 | opencode | `opencode run --format json "<task>"` | `stream.jsonl` | 同上，无 hook |
 | 自定义/未来 agent | 实现新 Driver 即可 | 实现介质读取 | 实现结束信号 |
@@ -65,7 +65,7 @@ JSONL 尾事件也好，最终都变成同一个 `SeatEvent{seat, head, open, di
 | 状态介质 | `~/.claude/projects/*.jsonl` | spawn 时指定的 `stream.jsonl` |
 | 结束信号 | Stop hook（claude）/进程监视（其他家） | 进程退出码 + 流末事件 |
 | 崩溃恢复 | 席位还在，补一次注入/续作令 | 任务重派（台账有 fired 记录） |
-| fleetd 组件 | `fleetd agent` 的 interactive 面 | `scheduler::headless`（已实现：setsid+nohup，断连不死） |
+| fleetd 组件 | `fleetd agent` 的 interactive 面 | `scheduler::headless`（已实现：本地 `core::launch` 前台定位+宽限窗、远端 unix setsid+nohup 断连不死；启动失败报错不记行——DISPATCH-SPAWN-002） |
 
 同一任务两种模式跑的是同一份 `task.md`、走同一套闸门/台账/verdict。
 模式是派单参数，不是两套系统：现役为 `fleetd dispatch --headless` 布尔旗；`--mode headless|interactive` 是规划中的统一形态（未实现）。

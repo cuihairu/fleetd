@@ -1,0 +1,21 @@
+# D fixed: --agent codex with a fake ~/.local/bin/codex that emits the thread.started marker, then idles
+rc=0
+--- stdout
+HEADLESS codex/1796160261-task | DELIVERED | stream: /tmp/fleetd-runs/1796160261-task/stream.jsonl
+--- stderr
+[config] /tmp/dsp002/fleet.toml
+--- scratch ledger dispatches (seat|tag|state)
+headless-codex | 1796160261-task | active
+--- legacy db /tmp/dsp002/home/.fleetd/fleetd.db
+No directory
+--- run dirs under /tmp/fleetd-runs
+/tmp/fleetd-runs/1796160261-task
+  8 agent.pid
+  140 argv.txt
+  0 stderr.log
+  26 stream.jsonl
+  109 task.md
+  argv.txt: argc=3 arg=exec arg=--json arg=# DISPATCH-SPAWN-002 probe  Reply with the single word OK. Do not use any tools, do not read or write files. 
+--- fake agent pid=3721571 pgid=3721571
+killed process group -3721571
+no fake agent left

@@ -370,6 +370,31 @@ Windows PS1 launcher 分支不动（`Get-Command claude.exe -ErrorAction Stop` �
   多出一张幽灵在飞单。错误走 stderr + 非零退出码。
 - 宽限窗 2 s、兜底只认 `~/.local/bin`：覆盖「缺 binary / 起来即死」两类；要更久才失败的启动归 Stop hook / GATE-001。PATH 命中时
   行为与原先一致（`claude` 在时代码路径只多一行 `LAUNCH`）。
-- `fleetd dispatch-file --headless`（`scheduler::headless` 流式通道）与 legacy 路线仍写 `~/.fleetd/fleetd.db` 的分裂脑（CONFIG-PATH-MIGRATE
-  的「行在哪就还读哪」口径 vs 其余面读 ledger.db；兄弟席 8a1bb15 只统一了 machine 路线）都不在本单改：登记 todo DISPATCH-SPAWN-002、
-  DISPATCH-LEDGER-001，后者牵涉 hermes 侧脚本仍可能写旧文件，待拍板。
+- `fleetd dispatch-file --headless`（`scheduler::headless` 流式通道）仍走 `setsid nohup`，本单不改：登记 todo DISPATCH-SPAWN-002（见下一节）。
+  legacy 路线 `tasks` 行仍写 `~/.fleetd/fleetd.db` 的分裂脑（CONFIG-PATH-MIGRATE 的「行在哪就还读哪」口径 vs 其余面读 ledger.db；
+  兄弟席 8a1bb15 只统一了 machine 路线；`--headless` 的 `dispatches` 行一直在 ledger.db）：登记 todo DISPATCH-LEDGER-001，
+  牵涉 hermes 侧脚本仍可能写旧文件，待拍板。
+
+## 2026-12-02 增补（DISPATCH-SPAWN-002 `--headless` 通道启动失败不回写台账）
+
+`fleetd dispatch-file --headless`（`scheduler::headless`）的 local 启动也是 `bash -c "… setsid nohup claude … &"`：claude 不在 PATH 时
+生产二进制（0.1.0+g8a1bb15）在 scratch HOME 下实测 rc=0、打印 `DELIVERED`、`dispatches` 落一行 `headless-claude` state=active，
+run 目录里 `session-id` 为空、`stderr.log` 首行 `nohup: failed to run command 'claude'`——比 legacy 路线更糟，连 `NO-INIT` 都没报
+（旧 `confirm_start` 对 claude 只看文件存在，重定向已经把空文件建出来了）。
+落地件：`headless.rs` 的三种 agent 合同收成 `HeadlessSpec` 表（argv、stdout 文件、起/败/成标记），`launch_cmd` 只拼远端命令
+（unix 船：`command -v` + `~/.local/bin` 兜底 + `exit 127` 守卫在前台，只有 nohup 那段后台）；`launch()` local 分支先
+`core::launch::locate` 再建目录，`start_split` 把 stdout 写进流文件（claude = `session-id`）、stderr 单独 `stderr.log`，
+宽限窗内死亡 = Err 引用 stderr 尾；远端分支检查 ssh 退出码（非零带 stderr 报错）。`confirm_start` 对 claude 改为
+「session-id 非空」。`core::launch` 新增 `spawn_detached_split`/`start_split`/`tail_split`。
+证据 docs/evidence/dispatch-spawn-002/（生产二进制复现 + 本树三格实弹 + 12 项 headless / 13 项 launch 单测）。
+
+已代决：
+- 启动失败（缺 binary / 宽限窗内死亡 / 远端 127）在 `record_dispatch` 之前出函数：不写 `dispatches` 行，stderr 报错 + 非零退出码，
+  与 DISPATCH-SPAWN-001 同口径。run 目录保留（task.md + 空 session-id + stderr.log）供事后查。
+- 活过宽限窗但 60 s 轮询没等到启动标记（`NO-INIT`）仍记行：进程确实在跑，`fleetd watch` 接得上；这种慢启动没在生产见过，不为它加第二个宽限窗。
+- 真 `claude --bg --permission-mode bypassPermissions` 在全新 CLAUDE_CONFIG_DIR 下会立刻退出 1（要先交互接受一次免责声明），
+  现在被如实报成启动失败（stderr 尾带那句提示）——这是 claude `--bg` 的既有限制，不是本单引入；真 `--bg` 跑通需要一次性人工
+  `claude --dangerously-skip-permissions`，登记为已知限制。HEADLESS 行的 `stream:` 路径改为按 agent 打印真实文件名。
+- `crates/agent/src/agent_loop.rs:185` 船侧 agent 自己拉 claude 的同款 `setsid nohup … &` + `echo launched` 模板不在本单范围
+  （它是 agent 运行时的会话拉起，不是派单；同款「后台 127 前台 0」），登记 todo AGENT-LOOP-SPAWN-001。远端 unix 变体
+  （`remote_launch_cmd`）仍只有单测，旗舰更新到含 455ad41 的构建后在真船（imac/work-runner）实弹一次（todo 保留）。

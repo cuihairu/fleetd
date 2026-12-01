@@ -3181,8 +3181,10 @@ fn main() -> Result<()> {
                 }
                 let ledger_c = ledger::open()?;
                 ledger::record_dispatch(&ledger_c, &format!("headless-{kind}"), &run_id, None)?;
+                // claude writes its session id, codex/opencode a JSONL stream.
+                let out_file = headless::spec_for(kind).map_or("stream.jsonl", |s| s.out_file);
                 println!(
-                    "HEADLESS {kind}/{run_id} | {} | stream: /tmp/fleetd-runs/{run_id}/stream.jsonl",
+                    "HEADLESS {kind}/{run_id} | {} | stream: /tmp/fleetd-runs/{run_id}/{out_file}",
                     if delivered { "DELIVERED" } else { "NO-INIT (poll: fleetd watch)" }
                 );
             } else {

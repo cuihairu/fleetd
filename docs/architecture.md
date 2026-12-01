@@ -140,12 +140,12 @@ L0 领域模型  core（config/topology/agent/schedule/dispatcher/verdict）
 
 | crate | 内容 | 职能 | 不许做的事 |
 |---|---|---|---|
-| `core` | config、topology、agent 抽象、schedule 解析、dispatcher 决策、verdict 分类、gate、presence、executor、machine、cred（`SecretRef`/`Secret`/`SecretProvider` 切口，纯类型）、launch（headless agent 前台启动：PATH→`~/.local/bin` 定位、直接 spawn 无 shell、宽限窗内死亡即 Err；与 `hostexec` 同为进程边界） | 纯逻辑零 IO（`hostexec`/`launch` 是登记在案的进程边界） | 不碰 SQLite/网络 |
+| `core` | config、topology、agent 抽象、schedule 解析、dispatcher 决策、verdict 分类、gate、presence、executor、machine、cred（`SecretRef`/`Secret`/`SecretProvider` 切口，纯类型）、launch（headless agent 前台启动：PATH→`~/.local/bin` 定位、直接 spawn 无 shell、宽限窗内死亡即 Err；`*_split` 变体把 stderr 与流文件分开、死亡时引用 stderr；与 `hostexec` 同为进程边界） | 纯逻辑零 IO（`hostexec`/`launch` 是登记在案的进程边界） | 不碰 SQLite/网络 |
 | `store` | ledger（SQLite 台账）、dispatch_io（派单副作用）、queue（任务队列）、oplog（操作日志）、notify（infra_down→ntfy 推送）、watch、resources | 持久化 + 写副作用 | 不做调度 |
 | `probe` | probe | 机器事实采集（清单式探测命令逐条 15s 帽，`FLEETD_PROBE_TIMEOUT_SECS` 覆盖；脚本面 run_bash_script/run_ps1_script 脚本本体 120s 帽，`FLEETD_PROBE_SCRIPT_TIMEOUT_SECS` 覆盖，scp/收尾 ssh 仍 15s；超时=None 与主机不可达同义） | 不写台账 |
 | `register` | registry | ship 心跳登记/存活 | — |
 | `relay` | forward、relay | 任务队列投递/取件 | — |
-| `scheduler` | scheduler 循环、jobs、events、headless、pyhost、selfupdate（自我更新+6h auto_tick）、attach、infra（设施探测）、machines、review、review_check（自动化检查席：review 态按任务书 `verify:` 命令在 `head_at_finish` 的 scratch 检出里跑，`FLEETD_DB` 指向 scratch；全绿=pass 留日志为证，红=打回；无 `verify:`/user-verify/本地无检出=跳过，检查器自身失败=defer 不动）、iroh_face（iroh accept/dial 面）、iroh_liveness（船侧周期 liveness hb + `/v1/iroh` 发现文档）、route_state（via 决策+迟滞状态） | 调度执行面 | 不装服务（归 service） |
+| `scheduler` | scheduler 循环、jobs、events、headless（`dispatch-file --headless` / `watch` 结构化通道：claude/codex/opencode 三张 `HeadlessSpec`、本地走 `core::launch`、远端 unix 命令前台查 binary）、pyhost、selfupdate（自我更新+6h auto_tick）、attach、infra（设施探测）、machines、review、review_check（自动化检查席：review 态按任务书 `verify:` 命令在 `head_at_finish` 的 scratch 检出里跑，`FLEETD_DB` 指向 scratch；全绿=pass 留日志为证，红=打回；无 `verify:`/user-verify/本地无检出=跳过，检查器自身失败=defer 不动）、iroh_face（iroh accept/dial 面）、iroh_liveness（船侧周期 liveness hb + `/v1/iroh` 发现文档）、route_state（via 决策+迟滞状态） | 调度执行面 | 不装服务（归 service） |
 | `report` | summary、fleet_view | 只读聚合/视图 | 不写任何状态 |
 | `service` | service 定义生成、scm_service | 服务安装/SCM 握手 | 不做调度（serve 入口用回调注入） |
 | `mcp` | mcp_server、tools | agent 调用舰队能力 | — |
@@ -187,7 +187,7 @@ core       → (无)
 用户/CLI → fleetd dispatch task.md seat
   → 调度闸门：gates 检查（noauto/disabled/agent busy/cooldown）
   → store::dispatch_io: 台账记 fired
-  → 交付：headless spawn（无人值守；`core::launch` 前台定位 binary 并 spawn，宽限窗内死亡 = 报错、不记 dispatched 行——DISPATCH-SPAWN-001）或 tmux 投递（interactive）
+  → 交付：headless spawn（无人值守；`core::launch` 前台定位 binary 并 spawn，宽限窗内死亡 = 报错、不记 dispatched 行——DISPATCH-SPAWN-001；`dispatch-file --headless` 同口径——DISPATCH-SPAWN-002）或 tmux 投递（interactive）
   → agent 跑完 → Stop hook → fleetd event / curl 事件端点
   → scheduler::events: 采集 HEAD/dirty → core::verdict::classify
   → store::ledger: 事件入账 + 派单收口
@@ -208,5 +208,5 @@ core       → (无)
 | 周期对账 | 只有 headless 模式读 stream.jsonl | interactive 席位无兜底 |
 | flagship 关 agent | 已实现（CLI-002）：`serve --no-agent` / `FLEETD_NO_AGENT` / `[flagship] agent_enabled`，dispatch 跳过本机条目，`fleetd agent` 不启动 | — |
 | 检查席只会跑声明的命令 | GATE-002：`verify:` 命令绿 + `screenshot:` 存在即 pass；截图内容不判、无 `verify:` 的单不碰（仍靠人工/LLM 审查，积压见 GATE-003）；生产 job 待旗舰更新后再注册 | 带视觉的审查席 / MCP `fleet_review_auto` 触发面 |
-| 派单行仍有两个账本 | DISPATCH-SPAWN-001 后 local 启动失败两条路线都不记行；但 legacy 路线（`dispatch_legacy`）与 `dispatch-file --headless` 的行仍写 `~/.fleetd/fleetd.db`（CONFIG-PATH-MIGRATE「行在哪就还读哪」），dashboard/events/`fleetd ledger` 只读 `~/.fleetd/ledger.db`（machine 路线已统一，8a1bb15）；`--headless` 的启动仍走 `setsid nohup`，靠轮询报 `NO-INIT` | todo DISPATCH-LEDGER-001（统一到 `ledger::open`，先拍板 hermes 侧旧写入方）/ DISPATCH-SPAWN-002（改走 `core::launch`） |
+| 派单行仍有两个账本 | DISPATCH-SPAWN-001/002 后 machine、legacy、`dispatch-file --headless` 三条路线启动失败都不记行；但 legacy 路线（`dispatch_legacy`）的 `tasks` 行仍写 `~/.fleetd/fleetd.db`（CONFIG-PATH-MIGRATE「行在哪就还读哪」），dashboard/events/`fleetd ledger` 只读 `~/.fleetd/ledger.db`（machine 路线已统一，8a1bb15；`--headless` 的 `dispatches` 行一直在 ledger.db） | todo DISPATCH-LEDGER-001（统一到 `ledger::open`，先拍板 hermes 侧旧写入方） |
 | tray 通道 | 已走 AF_UNIX（Windows raw WinSock）；Unix=home，Windows=ProgramData | 更旧系统回退策略待定 |

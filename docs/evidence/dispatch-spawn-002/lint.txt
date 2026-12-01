@@ -1,0 +1,15 @@
+# cargo clippy -p fleetd-core -p scheduler -p store --all-targets
+rc=0
+lines naming headless.rs or launch.rs: 0
+
+# manifest warning (pre-existing, unrelated)
+   |
+23 | rmcp = { version = "3.8", features = ["server", "transport-io", "macros"] }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `rmcp`
+warning: `scheduler` (manifest) generated 1 warning
+
+# rustfmt --check --edition 2021 crates/core/src/launch.rs crates/scheduler/src/headless.rs
+rc=0

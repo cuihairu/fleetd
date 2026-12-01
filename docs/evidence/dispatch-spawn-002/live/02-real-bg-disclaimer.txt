@@ -1,0 +1,20 @@
+# B fixed: ~/.local/bin/claude -> real 2.1.282, fresh CLAUDE_CONFIG_DIR -> --bg disclaimer refusal inside the grace window
+rc=1
+--- stdout
+--- stderr
+[config] /tmp/dsp002/fleet.toml
+Error: headless launch failed
+
+Caused by:
+    0: local launch of claude run 1796160246-task
+    1: /tmp/dsp002/home/.local/bin/claude died with exit status: 1 578 ms after launch — log /tmp/fleetd-runs/1796160246-task/stderr.log tail: --bg with bypassPermissions requires accepting the disclaimer first. Run `claude --dangerously-skip-permissions` once interactively.
+--- scratch ledger dispatches (seat|tag|state)
+Error: unable to open database "/tmp/dsp002/home/.fleetd/ledger.db": unable to open database file
+--- legacy db /tmp/dsp002/home/.fleetd/fleetd.db
+No directory
+--- run dirs under /tmp/fleetd-runs
+/tmp/fleetd-runs/1796160246-task
+  0 session-id
+  133 stderr.log
+  109 task.md
+  stderr.log: --bg with bypassPermissions requires accepting the disclaimer first. Run `claude --dangerously-skip-permissions` once interactively.

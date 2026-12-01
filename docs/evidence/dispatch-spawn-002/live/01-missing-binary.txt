@@ -1,0 +1,15 @@
+# A fixed: PATH without claude, no ~/.local/bin/claude -> error, no row, no run dir
+rc=1
+--- stdout
+--- stderr
+[config] /tmp/dsp002/fleet.toml
+Error: headless launch failed
+
+Caused by:
+    claude not found on PATH or in ~/.local/bin
+--- scratch ledger dispatches (seat|tag|state)
+Error: unable to open database "/tmp/dsp002/home/.fleetd/ledger.db": unable to open database file
+--- legacy db /tmp/dsp002/home/.fleetd/fleetd.db
+No directory
+--- run dirs under /tmp/fleetd-runs
+(no run dirs)

@@ -1,0 +1,106 @@
+# cargo test -p fleetd-core launch::
+   Compiling fleetd-core v0.1.0 (/home/cui/workspaces/fleetd-gw/crates/core)
+8 | use crate::agent::{agent_for, AgentKind, Delivery};
+5 | use serde::Serialize;
+10 | use anyhow::{Context, Result};
+344 |     let mut timed_out = false;
+360 |                     timed_out = true;
+5 | use serde::Serialize;
+19 |     for attempt in 0..2 {
+347 |         let c = cfg();
+360 |         let c = cfg();
+369 |         let c = cfg();
+376 |         let c = cfg();
+390 |         let c = cfg();
+525 |         for i in 0..300 {
+running 13 tests
+test launch::tests::headless_args_put_the_text_last_as_one_argument ... ok
+test launch::tests::missing_everywhere_is_none_and_a_slashed_name_is_taken_as_is ... ok
+test launch::tests::path_entry_wins_and_must_be_executable ... ok
+test launch::tests::remote_cmd_looks_up_in_the_foreground_and_backgrounds_only_nohup ... ok
+test launch::tests::path_lookup_beats_the_home_fallback ... ok
+test launch::tests::start_reports_a_binary_missing_everywhere ... ok
+test launch::tests::a_missing_workdir_is_a_spawn_error_not_a_launch ... ok
+test launch::tests::task_text_is_the_shell_substitution_without_trailing_newlines ... ok
+test launch::tests::start_passes_a_clean_quick_exit_as_finished ... ok
+test launch::tests::start_turns_an_early_death_into_an_error_with_the_log_tail ... ok
+test launch::tests::remote_cmd_exits_127_when_the_agent_is_missing_and_zero_when_found ... ok
+test launch::tests::start_split_keeps_stderr_out_of_the_stream_file_and_quotes_it_on_death ... ok
+test launch::tests::start_returns_the_pid_of_a_running_agent_and_runs_in_the_cwd ... ok
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 232 filtered out; finished in 0.41s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+# cargo test -p scheduler headless::
+   Compiling fleetd-core v0.1.0 (/home/cui/workspaces/fleetd-gw/crates/core)
+   Compiling scheduler v0.1.0 (/home/cui/workspaces/fleetd-gw/crates/scheduler)
+8 | use crate::agent::{agent_for, AgentKind, Delivery};
+5 | use serde::Serialize;
+10 | use anyhow::{Context, Result};
+344 |     let mut timed_out = false;
+360 |                     timed_out = true;
+19 |     for attempt in 0..2 {
+   Compiling store v0.1.0 (/home/cui/workspaces/fleetd-gw/crates/store)
+5 | use fleetd_core::agent::{self, agent_for};
+6 | use fleetd_core::dispatcher::{decide, execute, gates_pass, task_text, Decision};
+740 |         Some(s) => (
+30 | fn push_args(host: &str, ts: i64) -> Vec<String> {
+   Compiling register v0.1.0 (/home/cui/workspaces/fleetd-gw/crates/register)
+   Compiling report v0.1.0 (/home/cui/workspaces/fleetd-gw/crates/report)
+   Compiling relay v0.1.0 (/home/cui/workspaces/fleetd-gw/crates/relay)
+16 | use crate::presence;
+1486 |         use fleetd_core::config::{FleetConfig, Host};
+14 | use anyhow::{bail, Context, Result};
+12 | use anyhow::{bail, Context, Result};
+13 | use chrono::{DateTime, Datelike, Local, Timelike};
+20 | use anyhow::{Context, Result};
+352 | / pub fn handle_stream<S: Read + Write + PeerAddr>(
+353 | |     stream: &mut S,
+354 | |     relay_token: Option<&str>,
+355 | | ) -> Result<()> {
+note: but trait `PeerAddr` is only usable at visibility `pub(crate)`
+255 | pub(crate) trait PeerAddr {
+running 12 tests
+test headless::tests::codex_cmd_uses_exec_json ... ok
+test headless::tests::claude_cmd_uses_setsid_detach ... ok
+test headless::tests::claude_cmd_quotes_task_file ... ok
+test headless::tests::opencode_cmd_uses_format_json ... ok
+test headless::tests::launch_refuses_an_unknown_kind_before_touching_anything ... ok
+test headless::tests::launch_local_refuses_a_missing_binary_without_spawning ... ok
+test headless::tests::specs_cover_three_agents ... ok
+test headless::tests::remote_cmd_looks_up_in_the_foreground_and_backgrounds_only_the_agent ... ok
+test headless::tests::confirm_start_for_an_artifact_agent_needs_a_non_empty_artifact ... ok
+test headless::tests::launch_local_turns_an_early_death_into_an_error_with_stderr ... ok
+test headless::tests::remote_cmd_exits_127_without_the_agent_and_zero_with_the_fallback ... ok
+test headless::tests::launch_local_starts_the_agent_with_the_spec_argv ... ok
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 2.03s
+
+# cargo test --workspace (FLEETD_DB=/tmp/gw-test-ledger-3.db) — per-crate results
+                 agent src/lib.rs                 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+                fleetd src/main.rs                test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+           fleetd-core src/lib.rs                 test result: ok. 245 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 218.15s
+ csp-dual-machine-demo tests/csp_dual_machine_demo.rs test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+                   mcp src/lib.rs                 test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+                 probe src/lib.rs                 test result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.05s
+              register src/lib.rs                 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+                 relay src/lib.rs                 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+                report src/lib.rs                 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+             scheduler src/lib.rs                 test result: ok. 169 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.94s
+               service src/lib.rs                 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+                 store src/lib.rs                 test result: ok. 106 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.68s
+       fleetd-tray-lib src/lib.rs                 test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+                  tray src/main.rs                test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+                 vault src/lib.rs                 test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+                 agent doc-tests                  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+           fleetd_core doc-tests                  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+                   mcp doc-tests                  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+                 probe doc-tests                  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+              register doc-tests                  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+                 relay doc-tests                  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+                report doc-tests                  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+             scheduler doc-tests                  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+               service doc-tests                  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+                 store doc-tests                  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+       fleetd_tray_lib doc-tests                  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+                 vault doc-tests                  test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+total: passed=597 failed=0 ignored=1 (rc=0)

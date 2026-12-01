@@ -141,12 +141,26 @@ pub fn remote_launch_cmd(
 /// group (unix), stdin closed, stdout and stderr in `log` (truncated, as
 /// the shell's `>` did), running in `cwd`.
 pub fn spawn_detached(binary: &Path, args: &[String], cwd: &Path, log: &Path) -> Result<Child> {
-    if let Some(dir) = log.parent() {
+    spawn_detached_split(binary, args, cwd, log, log)
+}
+
+/// `spawn_detached` with stderr in its own file: an agent whose stdout is
+/// a protocol artifact (a session id, a JSONL stream) must not get stderr
+/// noise mixed into it.
+pub fn spawn_detached_split(
+    binary: &Path,
+    args: &[String],
+    cwd: &Path,
+    out_path: &Path,
+    err_path: &Path,
+) -> Result<Child> {
+    for dir in [out_path.parent(), err_path.parent()].into_iter().flatten() {
         std::fs::create_dir_all(dir).with_context(|| format!("mkdir {}", dir.display()))?;
     }
-    let out =
-        std::fs::File::create(log).with_context(|| format!("create log {}", log.display()))?;
-    let err = out.try_clone().context("clone log handle")?;
+    let out = std::fs::File::create(out_path)
+        .with_context(|| format!("create log {}", out_path.display()))?;
+    let err = std::fs::File::create(err_path)
+        .with_context(|| format!("create log {}", err_path.display()))?;
     let mut command = Command::new(binary);
     command
         .args(args)
@@ -193,9 +207,22 @@ pub fn start(
     log: &Path,
     grace: Duration,
 ) -> Result<Started> {
+    start_split(binary, args, cwd, log, log, grace)
+}
+
+/// `start` with stderr in its own file (see `spawn_detached_split`); an
+/// early death quotes stderr first — that is where a CLI says why.
+pub fn start_split(
+    binary: &str,
+    args: &[String],
+    cwd: &Path,
+    out_path: &Path,
+    err_path: &Path,
+    grace: Duration,
+) -> Result<Started> {
     let bin =
         locate(binary).with_context(|| format!("{binary} not found on PATH or in ~/.local/bin"))?;
-    let mut child = spawn_detached(&bin, args, cwd, log)?;
+    let mut child = spawn_detached_split(&bin, args, cwd, out_path, err_path)?;
     let began = Instant::now();
     loop {
         match child.try_wait().context("wait for the launched agent")? {
@@ -206,10 +233,10 @@ pub fn start(
                 })
             }
             Some(status) => bail!(
-                "{} exited {status} {} ms after launch — {}",
+                "{} died with {status} {} ms after launch — {}",
                 bin.display(),
                 began.elapsed().as_millis(),
-                tail(log)
+                tail_split(out_path, err_path)
             ),
             None if began.elapsed() >= grace => break,
             None => std::thread::sleep(Duration::from_millis(25)),
@@ -232,18 +259,20 @@ pub fn start(
 /// Last `TAIL_BYTES` of the log as one line (the error an early death
 /// wrote is at the end: `nohup: failed to run command`, a node stack, …).
 fn tail(log: &Path) -> String {
-    let Ok(mut f) = std::fs::File::open(log) else {
-        return format!("log {} (unreadable)", log.display());
-    };
+    match tail_text(log) {
+        Some(text) => format!("log {} tail: {}", log.display(), text.replace('\n', " | ")),
+        None => format!("log {} (empty or unreadable)", log.display()),
+    }
+}
+
+/// The last `TAIL_BYTES` of `log` as text; None when unreadable or empty.
+fn tail_text(log: &Path) -> Option<String> {
+    let mut f = std::fs::File::open(log).ok()?;
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-    let start = len.saturating_sub(TAIL_BYTES);
-    if f.seek(SeekFrom::Start(start)).is_err() {
-        return format!("log {} (unreadable)", log.display());
-    }
+    f.seek(SeekFrom::Start(len.saturating_sub(TAIL_BYTES)))
+        .ok()?;
     let mut buf = Vec::new();
-    if f.read_to_end(&mut buf).is_err() {
-        return format!("log {} (unreadable)", log.display());
-    }
+    f.read_to_end(&mut buf).ok()?;
     let text: String = String::from_utf8_lossy(&buf)
         .trim()
         .chars()
@@ -253,10 +282,20 @@ fn tail(log: &Path) -> String {
         .into_iter()
         .rev()
         .collect();
-    if text.is_empty() {
-        return format!("log {} is empty", log.display());
+    (!text.is_empty()).then_some(text)
+}
+
+/// `tail` over a split stdout/stderr pair: stderr speaks first (a CLI's
+/// "why" lands there), stdout only when stderr stayed empty.
+fn tail_split(out_path: &Path, err_path: &Path) -> String {
+    match tail_text(err_path) {
+        Some(text) => format!(
+            "log {} tail: {}",
+            err_path.display(),
+            text.replace('\n', " | ")
+        ),
+        None => tail(out_path),
     }
-    format!("log {} tail: {}", log.display(), text.replace('\n', " | "))
 }
 
 #[cfg(test)]
@@ -512,8 +551,7 @@ mod tests {
         )
         .unwrap_err()
         .to_string();
-        assert!(err.contains("exited"), "{err}");
-        assert!(err.contains("status: 3"), "{err}");
+        assert!(err.contains("died with exit status: 3"), "{err}");
         assert!(err.contains("log"), "{err}");
         assert!(err.contains("boom"), "{err}");
         assert_eq!(std::fs::read_to_string(&log).unwrap(), "boom\n");
@@ -537,6 +575,48 @@ mod tests {
         assert!(started.describe().contains("exited 0"));
         // stdin is closed (cat returned at once) and the log captured stdout.
         assert_eq!(std::fs::read_to_string(&log).unwrap(), "done\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn start_split_keeps_stderr_out_of_the_stream_file_and_quotes_it_on_death() {
+        let dir = temp("start-split");
+        let out = dir.join("stream.out");
+        let err = dir.join("stderr.log");
+        let error = start_split(
+            "sh",
+            &[
+                "-c".into(),
+                "echo session-123; echo 'refusing: disclaimer' >&2; exit 1".into(),
+            ],
+            &dir,
+            &out,
+            &err,
+            Duration::from_millis(500),
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "session-123\n");
+        assert_eq!(
+            std::fs::read_to_string(&err).unwrap(),
+            "refusing: disclaimer\n"
+        );
+        assert!(error.contains("status: 1"), "{error}");
+        assert!(error.contains("refusing: disclaimer"), "{error}");
+        // An empty stderr: the stdout file is quoted instead.
+        std::fs::remove_file(&err).unwrap();
+        let error = start_split(
+            "sh",
+            &["-c".into(), "echo only-out; exit 2".into()],
+            &dir,
+            &out,
+            &err,
+            Duration::from_millis(500),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("only-out"), "{error}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

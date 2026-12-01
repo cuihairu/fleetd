@@ -1,0 +1,17 @@
+# 00 before: production binary /home/cui/workspaces/fleetd/target/release/fleetd (fleetd 0.1.0+g8a1bb15), PATH without claude, no ~/.local/bin/claude
+rc=0
+--- stdout
+done
+HEADLESS claude/1796160244-task | DELIVERED | stream: /tmp/fleetd-runs/1796160244-task/stream.jsonl
+--- stderr
+[config] /tmp/dsp002/fleet.toml
+--- scratch ledger dispatches (seat|tag|state)
+headless-claude | 1796160244-task | active
+--- legacy db /tmp/dsp002/home/.fleetd/fleetd.db
+No directory
+--- run dirs under /tmp/fleetd-runs
+/tmp/fleetd-runs/1796160244-task
+  0 session-id
+  65 stderr.log
+  109 task.md
+  stderr.log: nohup: failed to run command 'claude': No such file or directory
