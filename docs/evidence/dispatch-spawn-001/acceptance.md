@@ -59,7 +59,7 @@ B/B2 的真跑用 `env -i` 显式传 `ANTHROPIC_*`（值不入证据），`CLAUD
   窗内干净退 0 算启动成功（极短任务），完成与否同样交给 Stop hook / GATE-001。
 - 兜底只认 `~/.local/bin`（与 `command -v` 并列，不做全盘搜）；`claude` 仍由 PATH 优先解析，PATH 命中时行为与原先 `nohup claude` 一致。
 - `fleetd dispatch-file --headless`（`scheduler::headless`，另一条流式通道）仍 `setsid nohup claude`，靠 `confirm_start` 轮询报 `NO-INIT`，
-  但 ledger 行照写——登记 todo `HEADLESS-SPAWN-001`，不在本单改。
+  但 ledger 行照写——登记 todo `DISPATCH-SPAWN-002`，不在本单改。
 - legacy 路线的 `tasks` 行仍写 `~/.fleetd/fleetd.db`（`paths::dispatch_db_path`，CONFIG-PATH-MIGRATE 的「行在哪就还读哪」口径），
   而 dashboard / events / `fleetd ledger` / machine 路线都读 `~/.fleetd/ledger.db`（兄弟席 MACHINE-ACCOUNTING defect 2 只修了 machine 路线）
   ——实弹 B2 可见。这是另一处分裂脑，牵涉 hermes 侧 `fleet-dispatch.py` 仍可能写旧文件，登记 todo `DISPATCH-LEDGER-001` 待拍板，不在本单改。

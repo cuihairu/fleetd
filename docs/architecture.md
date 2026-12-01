@@ -208,5 +208,5 @@ core       → (无)
 | 周期对账 | 只有 headless 模式读 stream.jsonl | interactive 席位无兜底 |
 | flagship 关 agent | 已实现（CLI-002）：`serve --no-agent` / `FLEETD_NO_AGENT` / `[flagship] agent_enabled`，dispatch 跳过本机条目，`fleetd agent` 不启动 | — |
 | 检查席只会跑声明的命令 | GATE-002：`verify:` 命令绿 + `screenshot:` 存在即 pass；截图内容不判、无 `verify:` 的单不碰（仍靠人工/LLM 审查，积压见 GATE-003）；生产 job 待旗舰更新后再注册 | 带视觉的审查席 / MCP `fleet_review_auto` 触发面 |
-| 派单行仍有两个账本 | DISPATCH-SPAWN-001 后 local 启动失败两条路线都不记行；但 legacy 路线（`dispatch_legacy`）与 `dispatch-file --headless` 的行仍写 `~/.fleetd/fleetd.db`（CONFIG-PATH-MIGRATE「行在哪就还读哪」），dashboard/events/`fleetd ledger` 只读 `~/.fleetd/ledger.db`（machine 路线已统一，8a1bb15）；`--headless` 的启动仍走 `setsid nohup`，靠轮询报 `NO-INIT` | todo DISPATCH-LEDGER-001（统一到 `ledger::open`，先拍板 hermes 侧旧写入方）/ HEADLESS-SPAWN-001（改走 `core::launch`） |
+| 派单行仍有两个账本 | DISPATCH-SPAWN-001 后 local 启动失败两条路线都不记行；但 legacy 路线（`dispatch_legacy`）与 `dispatch-file --headless` 的行仍写 `~/.fleetd/fleetd.db`（CONFIG-PATH-MIGRATE「行在哪就还读哪」），dashboard/events/`fleetd ledger` 只读 `~/.fleetd/ledger.db`（machine 路线已统一，8a1bb15）；`--headless` 的启动仍走 `setsid nohup`，靠轮询报 `NO-INIT` | todo DISPATCH-LEDGER-001（统一到 `ledger::open`，先拍板 hermes 侧旧写入方）/ DISPATCH-SPAWN-002（改走 `core::launch`） |
 | tray 通道 | 已走 AF_UNIX（Windows raw WinSock）；Unix=home，Windows=ProgramData | 更旧系统回退策略待定 |

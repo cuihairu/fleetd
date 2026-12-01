@@ -371,5 +371,5 @@ Windows PS1 launcher 分支不动（`Get-Command claude.exe -ErrorAction Stop` �
 - 宽限窗 2 s、兜底只认 `~/.local/bin`：覆盖「缺 binary / 起来即死」两类；要更久才失败的启动归 Stop hook / GATE-001。PATH 命中时
   行为与原先一致（`claude` 在时代码路径只多一行 `LAUNCH`）。
 - `fleetd dispatch-file --headless`（`scheduler::headless` 流式通道）与 legacy 路线仍写 `~/.fleetd/fleetd.db` 的分裂脑（CONFIG-PATH-MIGRATE
-  的「行在哪就还读哪」口径 vs 其余面读 ledger.db；兄弟席 8a1bb15 只统一了 machine 路线）都不在本单改：登记 todo HEADLESS-SPAWN-001、
+  的「行在哪就还读哪」口径 vs 其余面读 ledger.db；兄弟席 8a1bb15 只统一了 machine 路线）都不在本单改：登记 todo DISPATCH-SPAWN-002、
   DISPATCH-LEDGER-001，后者牵涉 hermes 侧脚本仍可能写旧文件，待拍板。
