@@ -27,7 +27,7 @@
 
 use std::{
     io::{ErrorKind, Read, Write},
-    net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -193,8 +193,13 @@ pub fn parse_flagship_url(url: &str) -> Result<FlagshipTarget, String> {
 }
 
 /// Direct dial hints for the flagship: every address its HTTP host
-/// resolves to, paired with the UDP port the discovery face reported.
-pub fn dial_hints(target: &FlagshipTarget, udp_port: u16) -> Result<Vec<SocketAddr>, String> {
+/// resolves to, paired with the UDP port of the bound socket of the same
+/// family. iroh binds v4 and v6 separately and the two ports differ, so
+/// the v4 address of a dual-stack flagship must get the v4 port.
+pub fn dial_hints(
+    target: &FlagshipTarget,
+    bound: &[SocketAddr],
+) -> Result<Vec<SocketAddr>, String> {
     let addrs: Vec<IpAddr> = (target.host.as_str(), target.port)
         .to_socket_addrs()
         .map_err(|e| format!("resolve {}: {e}", target.host))?
@@ -203,14 +208,23 @@ pub fn dial_hints(target: &FlagshipTarget, udp_port: u16) -> Result<Vec<SocketAd
     if addrs.is_empty() {
         return Err(format!("resolve {}: no addresses", target.host));
     }
+    let fallback = bound.first().map(|a| a.port()).unwrap_or(0);
     Ok(addrs
         .into_iter()
-        .map(|ip| SocketAddr::new(ip, udp_port))
+        .map(|ip| {
+            let port = bound
+                .iter()
+                .find(|b| b.is_ipv4() == ip.is_ipv4())
+                .map(|b| b.port())
+                .unwrap_or(fallback);
+            SocketAddr::new(ip, port)
+        })
         .collect())
 }
 
 /// What `GET /v1/iroh` answers: the live EndpointId, the UDP port behind
-/// it, the bound sockets for the operator's eye, and the flagship's name.
+/// it, every bound socket (`ip:port`, one per family — the port differs
+/// between them), and the flagship's name.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DiscoveryDoc {
     pub id: String,
@@ -243,10 +257,11 @@ pub fn discovery_response() -> (u16, String) {
     }
 }
 
-/// The discovery answer as `(EndpointId, UDP port)`. Anything else — a
+/// The discovery answer as `(EndpointId, bound UDP sockets)`. A document
+/// without `addrs` yields its `port` for both families. Anything else — a
 /// 503's error object, a malformed id, port 0 — is refused: a ship must
 /// never dial an address it did not get from the flagship it trusts.
-pub fn parse_discovery(body: &str) -> Result<(EndpointId, u16), String> {
+pub fn parse_discovery(body: &str) -> Result<(EndpointId, Vec<SocketAddr>), String> {
     let doc: DiscoveryDoc = serde_json::from_str(body)
         .map_err(|e| format!("discovery body is not the iroh document: {e}"))?;
     let id = doc
@@ -256,7 +271,20 @@ pub fn parse_discovery(body: &str) -> Result<(EndpointId, u16), String> {
     if doc.port == 0 {
         return Err("discovery names no UDP port".into());
     }
-    Ok((id, doc.port))
+    let bound: Vec<SocketAddr> = doc
+        .addrs
+        .iter()
+        .filter_map(|a| a.parse::<SocketAddr>().ok())
+        .collect();
+    let bound = if bound.is_empty() {
+        vec![
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), doc.port),
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), doc.port),
+        ]
+    } else {
+        bound
+    };
+    Ok((id, bound))
 }
 
 /// HTTP/1.1 GET over a `TcpStream` — no client crate in the tree and the
@@ -419,7 +447,7 @@ pub fn tick_within(
         Ok(b) => b,
         Err(e) => return Outcome::Unreachable(e),
     };
-    let (id, port) = match parse_discovery(&body) {
+    let (id, bound) = match parse_discovery(&body) {
         Ok(v) => v,
         Err(e) => return Outcome::Unreachable(e),
     };
@@ -435,7 +463,7 @@ pub fn tick_within(
         Ok(false) => return Outcome::NotPinned(id.to_string()),
         Err(e) => return Outcome::Unreachable(format!("ledger: {e:#}")),
     }
-    let hints = match dial_hints(&target, port) {
+    let hints = match dial_hints(&target, &bound) {
         Ok(h) => h,
         Err(e) => return Outcome::Unreachable(e),
     };
@@ -693,16 +721,30 @@ mod tests {
     #[test]
     fn discovery_document_round_trips_and_refuses_junk() {
         let id = SecretKey::generate().public();
+        // The live shape on a dual-stack flagship: one port per family.
         let addrs: Vec<SocketAddr> = vec![
             "0.0.0.0:41234".parse().unwrap(),
-            "[::]:41234".parse().unwrap(),
+            "[::]:41235".parse().unwrap(),
         ];
         let doc = discovery_doc(&id, &addrs, "flagship");
         let parsed = parse_discovery(&doc).unwrap();
-        assert_eq!(parsed, (id, 41234));
+        assert_eq!(parsed, (id, addrs.clone()));
         let v: serde_json::Value = serde_json::from_str(&doc).unwrap();
         assert_eq!(v["self_host"], "flagship");
+        assert_eq!(v["port"], 41234);
         assert_eq!(v["addrs"].as_array().unwrap().len(), 2);
+        // A document without `addrs` names one port for both families.
+        let bare = parse_discovery(
+            r#"{"id":"__ID__","port":41234}"#.replace("__ID__", &id.to_string()).as_str(),
+        )
+        .unwrap();
+        assert_eq!(
+            bare.1,
+            vec![
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 41234),
+                SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 41234),
+            ]
+        );
         // A 503 body, junk, a bad id, a missing port.
         assert!(parse_discovery(r#"{"error":"iroh face not bound"}"#).is_err());
         assert!(parse_discovery("<html>").is_err());
@@ -888,20 +930,43 @@ mod tests {
     }
 
     #[test]
-    fn dial_hints_pair_every_resolved_address_with_the_reported_port() {
+    fn dial_hints_pair_each_family_with_its_own_reported_port() {
+        let bound: Vec<SocketAddr> = vec![
+            "0.0.0.0:41234".parse().unwrap(),
+            "[::]:41235".parse().unwrap(),
+        ];
+        // localhost resolves to loopback: every family gets its own port.
         let t = parse_flagship_url("http://localhost:3790").unwrap();
-        let hints = dial_hints(&t, 41234).unwrap();
+        let hints = dial_hints(&t, &bound).unwrap();
         assert!(!hints.is_empty());
+        assert!(hints.iter().all(|h| h.ip().is_loopback()));
         assert!(hints
             .iter()
-            .all(|h| h.port() == 41234 && h.ip().is_loopback()));
+            .all(|h| h.port() == if h.is_ipv4() { 41234 } else { 41235 }));
+        // The live case: a v4 flagship name gets the v4 port even when the
+        // v6 socket was bound first.
+        let v4 = parse_flagship_url("http://127.0.0.1:3790").unwrap();
+        let reversed = vec![
+            "[::]:41235".parse().unwrap(),
+            "0.0.0.0:41234".parse().unwrap(),
+        ];
+        assert_eq!(
+            dial_hints(&v4, &reversed).unwrap(),
+            vec!["127.0.0.1:41234".parse::<SocketAddr>().unwrap()]
+        );
+        // A bound list of the other family only: fall back to its first port.
+        let v6_only = vec!["[::]:41235".parse().unwrap()];
+        assert_eq!(
+            dial_hints(&v4, &v6_only).unwrap(),
+            vec!["127.0.0.1:41235".parse::<SocketAddr>().unwrap()]
+        );
         assert!(dial_hints(
             &FlagshipTarget {
                 host: "no.such.host.invalid".into(),
                 port: 3790,
                 is_loopback: false
             },
-            1
+            &bound
         )
         .is_err());
     }
