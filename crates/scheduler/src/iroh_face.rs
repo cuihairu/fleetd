@@ -80,7 +80,7 @@ pub fn load_or_create_secret(path: &Path) -> Result<SecretKey> {
 
 /// Build the fleet endpoint: Minimal preset (ring TLS, no n0 bootstrap —
 /// outbound fallback must not touch third-party relays), no relay this
-/// ticket (LAN PoC; the dev relay is a later ticket), both ALPNs registered.
+/// ticket (LAN PoC; the dev relay is a later ticket), every ALPN registered.
 pub async fn build_endpoint(secret: &SecretKey) -> Result<Endpoint> {
     build_endpoint_on(secret, None).await
 }
@@ -94,6 +94,7 @@ pub async fn build_endpoint_on(secret: &SecretKey, bind: Option<&str>) -> Result
         .alpns(vec![
             iroh_proto::ALPN_HB.to_vec(),
             iroh_proto::ALPN_EXEC.to_vec(),
+            iroh_proto::ALPN_GATEWAY.to_vec(),
         ])
         .relay_mode(RelayMode::Disabled);
     if let Some(addr) = bind {
@@ -557,6 +558,20 @@ pub async fn accept_loop_with(
     on_hb: Arc<dyn Fn(HbEnvelope, EndpointId) + Send + Sync>,
     on_exec: Arc<ExecHandler>,
 ) {
+    accept_loop_full(ep, on_hb, on_exec, None).await
+}
+
+/// [`accept_loop_with`] plus the gateway forward face (GATEWAY-FORWARD-001):
+/// with `gateway` set, `fleetd/gateway/1` connections are handed to
+/// [`crate::gateway::serve_gateway_conn`] (one bidirectional stream per
+/// forwarded TCP connection, raw bytes, concurrency-gated); without it
+/// every gateway connection is closed at once — nothing is forwarded.
+pub async fn accept_loop_full(
+    ep: Endpoint,
+    on_hb: Arc<dyn Fn(HbEnvelope, EndpointId) + Send + Sync>,
+    on_exec: Arc<ExecHandler>,
+    gateway: Option<Arc<crate::gateway::GatewayAccept>>,
+) {
     loop {
         let Some(incoming) = ep.accept().await else {
             // Endpoint closed (serve shutting down or test teardown).
@@ -568,6 +583,7 @@ pub async fn accept_loop_with(
         };
         let on_hb = Arc::clone(&on_hb);
         let on_exec = Arc::clone(&on_exec);
+        let gateway = gateway.clone();
         // One task per connection keeps a slow peer from stalling others.
         let _ = tokio::spawn(async move {
             let conn = match accepting.await {
@@ -580,6 +596,14 @@ pub async fn accept_loop_with(
             let remote = conn.remote_id();
             if conn.alpn() == iroh_proto::ALPN_EXEC {
                 handle_exec_conn(&conn, remote, &on_exec).await;
+            } else if conn.alpn() == iroh_proto::ALPN_GATEWAY {
+                match gateway {
+                    Some(gw) => crate::gateway::serve_gateway_conn(conn, remote, gw).await,
+                    None => {
+                        eprintln!("iroh gateway: {remote} dialed the gateway ALPN, face not enabled; closed");
+                        conn.close(0u32.into(), b"gateway face not enabled");
+                    }
+                }
             } else {
                 handle_hb_conn(&conn, remote, on_hb.as_ref()).await;
             }
@@ -695,6 +719,19 @@ pub fn spawn_accept_face_with(
     on_hb: Arc<dyn Fn(HbEnvelope, EndpointId) + Send + Sync>,
     on_exec: Arc<ExecHandler>,
 ) -> AcceptFaceHandle {
+    spawn_accept_face_full(secret, on_hb, on_exec, None)
+}
+
+/// [`spawn_accept_face_with`] plus the gateway forward face
+/// (GATEWAY-FORWARD-001): `gateway` carries the upstream address, the
+/// concurrency gate and the peer policy for `fleetd/gateway/1` connections.
+/// Serve is the only caller that passes it.
+pub fn spawn_accept_face_full(
+    secret: SecretKey,
+    on_hb: Arc<dyn Fn(HbEnvelope, EndpointId) + Send + Sync>,
+    on_exec: Arc<ExecHandler>,
+    gateway: Option<Arc<crate::gateway::GatewayAccept>>,
+) -> AcceptFaceHandle {
     let (tx, rx) = std::sync::mpsc::channel();
     let join = std::thread::Builder::new()
         .name("iroh-accept".into())
@@ -721,7 +758,7 @@ pub fn spawn_accept_face_with(
                 // Published for the discovery face before the first accept:
                 // a ship asking /v1/iroh must get the live id and port.
                 let _ = BOUND_ENDPOINT.set((ep.id(), ep.bound_sockets()));
-                accept_loop_with(ep, on_hb, on_exec).await;
+                accept_loop_full(ep, on_hb, on_exec, gateway).await;
             });
             // Reached when the endpoint was closed by the owning process.
         })

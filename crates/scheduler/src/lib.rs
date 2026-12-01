@@ -5,6 +5,7 @@
 pub mod afunix_win;
 pub mod attach;
 pub mod events;
+pub mod gateway;
 pub mod headless;
 pub mod infra;
 pub mod iroh_face;

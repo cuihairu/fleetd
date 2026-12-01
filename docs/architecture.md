@@ -102,6 +102,11 @@
   exec 走 `fleetd/exec/1`（IROH-002），只认 pinned 对端；结果 raw 字节端到端，超 256 KiB 单帧走头帧+块帧
   （gzip 可选，老 dialer 看到 truncated=true），目标机每流 64 MiB 帽（IROH-006）；CLI plain 模式 stdout 写原始字节、
   状态行在 stderr，`--json` 带 `stdout_b64/stderr_b64`，MCP `iroh_exec` 文本每流 256 KiB 帽。
+  模型网关转发走 `fleetd/gateway/1`（GATEWAY-FORWARD-001，设计 docs/design/gateway-forward.md）：船侧 serve 在
+  `127.0.0.1:8081` 监听（`FLEETD_GATEWAY_LISTEN`，有 `FLEETD_FLAGSHIP_URL` + 旗舰 pin 才开），每条本地 TCP 连接
+  新拨一条 iroh 连接、一条双向流，旗舰 accept 后 dial 本机 Bifrost（`FLEETD_GATEWAY_UPSTREAM`）双向 pump 字节到
+  EOF，不解析不缓冲（SSE 逐段到）；旗舰侧 16 路并发流帽（全局，`FLEETD_GATEWAY_MAX_CONNS`），超限 reset 流。船侧周期探测
+  旗舰（10s）+ dial 失败即重探，旗舰不可达 → 关监听 + 显式 close 在飞连接（客户端收 RST），恢复后自动重开。
 - Stop hook → serve：`fleetd event`（CLI 回退）或 curl 到事件端点
 - 文件位置（2026-12-01 用户令：fleetd 与 hermes 无关，默认路径全部迁出 `~/.hermes`，`fleetd_core::paths` 一处定义）：
   配置先读 `~/.fleetd/fleet.toml`，不存在（或只有 `[ship]`/`[fleet]` 拓扑段、没有 `[[hosts]]`）再读旧的

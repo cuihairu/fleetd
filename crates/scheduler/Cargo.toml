@@ -21,7 +21,7 @@ toml.workspace = true
 rusqlite.workspace = true
 dirs.workspace = true
 rmcp = { version = "3.8", features = ["server", "transport-io", "macros"] }
-tokio = { version = "1", features = ["io-std", "io-util", "rt", "macros", "time"] }
+tokio = { version = "1", features = ["io-std", "io-util", "rt", "macros", "time", "net", "sync"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 pyo3 = { version = "0.30", features = ["auto-initialize"] }

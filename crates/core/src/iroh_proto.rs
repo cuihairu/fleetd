@@ -21,6 +21,11 @@ pub const ALPN_HB: &[u8] = b"fleetd/hb/1";
 /// Exec channel ALPN: one [`ExecRequest`] frame in, one result — a header
 /// frame plus, for large streams, chunk frames — back on the same stream.
 pub const ALPN_EXEC: &[u8] = b"fleetd/exec/1";
+/// Gateway channel ALPN (GATEWAY-FORWARD-001): raw byte pipes, no frames —
+/// one bidirectional stream per forwarded TCP connection, pumped to EOF
+/// both ways. LLM traffic is SSE, so nothing on this channel may parse,
+/// buffer or reshape the bytes (scheduler::gateway).
+pub const ALPN_GATEWAY: &[u8] = b"fleetd/gateway/1";
 
 /// Frame cap: heartbeats are small JSON documents and exec results that do
 /// not fit one frame travel as a header plus chunk frames
@@ -477,6 +482,7 @@ mod tests {
     fn alpn_strings_match_the_design() {
         assert_eq!(ALPN_HB, b"fleetd/hb/1");
         assert_eq!(ALPN_EXEC, b"fleetd/exec/1");
+        assert_eq!(ALPN_GATEWAY, b"fleetd/gateway/1");
     }
 
     #[test]

@@ -54,3 +54,26 @@ ship 席位 → 127.0.0.1:8081 (ship 本地 fleetd 监听)
    新连接被拒而非挂起。
 3. 并发 17 路时第 17 路被拒，前 16 路正常。
 4. relay 视角抓包（dev relay 日志）只见 EndpointId+密文长度，无明文请求。
+
+## 实现记录（GATEWAY-FORWARD-001，2026-12-02）
+
+代码：`crates/scheduler/src/gateway.rs`（转发面本体）、`iroh_face.rs`（accept 按
+`ALPN_GATEWAY` 分派）、`crates/core/src/iroh_proto.rs`（ALPN 常量）；serve 启动时
+`gateway::start_from_env()` 按环境各端拉起。验收实测与可重放脚本：
+`docs/evidence/gateway-forward/`。
+
+设计里没写、实现时定下的几条：
+
+- **每条本地连接新拨一条 QUIC 连接，不复用**。iroh 对同一 EndpointId 只认一条
+  `selected_path`，只要还有连接开着就一直往那个地址发——旗舰重启换 UDP 端口后，
+  复用的旧连接会让所有新 dial 卡到空闲超时。改为按连接拨号 + 登记在飞连接
+  （`inflight`）。
+- **降级两路触发**：周期探测（发现文档 `/v1/iroh` + 一次拨号，默认 10s）和任何一次
+  dial 失败立即重探（`reprobe`）。判定旗舰不可达 → 关监听 + 显式 `close()` 在飞连接
+  （客户端收 RST，不等 30s 空闲超时）；发现文档地址变了（旗舰换端口）同样切掉在飞
+  连接。旗舰恢复后探测通过即重开监听，不需要重启 serve。
+- **并发闸在旗舰侧按流计数**，超限 `refuse`（STOP_SENDING + RESET_STREAM）：ship 侧
+  客户端看到连接立即被重置，不挂起。
+- **dial 失败回 RST**：ship 侧 `set_linger(0)` 关 TCP，客户端快速失败；连续 3 次 dial
+  失败同样关监听。dial 超时默认 5s（QUIC 对死端口没有 ICMP 快速失败）。
+- 设计验收第 4 条（relay 视角只见密文）是 iroh 传输层既有性质，本单未单独抓包。

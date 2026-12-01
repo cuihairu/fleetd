@@ -284,10 +284,36 @@ fn start_iroh_face(cfg: Option<&FleetConfig>) {
     // Exec policy for fleetd/exec/1 connections: known-peer gate + local
     // run + audit (IROH-002). Serve is the only caller enabling it; the
     // hb-only spawn_accept_face refuses every exec.
-    let face = scheduler::iroh_face::spawn_accept_face_with(
+    //
+    // GATEWAY-FORWARD-001: the forward face rides the same endpoint (ALPN
+    // fleetd/gateway/1): pinned peers forward raw bytes to the upstream
+    // gateway, `gw.max_conns` streams at a time.
+    let gateway = match scheduler::gateway::GatewayCfg::from_env() {
+        Ok(gw) => {
+            eprintln!(
+                "fleetd gateway: forward face upstream {} cap {} stream(s)",
+                gw.upstream,
+                gw.max_conns
+            );
+            Some(std::sync::Arc::new(scheduler::gateway::GatewayAccept {
+                gate: scheduler::gateway::Gate::new(gw.max_conns),
+                upstream: gw.upstream,
+                peers: std::sync::Arc::new(scheduler::gateway::PeerGate::new(
+                    pins.iter().map(|(_, id)| *id),
+                    Some(std::sync::Arc::new(store::ledger::open)),
+                )),
+            }))
+        }
+        Err(e) => {
+            eprintln!("fleetd gateway: forward face disabled, {e}");
+            None
+        }
+    };
+    let face = scheduler::iroh_face::spawn_accept_face_full(
         secret,
         on_hb,
         scheduler::iroh_face::default_exec_handler(),
+        gateway,
     );
     match face.endpoint.recv_timeout(std::time::Duration::from_secs(10)) {
         Ok(Ok(ep)) => {
@@ -4035,6 +4061,10 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
     // IROH-HB-PERIODIC: on a ship (FLEETD_FLAGSHIP_URL set) the periodic
     // liveness beat to the flagship; without the variable it is one line.
     scheduler::iroh_liveness::start_from_env();
+    // GATEWAY-FORWARD-001: on a ship, the loopback listener forwarding LLM
+    // traffic to the flagship's gateway over the mesh; without a flagship
+    // configured it is one line and nothing listens.
+    scheduler::gateway::start_from_env();
     #[cfg(unix)]
     {
         if http {
