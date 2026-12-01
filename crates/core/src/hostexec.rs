@@ -22,6 +22,13 @@ use std::time::{Duration, Instant};
 /// Per-command timeout when the caller does not pass one.
 pub const DEFAULT_TIMEOUT_SECS: u64 = 60;
 
+/// Per-stream cap on what the local face keeps in memory (`run_dur*`). A
+/// child may write without end (`cat /dev/zero`); past the cap the pump
+/// keeps draining so the pipe never blocks, but drops the bytes and flags
+/// the cut. 64 MiB is ~6x the largest payload the exec face was asked to
+/// carry end to end (IROH-006); larger transfers belong to `host get`.
+pub const OUTPUT_CAP_BYTES: usize = 64 << 20;
+
 /// One finished (or timed-out) execution.
 #[derive(Debug, Clone)]
 pub struct RunOutcome {
@@ -33,12 +40,39 @@ pub struct RunOutcome {
     pub stdout: String,
     /// Cleaned stderr.
     pub stderr: String,
+    /// The child's exact stdout bytes, before any decoding (IROH-006: the
+    /// exec face ships these; the text fields are a presentation of them).
+    pub stdout_raw: Vec<u8>,
+    /// The child's exact stderr bytes.
+    pub stderr_raw: Vec<u8>,
+    /// True when stdout exceeded [`OUTPUT_CAP_BYTES`] and was cut.
+    pub stdout_cut: bool,
+    /// True when stderr exceeded [`OUTPUT_CAP_BYTES`] and was cut.
+    pub stderr_cut: bool,
     pub duration_ms: u128,
 }
 
 impl RunOutcome {
     pub fn ok(&self) -> bool {
         !self.timed_out && self.exit_code == Some(0)
+    }
+
+    /// An outcome from the child's exact bytes; the text fields are derived
+    /// the same way the local face derives them.
+    pub fn from_raw(exit_code: Option<i32>, stdout_raw: Vec<u8>, stderr_raw: Vec<u8>) -> Self {
+        let stdout = clean_text(&decode_output(&stdout_raw));
+        let stderr = clean_text(&decode_output(&stderr_raw));
+        Self {
+            exit_code,
+            timed_out: false,
+            stdout,
+            stderr,
+            stdout_raw,
+            stderr_raw,
+            stdout_cut: false,
+            stderr_cut: false,
+            duration_ms: 0,
+        }
     }
 }
 
@@ -288,19 +322,20 @@ pub fn run_dur_in(
     // exit — try_wait never sees it finish and the timeout kills healthy
     // work (2000-line tails, verbose builds). Pump threads read to EOF
     // concurrently; EOF arrives the moment the child exits (or is killed).
+    // Each pump keeps at most `cap` bytes and reports whether it dropped
+    // the rest (IROH-006): an endless writer must not grow the serve
+    // process without bound, and a cut must be visible, never silent.
     fn drain<R: std::io::Read + Send + 'static>(
         pipe: Option<R>,
-    ) -> std::thread::JoinHandle<Vec<u8>> {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(mut r) = pipe {
-                let _ = r.read_to_end(&mut buf);
-            }
-            buf
+        cap: usize,
+    ) -> std::thread::JoinHandle<(Vec<u8>, bool)> {
+        std::thread::spawn(move || match pipe {
+            None => (Vec::new(), false),
+            Some(mut r) => read_capped(&mut r, cap),
         })
     }
-    let so_t = drain(child.stdout.take());
-    let se_t = drain(child.stderr.take());
+    let so_t = drain(child.stdout.take(), OUTPUT_CAP_BYTES);
+    let se_t = drain(child.stderr.take(), OUTPUT_CAP_BYTES);
 
     // Poll for exit; the pumps keep the pipes clear meanwhile. The poll
     // backs off from 1 ms to 40 ms so a fast command reports its real
@@ -312,15 +347,13 @@ pub fn run_dur_in(
         match child.try_wait()? {
             Some(status) => {
                 let _ = child.wait(); // reap; pipes already at EOF
-                let so_buf = so_t.join().unwrap_or_default();
-                let se_buf = se_t.join().unwrap_or_default();
-                return Ok(RunOutcome {
-                    exit_code: status.code(),
-                    timed_out: false,
-                    stdout: clean_text(&decode_output(&so_buf)),
-                    stderr: clean_text(&decode_output(&se_buf)),
-                    duration_ms: started.elapsed().as_millis(),
-                });
+                let (so_buf, so_cut) = so_t.join().unwrap_or_default();
+                let (se_buf, se_cut) = se_t.join().unwrap_or_default();
+                let mut out = RunOutcome::from_raw(status.code(), so_buf, se_buf);
+                out.stdout_cut = so_cut;
+                out.stderr_cut = se_cut;
+                out.duration_ms = started.elapsed().as_millis();
+                return Ok(out);
             }
             None => {
                 if Instant::now() >= deadline {
@@ -360,8 +393,33 @@ pub fn run_dur_in(
         timed_out: true,
         stdout: String::new(),
         stderr: format!("TIMEOUT after {}ms: {}", timeout.as_millis(), cmd),
+        stdout_raw: Vec::new(),
+        stderr_raw: Vec::new(),
+        stdout_cut: false,
+        stderr_cut: false,
         duration_ms: started.elapsed().as_millis(),
     })
+}
+
+/// Read up to `cap` bytes, then keep reading and discarding until EOF so
+/// the writer never blocks on a full pipe. Returns what was kept and
+/// whether anything was dropped.
+fn read_capped<R: std::io::Read>(r: &mut R, cap: usize) -> (Vec<u8>, bool) {
+    use std::io::Read;
+    let mut kept = Vec::new();
+    let mut limited = (&mut *r).take(cap as u64);
+    let _ = limited.read_to_end(&mut kept);
+    drop(limited);
+    let mut cut = false;
+    let mut sink = [0u8; 64 * 1024];
+    loop {
+        match r.read(&mut sink) {
+            Ok(0) => break,
+            Ok(_) => cut = true,
+            Err(_) => break,
+        }
+    }
+    (kept, cut)
 }
 
 /// Run and enforce the verification face: non-zero exit / timeout is an
@@ -903,18 +961,54 @@ ssh = "local"
 
     #[test]
     fn run_outcome_ok_gate() {
-        let mut o = RunOutcome {
-            exit_code: Some(0),
-            timed_out: false,
-            stdout: String::new(),
-            stderr: String::new(),
-            duration_ms: 1,
-        };
+        let mut o = RunOutcome::from_raw(Some(0), Vec::new(), Vec::new());
+        o.duration_ms = 1;
         assert!(o.ok());
         o.exit_code = Some(1);
         assert!(!o.ok());
         o.exit_code = None;
         o.timed_out = true;
         assert!(!o.ok());
+    }
+
+    #[test]
+    fn read_capped_keeps_the_head_and_drains_the_rest() {
+        let data: Vec<u8> = (0..=255u8).cycle().take(40_000).collect();
+        let (kept, cut) = read_capped(&mut &data[..], 10_000);
+        assert_eq!(kept, data[..10_000]);
+        assert!(cut);
+        // Exactly the cap and then EOF is not a cut.
+        let (kept, cut) = read_capped(&mut &data[..10_000], 10_000);
+        assert_eq!(kept.len(), 10_000);
+        assert!(!cut);
+        let (kept, cut) = read_capped(&mut &data[..3], 10_000);
+        assert_eq!(kept, data[..3]);
+        assert!(!cut);
+    }
+
+    #[test]
+    fn from_raw_keeps_the_exact_bytes_beside_the_text() {
+        // NULs, a lone 0x80, CR and an ANSI sequence: the text view is
+        // cleaned, the raw view is the child's bytes (IROH-006).
+        let raw = b"ok\r\n\x1b[31mred\x1b[0m \x80\x00";
+        let o = RunOutcome::from_raw(Some(0), raw.to_vec(), Vec::new());
+        assert_eq!(o.stdout_raw, raw.to_vec());
+        assert_eq!(o.stdout, "ok\nred \u{fffd}\u{0}");
+        assert!(!o.stdout_cut && !o.stderr_cut);
+        assert!(o.stdout_raw.iter().any(|&b| b == 0x1b));
+    }
+
+    #[test]
+    fn run_dur_in_keeps_non_utf8_output_as_bytes() {
+        let out = run_dur(
+            &local_host(),
+            // octal escapes: dash's printf has no \x
+            "printf 'a\\377\\376\\000b'",
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert_eq!(out.stdout_raw, b"a\xff\xfe\x00b");
+        // A small run is never cut.
+        assert!(!out.stdout_cut && !out.stderr_cut);
     }
 }

@@ -905,7 +905,7 @@ impl FleetMcp {
     /// the local path (no connection). Returns the result JSON plus `via`.
     #[tool(
         name = "iroh_exec",
-        description = "Run one command on a fleet host over the iroh exec channel (no ssh). host = fleet host name with a registered EndpointId, or 'local'. Returns JSON {exit, stdout, stderr, elapsed_ms, truncated, error, via, endpoint} with decoded streams; exit 124 = killed by timeout_ms, 126 = refused (unknown peer)."
+        description = "Run one command on a fleet host over the iroh exec channel (no ssh). host = fleet host name with a registered EndpointId, or 'local'. Returns JSON {exit, stdout, stderr, stdout_cut, stderr_cut, stdout_len, stderr_len, elapsed_ms, truncated, error, via, endpoint} with decoded streams (each stream's text capped at 256 KiB: stdout_cut says so, stdout_len is the whole size; use the CLI --json for the whole output); exit 124 = killed by timeout_ms, 126 = refused (unknown peer)."
     )]
     pub async fn iroh_exec(&self, Parameters(q): Parameters<IrohExecQuery>) -> String {
         exec_face_text(move || {
@@ -952,12 +952,20 @@ impl FleetMcp {
                 scheduler::iroh_face::exec_remote(&secret, id, hint, &req)
                     .map_err(|e| anyhow::anyhow!("unreachable: {id}: {e:#}"))?
             };
-            // Agents read text, not the wire: decoded streams plus the
-            // routing facts (the frame itself carries stdout_b64/stderr_b64).
+            // Agents read text, not the wire: decoded streams (capped —
+            // the frame itself carries the whole output as
+            // stdout_b64/stderr_b64, IROH-006) plus the routing facts.
+            let (stdout, stderr) = (res.stdout(), res.stderr());
+            let (stdout, stdout_cut) = cap_text(&stdout);
+            let (stderr, stderr_cut) = cap_text(&stderr);
             let v = serde_json::json!({
                 "exit": res.exit,
-                "stdout": res.stdout(),
-                "stderr": res.stderr(),
+                "stdout": stdout,
+                "stderr": stderr,
+                "stdout_cut": stdout_cut,
+                "stderr_cut": stderr_cut,
+                "stdout_len": res.stdout_bytes().len(),
+                "stderr_len": res.stderr_bytes().len(),
                 "elapsed_ms": res.elapsed_ms,
                 "truncated": res.truncated,
                 "error": res.error,
@@ -967,6 +975,30 @@ impl FleetMcp {
             Ok(v.to_string())
         })
     }
+}
+
+/// MCP text ceiling per stream (IROH-006): an agent's context is the
+/// scarce resource, not the target's output — the result arrives whole
+/// since the chunk frames, so the cap moved here, to the reader.
+const MCP_TEXT_CAP: usize = 256 * 1024;
+
+/// The head of `s` up to [`MCP_TEXT_CAP`] on a char boundary, with a
+/// pointer to the CLI when cut. Second element: whether it was cut.
+fn cap_text(s: &str) -> (String, bool) {
+    if s.len() <= MCP_TEXT_CAP {
+        return (s.to_string(), false);
+    }
+    let mut end = MCP_TEXT_CAP;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut head = String::with_capacity(end + 160);
+    head.push_str(&s[..end]);
+    head.push_str(&format!(
+        "\n[fleetd: text cut at {end} of {} bytes; `fleetd iroh exec <host> <cmd> --json` carries the whole output as stdout_b64]",
+        s.len()
+    ));
+    (head, true)
 }
 
 /// Argument structs for the host execution tools.
@@ -1035,4 +1067,36 @@ pub async fn run_stdio() -> anyhow::Result<()> {
     let server = service.serve(rmcp::transport::io::stdio()).await?;
     server.waiting().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cap_text_keeps_short_text_as_is() {
+        let (t, cut) = cap_text("hello\n");
+        assert_eq!(t, "hello\n");
+        assert!(!cut);
+    }
+
+    #[test]
+    fn cap_text_cuts_on_a_char_boundary_and_points_at_the_cli() {
+        // 3-byte code points: the byte cap falls inside one of them.
+        let s = "€".repeat(MCP_TEXT_CAP / 3 + 10);
+        assert!(s.len() > MCP_TEXT_CAP);
+        let (t, cut) = cap_text(&s);
+        assert!(cut);
+        let end = MCP_TEXT_CAP - (MCP_TEXT_CAP % 3);
+        assert!(t.starts_with(&s[..end]));
+        let marker = &t[end..];
+        assert!(
+            marker.starts_with(&format!(
+                "\n[fleetd: text cut at {end} of {} bytes;",
+                s.len()
+            )),
+            "{marker}"
+        );
+        assert!(marker.contains("fleetd iroh exec <host> <cmd> --json"));
+    }
 }

@@ -18,13 +18,14 @@ use serde::{Deserialize, Serialize};
 
 /// Heartbeat channel ALPN (this ticket: echo PoC + heartbeat migration).
 pub const ALPN_HB: &[u8] = b"fleetd/hb/1";
-/// Exec channel ALPN: one [`ExecRequest`] frame in, one [`ExecResult`] frame
-/// back on the same stream.
+/// Exec channel ALPN: one [`ExecRequest`] frame in, one result — a header
+/// frame plus, for large streams, chunk frames — back on the same stream.
 pub const ALPN_EXEC: &[u8] = b"fleetd/exec/1";
 
-/// Frame cap: heartbeats are small JSON documents and exec streams are cut
-/// to fit ([`ExecResult::to_frame`]); anything larger is a bug or an attack
-/// — refuse before allocating.
+/// Frame cap: heartbeats are small JSON documents and exec results that do
+/// not fit one frame travel as a header plus chunk frames
+/// ([`ExecResult::to_frames`]); anything larger is a bug or an attack —
+/// refuse before allocating.
 pub const MAX_FRAME_LEN: u32 = 256 * 1024;
 
 /// Frame validation failures. Cheap `Copy` errors: the accept loop logs and
@@ -184,20 +185,55 @@ impl ExecRequest {
 /// Execution result sent back on the same stream. The streams travel
 /// base64-encoded (`stdout_b64` / `stderr_b64`, the wire contract of
 /// `fleetd/exec/1`): a JSON string has to be valid UTF-8 and a command's
-/// bytes need not be. Decode with [`ExecResult::stdout`] /
-/// [`ExecResult::stderr`].
+/// bytes need not be. They are the command's **exact** bytes (IROH-006):
+/// [`ExecResult::stdout_bytes`] gives them back, [`ExecResult::stdout`]
+/// the cleaned text an operator reads.
+///
+/// Large results arrive as this header plus chunk frames (see
+/// [`StreamFrag`]); a result that fits one frame is byte for byte the
+/// pre-fragmentation shape, so `frag` is omitted unless it is set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecResult {
     pub exit: i32,
     pub stdout_b64: String,
     pub stderr_b64: String,
     pub elapsed_ms: u64,
-    /// True when the streams were cut so the frame fits [`MAX_FRAME_LEN`].
+    /// True when the streams are **not** complete in this frame: cut on
+    /// the target at the output cap, or — on a header that carries
+    /// [`Self::frag`] — not carried at all (a reader that reassembles
+    /// clears it; one too old to reassemble sees an honest cut).
     pub truncated: bool,
     /// Set when the request did not run to a normal exit: refused before
     /// execution, or killed by the deadline.
     #[serde(default)]
     pub error: Option<String>,
+    /// Present only on a header whose streams follow as chunk frames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frag: Option<StreamFrag>,
+}
+
+/// How a fragmented result's payload is encoded on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PayloadEnc {
+    /// `stdout || stderr`, verbatim.
+    Identity,
+    /// gzip of `stdout || stderr`, used only when smaller than verbatim.
+    Gzip,
+}
+
+/// Header fields of a fragmented result (IROH-006). The header carries no
+/// streams; the payload follows in `chunks` consecutive frames, each at
+/// most [`MAX_FRAME_LEN`], and must decode to exactly the declared sizes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamFrag {
+    pub enc: PayloadEnc,
+    /// Decoded stdout length in bytes.
+    pub stdout_len: u64,
+    /// Decoded stderr length in bytes.
+    pub stderr_len: u64,
+    /// Number of chunk frames that follow the header.
+    pub chunks: u32,
 }
 
 impl ExecResult {
@@ -210,10 +246,12 @@ impl ExecResult {
             elapsed_ms: 0,
             truncated: false,
             error: Some(msg.into()),
+            frag: None,
         }
     }
 
-    /// Map a finished [`crate::hostexec::RunOutcome`] onto the wire shape.
+    /// Map a finished [`crate::hostexec::RunOutcome`] onto the wire shape:
+    /// the exact bytes, flagged when the target cut them at its cap.
     pub fn from_outcome(out: &crate::hostexec::RunOutcome) -> Self {
         if out.timed_out {
             return Self {
@@ -223,58 +261,153 @@ impl ExecResult {
                 elapsed_ms: out.duration_ms as u64,
                 truncated: false,
                 error: Some("timeout".into()),
+                frag: None,
             };
         }
         Self {
             exit: out.exit_code.unwrap_or(1),
-            stdout_b64: b64(out.stdout.as_bytes()),
-            stderr_b64: b64(out.stderr.as_bytes()),
+            stdout_b64: b64(&out.stdout_raw),
+            stderr_b64: b64(&out.stderr_raw),
             elapsed_ms: out.duration_ms as u64,
-            truncated: false,
+            truncated: out.stdout_cut || out.stderr_cut,
             error: None,
+            frag: None,
         }
     }
 
-    /// Decoded stdout (lossy UTF-8, like every other run face).
-    pub fn stdout(&self) -> String {
+    /// The command's exact stdout bytes.
+    pub fn stdout_bytes(&self) -> Vec<u8> {
         unb64(&self.stdout_b64)
     }
 
-    /// Decoded stderr (lossy UTF-8).
-    pub fn stderr(&self) -> String {
+    /// The command's exact stderr bytes.
+    pub fn stderr_bytes(&self) -> Vec<u8> {
         unb64(&self.stderr_b64)
     }
 
-    /// Serialize into a frame no larger than [`MAX_FRAME_LEN`]. Oversized
-    /// streams are halved (on char boundaries of the decoded text) until
-    /// the JSON fits; the result is marked `truncated`. Fragmentation is a
-    /// later ticket — a cut with an honest flag beats a frame the peer
-    /// must drop.
-    pub fn to_frame(&self) -> Vec<u8> {
-        let mut r = self.clone();
-        for _ in 0..32 {
-            let json = serde_json::to_vec(&r).expect("ExecResult serializes");
-            if json.len() <= MAX_FRAME_LEN as usize {
-                return encode_frame(&json);
-            }
-            r.truncated = true;
-            let stdout = halve(&r.stdout());
-            let stderr = halve(&r.stderr());
-            r.stdout_b64 = b64(stdout.as_bytes());
-            r.stderr_b64 = b64(stderr.as_bytes());
+    /// Stdout as an operator reads it: the same lossy decode + cleaning
+    /// every run face applies (ANSI stripped, CR collapsed, undecodable
+    /// bytes as U+FFFD). Derived from the exact bytes, never carried.
+    pub fn stdout(&self) -> String {
+        crate::hostexec::clean_text(&crate::hostexec::decode_output(&self.stdout_bytes()))
+    }
+
+    /// Stderr as an operator reads it (see [`Self::stdout`]).
+    pub fn stderr(&self) -> String {
+        crate::hostexec::clean_text(&crate::hostexec::decode_output(&self.stderr_bytes()))
+    }
+
+    /// The frames of one result on the wire. A result that fits
+    /// [`MAX_FRAME_LEN`] is one frame, exactly the pre-fragmentation
+    /// shape. A larger one is a header without streams (`truncated` set,
+    /// [`StreamFrag`] describing the rest) followed by chunk frames
+    /// carrying `stdout || stderr`, gzip'd when that is smaller. An old
+    /// dialer reading only the header reports a cut, not a dropped frame.
+    pub fn to_frames(&self) -> Vec<Vec<u8>> {
+        let json = serde_json::to_vec(self).expect("ExecResult serializes");
+        if json.len() <= MAX_FRAME_LEN as usize {
+            return vec![encode_frame(&json)];
         }
-        // Unreachable in practice (error text alone is tiny); keep the
-        // contract anyway: empty streams always fit.
-        r.stdout_b64.clear();
-        r.stderr_b64.clear();
-        r.truncated = true;
-        encode_frame(&serde_json::to_vec(&r).expect("ExecResult serializes"))
+        let stdout = self.stdout_bytes();
+        let stderr = self.stderr_bytes();
+        let mut payload = stdout.clone();
+        payload.extend_from_slice(&stderr);
+        let (enc, body) = encode_payload(&payload);
+        let chunk_len = MAX_FRAME_LEN as usize;
+        let header = ExecResult {
+            stdout_b64: String::new(),
+            stderr_b64: String::new(),
+            truncated: true,
+            frag: Some(StreamFrag {
+                enc,
+                stdout_len: stdout.len() as u64,
+                stderr_len: stderr.len() as u64,
+                chunks: body.len().div_ceil(chunk_len) as u32,
+            }),
+            ..self.clone()
+        };
+        let mut frames = Vec::with_capacity(1 + body.len().div_ceil(chunk_len));
+        frames.push(encode_frame(
+            &serde_json::to_vec(&header).expect("ExecResult serializes"),
+        ));
+        frames.extend(body.chunks(chunk_len).map(encode_frame));
+        frames
+    }
+
+    /// Dialer side of fragmentation: the parsed header plus the payloads
+    /// of the chunk frames read after it, back to one complete result.
+    /// Errors name what was wrong — a transfer that stopped short, a body
+    /// that decodes to anything but the declared sizes — so a partial
+    /// result is never mistaken for a whole one.
+    pub fn reassemble(mut self, chunks: &[Vec<u8>]) -> Result<Self, String> {
+        let Some(frag) = self.frag.clone() else {
+            return Ok(self);
+        };
+        if chunks.len() != frag.chunks as usize {
+            return Err(format!(
+                "result stream carried {} of {} chunks",
+                chunks.len(),
+                frag.chunks
+            ));
+        }
+        let mut body = Vec::new();
+        for chunk in chunks {
+            body.extend_from_slice(chunk);
+        }
+        let total = frag.stdout_len.saturating_add(frag.stderr_len);
+        let payload = decode_payload(frag.enc, &body, total)?;
+        if payload.len() as u64 != total {
+            return Err(format!(
+                "result payload is {} bytes, header declares {total}",
+                payload.len()
+            ));
+        }
+        let split = frag.stdout_len as usize;
+        self.stdout_b64 = b64(&payload[..split]);
+        self.stderr_b64 = b64(&payload[split..]);
+        self.truncated = false;
+        self.frag = None;
+        Ok(self)
     }
 }
 
-fn halve(s: &str) -> String {
-    let n = s.chars().count();
-    s.chars().take(n / 2).collect()
+/// Below this a gzip header costs more than the compression saves on a
+/// QUIC stream that already has no MTU to respect.
+const GZIP_MIN_BYTES: usize = 16 * 1024;
+
+/// Compress `raw` when it is big enough and the result is actually
+/// smaller (random bytes do not compress); verbatim otherwise.
+fn encode_payload(raw: &[u8]) -> (PayloadEnc, Vec<u8>) {
+    use std::io::Write;
+    if raw.len() >= GZIP_MIN_BYTES {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        if encoder.write_all(raw).is_ok() {
+            if let Ok(packed) = encoder.finish() {
+                if packed.len() < raw.len() {
+                    return (PayloadEnc::Gzip, packed);
+                }
+            }
+        }
+    }
+    (PayloadEnc::Identity, raw.to_vec())
+}
+
+/// Undo [`encode_payload`] with `limit` as the most bytes the body may
+/// inflate to: one byte more and the transfer is refused instead of
+/// buffered — the header is the peer's promise, not a budget to exceed.
+fn decode_payload(enc: PayloadEnc, body: &[u8], limit: u64) -> Result<Vec<u8>, String> {
+    match enc {
+        PayloadEnc::Identity => Ok(body.to_vec()),
+        PayloadEnc::Gzip => {
+            use std::io::Read;
+            let mut out = Vec::new();
+            flate2::read::GzDecoder::new(body)
+                .take(limit.saturating_add(1))
+                .read_to_end(&mut out)
+                .map_err(|e| format!("result payload is not valid gzip: {e}"))?;
+            Ok(out)
+        }
+    }
 }
 
 fn b64(bytes: &[u8]) -> String {
@@ -282,11 +415,10 @@ fn b64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-fn unb64(s: &str) -> String {
+fn unb64(s: &str) -> Vec<u8> {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD
         .decode(s)
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default()
 }
 
@@ -427,96 +559,228 @@ mod tests {
     #[test]
     fn exec_result_from_outcome_maps_exit_and_timeout() {
         use crate::hostexec::RunOutcome;
-        let ok = ExecResult::from_outcome(&RunOutcome {
-            exit_code: Some(0),
-            timed_out: false,
-            stdout: "flagship\n".into(),
-            stderr: String::new(),
-            duration_ms: 12,
-        });
+        let mut ok = RunOutcome::from_raw(Some(0), b"flagship\n".to_vec(), Vec::new());
+        ok.duration_ms = 12;
+        let ok = ExecResult::from_outcome(&ok);
         assert_eq!(ok.exit, 0);
-        assert_eq!(ok.stdout(), "flagship\n");
-        // Wire shape: base64 fields, never raw text.
+        // Wire shape: base64 of the exact bytes, never raw text.
         assert!(ok.stdout_b64.starts_with("ZmxhZ3NoaXA") && !ok.stdout_b64.contains('\n'));
+        assert_eq!(ok.stdout_bytes(), b"flagship\n");
+        // Text view: cleaned like `host run` shows it.
+        assert_eq!(ok.stdout(), "flagship");
         assert_eq!(ok.elapsed_ms, 12);
         assert!(!ok.truncated);
         assert_eq!(ok.error, None);
+        assert_eq!(ok.frag, None);
 
-        let killed = ExecResult::from_outcome(&RunOutcome {
-            exit_code: None,
-            timed_out: true,
-            stdout: String::new(),
-            stderr: "TIMEOUT after 500ms: sleep 5".into(),
-            duration_ms: 517,
-        });
+        let mut timed_out =
+            RunOutcome::from_raw(None, Vec::new(), b"TIMEOUT after 500ms: sleep 5".to_vec());
+        timed_out.timed_out = true;
+        timed_out.duration_ms = 517;
+        let killed = ExecResult::from_outcome(&timed_out);
         assert_eq!(killed.exit, EXEC_EXIT_TIMEOUT);
         assert_eq!(killed.elapsed_ms, 517);
         assert_eq!(killed.error.as_deref(), Some("timeout"));
+        assert_eq!(killed.stderr(), "TIMEOUT after 500ms: sleep 5");
 
         // No exit code without a timeout is a spawn failure: report 1, not 0.
-        let failed = ExecResult::from_outcome(&RunOutcome {
-            exit_code: None,
-            timed_out: false,
-            stdout: String::new(),
-            stderr: "No such file".into(),
-            duration_ms: 1,
-        });
+        let failed = ExecResult::from_outcome(&RunOutcome::from_raw(
+            None,
+            Vec::new(),
+            b"No such file".to_vec(),
+        ));
         assert_eq!(failed.exit, 1);
         assert_eq!(failed.error, None);
+
+        // A stream cut at the target's cap is flagged, not hidden.
+        let mut cut = RunOutcome::from_raw(Some(0), b"abc".to_vec(), Vec::new());
+        cut.stdout_cut = true;
+        assert!(ExecResult::from_outcome(&cut).truncated);
+    }
+
+    fn text_outcome(stdout: &[u8], stderr: &[u8]) -> crate::hostexec::RunOutcome {
+        crate::hostexec::RunOutcome::from_raw(Some(3), stdout.to_vec(), stderr.to_vec())
+    }
+
+    /// Parse every frame; the caller asserts the shape.
+    fn payloads(frames: &[Vec<u8>]) -> Vec<Vec<u8>> {
+        frames
+            .iter()
+            .map(|f| decode_frame(f).expect("frame within cap").to_vec())
+            .collect()
+    }
+
+    /// Deterministic bytes that do not compress and are not UTF-8.
+    fn noisy(len: usize) -> Vec<u8> {
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        (0..len)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect()
     }
 
     #[test]
     fn exec_frame_roundtrip_keeps_small_streams_intact() {
-        let res = ExecResult::from_outcome(&crate::hostexec::RunOutcome {
-            exit_code: Some(3),
-            timed_out: false,
-            stdout: "x".repeat(1000),
-            stderr: "boom".into(),
-            duration_ms: 7,
-        });
-        let frame = res.to_frame();
-        assert!(frame.len() <= 4 + MAX_FRAME_LEN as usize);
-        let back: ExecResult = serde_json::from_slice(decode_frame(&frame).unwrap()).unwrap();
+        let res = ExecResult::from_outcome(&text_outcome(&noisy(1000), b"boom"));
+        let frames = res.to_frames();
+        assert_eq!(frames.len(), 1);
+        let parts = payloads(&frames);
+        let text = String::from_utf8(parts[0].clone()).unwrap();
+        // Pre-fragmentation shape: no frag key on the wire for a small result.
+        assert!(!text.contains("\"frag\"") && text.contains("\"stdout_b64\""));
+        let back: ExecResult = serde_json::from_slice(&parts[0]).unwrap();
         assert_eq!(back, res);
+        assert_eq!(back.stdout_bytes(), noisy(1000));
+        assert_eq!(back.stderr(), "boom");
     }
 
     #[test]
-    fn exec_frame_truncates_huge_streams_to_fit() {
-        let res = ExecResult::from_outcome(&crate::hostexec::RunOutcome {
-            exit_code: Some(0),
-            timed_out: false,
-            stdout: "y".repeat(4 * 1024 * 1024),
-            stderr: "z".repeat(1024 * 1024),
-            duration_ms: 30,
-        });
-        let frame = res.to_frame();
+    fn exec_frames_carry_huge_streams_whole() {
+        // 4 MiB + 1 MiB: three times the old cap, which used to come back halved to fit.
+        let stdout = "y".repeat(4 * 1024 * 1024);
+        let stderr = "z".repeat(1024 * 1024);
+        let res = ExecResult::from_outcome(&text_outcome(stdout.as_bytes(), stderr.as_bytes()));
+        let frames = res.to_frames();
+        let cap = 4 + MAX_FRAME_LEN as usize;
+        assert!(frames.len() >= 2, "header plus chunk frames");
+        // 5 MiB of one letter gzip to a few KB: a single chunk is the point.
         assert!(
-            frame.len() <= 4 + MAX_FRAME_LEN as usize,
-            "frame is {} bytes",
-            frame.len()
+            frames.iter().all(|f| f.len() <= cap),
+            "every frame within cap"
         );
-        let back: ExecResult = serde_json::from_slice(decode_frame(&frame).unwrap()).unwrap();
-        assert!(back.truncated);
-        assert_eq!(back.exit, 0);
-        assert!(back.stdout().starts_with("yyyy"));
-        assert!(back.stderr().starts_with("zzzz"));
+        let parts = payloads(&frames);
+        let header: ExecResult = serde_json::from_slice(&parts[0]).unwrap();
+        assert!(header.truncated && header.stdout_b64.is_empty() && header.stderr_b64.is_empty());
+        let frag = header.frag.clone().expect("header describes the chunks");
+        assert_eq!(frag.enc, PayloadEnc::Gzip);
+        assert_eq!(frag.stdout_len, stdout.len() as u64);
+        assert_eq!(frag.stderr_len, stderr.len() as u64);
+        assert_eq!(frag.chunks as usize, parts.len() - 1);
+        let back = header.reassemble(&parts[1..]).unwrap();
+        assert_eq!(back.exit, 3);
+        assert!(!back.truncated);
+        assert_eq!(back.frag, None);
+        assert_eq!(back.stdout_bytes(), stdout.as_bytes());
+        assert_eq!(back.stderr_bytes(), stderr.as_bytes());
     }
 
     #[test]
-    fn exec_frame_truncation_stays_on_char_boundaries() {
-        let res = ExecResult::from_outcome(&crate::hostexec::RunOutcome {
-            exit_code: Some(0),
-            timed_out: false,
-            stdout: "汉字".repeat(300_000),
-            stderr: String::new(),
-            duration_ms: 1,
-        });
-        let frame = res.to_frame();
-        assert!(frame.len() <= 4 + MAX_FRAME_LEN as usize);
-        let back: ExecResult = serde_json::from_slice(decode_frame(&frame).unwrap()).unwrap();
-        assert!(back.truncated);
-        // Every char survived whole: no replacement chars from a mid-code-point cut.
-        assert!(back.stdout().chars().all(|c| c == '汉' || c == '字'));
+    fn exec_frames_keep_bytes_that_are_not_utf8_whole() {
+        // Every byte value, NULs and lone continuation bytes included, past
+        // the cap: incompressible, so verbatim; byte for byte either way.
+        let stdout = noisy(1024 * 1024);
+        let stderr = noisy(256 * 1024);
+        let res = ExecResult::from_outcome(&text_outcome(&stdout, &stderr));
+        let parts = payloads(&res.to_frames());
+        let header: ExecResult = serde_json::from_slice(&parts[0]).unwrap();
+        let frag = header.frag.clone().expect("fragmented");
+        assert_eq!(frag.enc, PayloadEnc::Identity);
+        let back = header.reassemble(&parts[1..]).unwrap();
+        assert_eq!(back.stdout_bytes(), stdout);
+        assert_eq!(back.stderr_bytes(), stderr);
+        assert!(!back.truncated);
+        // Small enough to fit: the same bytes inline, no frag at all.
+        let small: Vec<u8> = (0..=255u8).cycle().take(100 * 1024).collect();
+        let res = ExecResult::from_outcome(&text_outcome(&small, &[]));
+        let frames = res.to_frames();
+        assert_eq!(frames.len(), 1);
+        let back: ExecResult = serde_json::from_slice(&payloads(&frames)[0]).unwrap();
+        assert_eq!(back.stdout_bytes(), small);
+        assert!(!back.truncated);
+    }
+
+    #[test]
+    fn encode_payload_picks_gzip_only_when_it_is_smaller() {
+        let text = "y".repeat(100 * 1024);
+        let (enc, packed) = encode_payload(text.as_bytes());
+        assert_eq!(enc, PayloadEnc::Gzip);
+        assert!(packed.len() < text.len() / 10);
+        let (enc, verbatim) = encode_payload(&noisy(100 * 1024));
+        assert_eq!(enc, PayloadEnc::Identity);
+        assert_eq!(verbatim, noisy(100 * 1024));
+        // Too small to be worth a gzip header.
+        let (enc, _) = encode_payload(&text.as_bytes()[..GZIP_MIN_BYTES - 1]);
+        assert_eq!(enc, PayloadEnc::Identity);
+    }
+
+    #[test]
+    fn reassemble_refuses_short_transfers_and_lying_headers() {
+        let stdout = "y".repeat(1024 * 1024);
+        let res = ExecResult::from_outcome(&text_outcome(stdout.as_bytes(), &[]));
+        let parts = payloads(&res.to_frames());
+        let header: ExecResult = serde_json::from_slice(&parts[0]).unwrap();
+
+        // Stream ended before the last chunk.
+        let short = header
+            .clone()
+            .reassemble(&parts[1..parts.len() - 1])
+            .unwrap_err();
+        assert!(short.contains("chunks"), "{short}");
+        // More chunks than the header promised.
+        let mut extra = parts[1..].to_vec();
+        extra.push(vec![]);
+        let long = header.clone().reassemble(&extra).unwrap_err();
+        assert!(long.contains("chunks"), "{long}");
+
+        // A header understating the payload: identity refuses the size mismatch...
+        let lying = ExecResult {
+            frag: Some(StreamFrag {
+                enc: PayloadEnc::Identity,
+                stdout_len: 10,
+                stderr_len: 0,
+                chunks: 1,
+            }),
+            ..header.clone()
+        };
+        let err = lying.reassemble(&[stdout.as_bytes().to_vec()]).unwrap_err();
+        assert!(err.contains("header declares 10"), "{err}");
+
+        // ...and gzip inflating past its promise is cut off, not buffered.
+        let bomb = ExecResult {
+            frag: Some(StreamFrag {
+                enc: PayloadEnc::Gzip,
+                stdout_len: 16,
+                stderr_len: 0,
+                chunks: 1,
+            }),
+            ..header.clone()
+        };
+        let err = bomb.reassemble(&parts[1..]).unwrap_err();
+        assert!(err.contains("header declares 16"), "{err}");
+
+        // Garbage as gzip is an error, not a panic.
+        let junk = ExecResult {
+            frag: Some(StreamFrag {
+                enc: PayloadEnc::Gzip,
+                stdout_len: 4,
+                stderr_len: 0,
+                chunks: 1,
+            }),
+            ..header.clone()
+        };
+        assert!(
+            junk.reassemble(&[vec![1, 2, 3, 4]])
+                .unwrap_err()
+                .contains("gzip")
+        );
+    }
+
+    #[test]
+    fn old_dialer_reads_a_fragmented_header_as_a_cut() {
+        // A dialer from before fragmentation parses one frame and stops:
+        // it must see exit + a flagged cut with empty streams, never a
+        // dropped frame and never a silently whole-looking result.
+        let stdout = "y".repeat(1024 * 1024);
+        let res = ExecResult::from_outcome(&text_outcome(stdout.as_bytes(), &[]));
+        let parts = payloads(&res.to_frames());
+        let seen: ExecResult = serde_json::from_slice(&parts[0]).unwrap();
+        assert_eq!(seen.exit, 3);
+        assert!(seen.truncated);
+        assert!(seen.stdout().is_empty());
     }
 
     #[test]
@@ -525,16 +789,17 @@ mod tests {
         assert_eq!(res.exit, EXEC_EXIT_REFUSED);
         assert_eq!(res.error.as_deref(), Some("unknown peer"));
         assert!(res.stdout().is_empty() && res.stderr().is_empty());
-        let back: ExecResult =
-            serde_json::from_slice(decode_frame(&res.to_frame()).unwrap()).unwrap();
+        let frames = res.to_frames();
+        assert_eq!(frames.len(), 1);
+        let back: ExecResult = serde_json::from_slice(decode_frame(&frames[0]).unwrap()).unwrap();
         assert_eq!(back, res);
     }
 
     #[test]
     fn exec_result_wire_carries_bytes_that_are_not_utf8() {
-        // The frame is JSON, so raw bytes ride base64: stdout of ff fe 0a
-        // survives the round trip byte for byte.
-        let raw = [0xff, 0xfe, b'\n'];
+        // The frame is JSON, so raw bytes ride base64: stdout of ff 80 0a
+        // survives the round trip byte for byte; the text view is lossy.
+        let raw = [0xff, 0x80, b'\n'];
         let res = ExecResult {
             exit: 0,
             stdout_b64: b64(&raw),
@@ -542,22 +807,15 @@ mod tests {
             elapsed_ms: 1,
             truncated: false,
             error: None,
+            frag: None,
         };
-        let frame = res.to_frame();
-        let json = decode_frame(&frame).unwrap();
+        let frames = res.to_frames();
+        let json = decode_frame(&frames[0]).unwrap();
         let text = String::from_utf8(json.to_vec()).unwrap();
         assert!(text.contains("\"stdout_b64\"") && !text.contains('\u{fffd}'));
         let back: ExecResult = serde_json::from_slice(json).unwrap();
         assert_eq!(back, res);
-        assert_eq!(unb64_bytes(&back.stdout_b64), raw.to_vec());
-        // Text readers see lossy UTF-8, never a failure.
-        assert_eq!(res.stdout(), "\u{fffd}\u{fffd}\n");
-    }
-
-    fn unb64_bytes(s: &str) -> Vec<u8> {
-        use base64::Engine;
-        base64::engine::general_purpose::STANDARD
-            .decode(s)
-            .expect("test input is valid base64")
+        assert_eq!(back.stdout_bytes(), raw.to_vec());
+        assert_eq!(back.stdout(), "\u{fffd}\u{fffd}");
     }
 }

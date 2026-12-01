@@ -35,11 +35,12 @@ fleet 互联传输层**不自研**，直接嵌入 **iroh**（n0-computer，Rust�
 自研 Envelope 的传输层字段全部删除（由 QUIC/TLS 承担），仅保留任务语义：
 
 ```
-exec.req  = { "id", "cmd", "timeout", "workdir?" }
-exec.res  = { "id", "exit", "stdout", "stderr", "elapsed_ms" }
-hb        = { "seat", "head", "dirty", "ver", "caps?" }
+exec.req  = { "cmd", "timeout_ms?", "workdir?" }
+exec.res  = { "exit", "stdout_b64", "stderr_b64", "elapsed_ms", "truncated", "error", "frag?" }
+hb        = { "host", "liveness", "event": { "seat", "head", "dirty", "open", "blocked", ... } }
 ```
-- 大结果不再自研分片：QUIC 流天然支持任意大小；压缩在应用侧按需（gzip stdout>1MB）。
+- 大结果不自研传输级分片：QUIC 流本身不限大小，256 KiB 帧帽只是内存护栏；超过单帧的结果走应用层「头帧 + 块帧」
+  （头帧 `frag: {enc, stdout_len, stderr_len, chunks}`，块帧承载 raw 字节，gzip 仅在更小时用；IROH-006，见 remote-exec-frame.md 头注）。
 - 优先级：iroh 流本身有优先级语义 + 我们按 ALPN/连接分通道（控制/数据分连接）。
 
 ## 5. 安全模型（切换后）

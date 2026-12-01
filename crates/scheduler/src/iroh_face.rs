@@ -191,16 +191,59 @@ pub async fn hb_roundtrip(conn: &Connection, env: &HbEnvelope) -> Result<EchoOut
 }
 
 /// One exec roundtrip on the exec channel: send the request frame, read the
-/// result frame. A peer that answers with garbage is an error (the dialer
+/// result. A peer that answers with garbage is an error (the dialer
 /// must not report success); a peer that *refused* is a normal result with
 /// `exit=126`/`error` set — the channel worked, the policy said no.
 pub async fn exec_roundtrip(conn: &Connection, req: &ExecRequest) -> Result<ExecResult> {
     let payload = serde_json::to_vec(req).context("encode exec request")?;
     let (mut send, mut recv) = conn.open_bi().await.context("open exec stream")?;
     write_frame(&mut send, &payload).await?;
-    let raw = read_frame(&mut recv).await.context("read exec result")?;
-    serde_json::from_slice(&raw).context("decode exec result")
+    read_result(&mut recv).await
 }
+
+/// Read one exec result off a stream: the header frame, then — when it
+/// says the streams follow — exactly the chunk frames it announces
+/// (IROH-006). Nothing is returned until they reassemble whole: a stream
+/// that stops early, or a payload that is not what the header promised,
+/// is an error, never a half result.
+async fn read_result(recv: &mut RecvStream) -> Result<ExecResult> {
+    let raw = read_frame(recv).await.context("read exec result header")?;
+    let header: ExecResult = serde_json::from_slice(&raw).context("decode exec result")?;
+    let Some(frag) = header.frag.clone() else {
+        return Ok(header);
+    };
+    // The header is the peer's word until the chunks land: size the
+    // buffers from a count the declared sizes can need, and refuse totals
+    // past what the host cap lets a target send (2 x 64 MiB).
+    let total = frag.stdout_len.saturating_add(frag.stderr_len);
+    if total > MAX_RESULT_BYTES {
+        anyhow::bail!(
+            "result header declares {total} bytes, past the {MAX_RESULT_BYTES} a host will send"
+        );
+    }
+    let plausible = total.div_ceil(iroh_proto::MAX_FRAME_LEN as u64);
+    if u64::from(frag.chunks) > plausible {
+        anyhow::bail!(
+            "result header declares {} chunks for {total} bytes",
+            frag.chunks
+        );
+    }
+    let mut chunks = Vec::with_capacity(frag.chunks as usize);
+    for i in 0..frag.chunks {
+        let chunk = read_frame(recv)
+            .await
+            .with_context(|| format!("read exec result chunk {} of {}", i + 1, frag.chunks))?;
+        chunks.push(chunk);
+    }
+    header
+        .reassemble(&chunks)
+        .map_err(|e| anyhow::anyhow!("exec result did not reassemble: {e}"))
+}
+
+/// Dialer-side ceiling on a reassembled result: twice the hostexec output
+/// cap ([`fleetd_core::hostexec::OUTPUT_CAP_BYTES`]) with room to spare, so
+/// a header that lies about its sizes never turns into an allocation.
+const MAX_RESULT_BYTES: u64 = 256 << 20;
 
 /// How long the dialer waits for the peer's handshake before reporting
 /// `unreachable` (no relay: an absent peer is silence, not a refusal).
@@ -421,12 +464,39 @@ pub fn exec_local(req: &ExecRequest) -> ExecResult {
     exec_local_with(req, "local", &opener)
 }
 
-/// Text the audit file keeps for one exec: the result fields plus both
-/// streams (the oplog file is the only place the full text lives).
+/// Audit text keeps at most this much of each stream (IROH-006): the oplog
+/// is for reading an incident, and a 10 MB log line helps nobody — the
+/// caller holds the whole output, the audit holds the head and the sizes.
+const AUDIT_TEXT_CAP: usize = 1024 * 1024;
+
+/// Text the audit file keeps for one exec: the result fields, the stream
+/// sizes, and both streams cut at [`AUDIT_TEXT_CAP`] with a marker.
 fn describe(res: &ExecResult) -> String {
     format!(
-        "exit={} elapsed_ms={} truncated={} error={:?}\n--- stdout ---\n{}\n--- stderr ---\n{}",
-        res.exit, res.elapsed_ms, res.truncated, res.error, res.stdout(), res.stderr()
+        "exit={} elapsed_ms={} truncated={} error={:?} stdout_bytes={} stderr_bytes={}\n--- stdout ---\n{}\n--- stderr ---\n{}",
+        res.exit,
+        res.elapsed_ms,
+        res.truncated,
+        res.error,
+        res.stdout_bytes().len(),
+        res.stderr_bytes().len(),
+        audit_text(&res.stdout()),
+        audit_text(&res.stderr())
+    )
+}
+
+fn audit_text(s: &str) -> String {
+    if s.len() <= AUDIT_TEXT_CAP {
+        return s.to_string();
+    }
+    let mut end = AUDIT_TEXT_CAP;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!(
+        "{}…\n[fleetd: audit text cut at {end} bytes; {} more bytes not recorded]",
+        &s[..end],
+        s.len() - end
     )
 }
 
@@ -527,24 +597,39 @@ async fn handle_exec_conn(conn: &Connection, remote: EndpointId, on_exec: &Arc<E
             }
             Err(e) => Err(format!("{e:#}")),
         };
-        let res = match req {
+        let frames = match req {
             Ok(req) => {
                 let h = Arc::clone(on_exec);
-                // The handler blocks for up to the deadline: keep it off the
-                // runtime thread the accept loop lives on.
-                tokio::task::spawn_blocking(move || h(remote, req))
+                // The handler blocks for up to the deadline and the frame
+                // build may gzip megabytes: keep both off the runtime
+                // thread the accept loop lives on.
+                tokio::task::spawn_blocking(move || h(remote, req).to_frames())
                     .await
-                    .unwrap_or_else(|e| ExecResult::refused(format!("exec worker failed: {e}")))
+                    .unwrap_or_else(|e| {
+                        ExecResult::refused(format!("exec worker failed: {e}")).to_frames()
+                    })
             }
             Err(e) => {
                 eprintln!("iroh exec: {remote} sent an unusable request: {e:#}");
-                ExecResult::refused(format!("bad request: {e}"))
+                ExecResult::refused(format!("bad request: {e}")).to_frames()
             }
         };
-        // to_frame (not a raw to_vec): the streams may exceed the frame cap
-        // and must arrive cut + flagged, never dropped by the dialer.
-        let frame = res.to_frame();
-        if write_frame_bytes(&mut send, &frame).await.is_err() {
+        // Header first, then the chunk frames of a large result (IROH-006):
+        // a dialer that reassembles gets every byte, one too old to reads
+        // the header and sees a flagged cut — never a frame to drop.
+        let mut landed = true;
+        for frame in &frames {
+            // No finish between frames: the stream ends once, after the
+            // last chunk (write_frame_bytes would finish after the header).
+            if send.write_all(frame).await.is_err() {
+                landed = false;
+                break;
+            }
+        }
+        if landed {
+            landed = send.finish().is_ok();
+        }
+        if !landed {
             eprintln!("iroh exec: {remote} went away before the result landed");
             break;
         }
@@ -897,6 +982,114 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(tmp_key("exec-server").parent().unwrap());
         let _ = std::fs::remove_dir_all(tmp_key("exec-client").parent().unwrap());
+    }
+
+    /// Bytes that do not compress: the high bits of an LCG step.
+    fn incompressible(len: usize) -> Vec<u8> {
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        (0..len)
+            .map(|_| {
+                x = x
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                (x >> 33) as u8
+            })
+            .collect()
+    }
+
+    /// Past the frame cap in both encodings: 3 MiB that gzip cannot shrink
+    /// (identity chunks) and 300 KiB of text (gzip chunks), through the
+    /// dialer's [`exec_roundtrip`] exactly as the CLI reads it. The old
+    /// single-frame path cut this at 256 KiB of JSON.
+    #[test]
+    fn exec_roundtrip_carries_streams_past_the_frame_cap_whole() {
+        let (dir, opener) = tmp_ledger("megabytes");
+        let server_key = load_or_create_secret(&tmp_key("exec-server-mb")).unwrap();
+        let client_key = load_or_create_secret(&tmp_key("exec-client-mb")).unwrap();
+        register(&opener, client_key.public());
+
+        let big = incompressible(3 * 1024 * 1024);
+        let text: Vec<u8> = "log line that compresses nicely\n"
+            .repeat(10_000)
+            .into_bytes();
+        let (so, se) = (big.clone(), text.clone());
+        let handler: Arc<ExecHandler> = Arc::new(move |_, _| {
+            let mut out =
+                fleetd_core::hostexec::RunOutcome::from_raw(Some(0), so.clone(), se.clone());
+            out.duration_ms = 1;
+            ExecResult::from_outcome(&out)
+        });
+        let face = spawn_accept_face_with(server_key, Arc::new(|_, _| {}), handler);
+        let client_rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (res, server_ep) = client_rt.block_on(async {
+            let (server_ep, hint) = server_hint(&face).await;
+            let ep = build_endpoint(&client_key).await.unwrap();
+            let conn = ep
+                .connect(dial_addr(server_ep.id(), Some(hint)), iroh_proto::ALPN_EXEC)
+                .await
+                .unwrap();
+            let req = ExecRequest {
+                cmd: "cat big.log".into(),
+                timeout_ms: None,
+                workdir: None,
+            };
+            (exec_roundtrip(&conn, &req).await.unwrap(), server_ep)
+        });
+        shutdown(face, server_ep);
+        client_rt.shutdown_background();
+
+        assert_eq!(res.exit, 0, "{:?}", res.error);
+        assert!(!res.truncated, "a whole result must not be flagged cut");
+        assert!(res.frag.is_none(), "the dialer must fold the chunks back");
+        assert_eq!(res.stdout_bytes(), big);
+        assert_eq!(res.stderr_bytes(), text);
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(tmp_key("exec-server-mb").parent().unwrap());
+        let _ = std::fs::remove_dir_all(tmp_key("exec-client-mb").parent().unwrap());
+    }
+
+    /// The real run face, no mocks: 405 KB of base64 (one clean_text trim,
+    /// nothing dropped) and bytes that are not UTF-8, kept as bytes beside
+    /// the text (IROH-006).
+    #[test]
+    fn exec_local_keeps_big_and_non_utf8_output_whole() {
+        let (dir, opener) = tmp_ledger("local-big");
+        let req = ExecRequest {
+            cmd: "head -c 300000 /dev/urandom | base64".into(),
+            timeout_ms: Some(60_000),
+            workdir: None,
+        };
+        let res = exec_local_with(&req, "local", &opener);
+        assert_eq!(res.exit, 0, "{:?}", res.error);
+        assert!(!res.truncated);
+        let raw = res.stdout_bytes();
+        // Base64 of exactly 300000 bytes: 400000 chars in 76-column lines.
+        assert_eq!(raw.len(), 405_264, "{} bytes", raw.len());
+        let text = res.stdout();
+        assert_eq!(text.len() + 1, raw.len(), "only the trailing newline goes");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 5264);
+        assert!(lines[..5263].iter().all(|l| l.len() == 76));
+        assert_eq!(lines[5263].len(), 12);
+        assert!(
+            text.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'\n')
+        );
+
+        let req = ExecRequest {
+            cmd: "printf 'a\\377\\376\\000b'".into(),
+            timeout_ms: Some(10_000),
+            workdir: None,
+        };
+        let res = exec_local_with(&req, "local", &opener);
+        assert_eq!(res.exit, 0, "{:?}", res.error);
+        assert_eq!(res.stdout_bytes(), b"a\xff\xfe\x00b");
+        // The text keeps the replacement char and the NUL; the bytes are exact.
+        assert_eq!(res.stdout(), "a\u{fffd}\u{fffd}\u{0}b");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The dialer exactly as the CLI/MCP tool call it ([`exec_remote`]):

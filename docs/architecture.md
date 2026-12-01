@@ -98,7 +98,9 @@
   发现旗舰 EndpointId + UDP 口（每次旗舰重启随机），dial `fleetd/hb/1` 发 liveness 信封；旗舰只刷 pinned 行
   `last_seen_at`（不写 events），这就是 `fleetd iroh status` 对安静主机 agent_seen 的事实源。配置：
   `FLEETD_FLAGSHIP_URL` / `FLEETD_SELF_HOST` / `FLEETD_IROH_HB_SECS`（默认 120s，down 态 15s 重试）。
-  exec 走 `fleetd/exec/1`（IROH-002），只认 pinned 对端。
+  exec 走 `fleetd/exec/1`（IROH-002），只认 pinned 对端；结果 raw 字节端到端，超 256 KiB 单帧走头帧+块帧
+  （gzip 可选，老 dialer 看到 truncated=true），目标机每流 64 MiB 帽（IROH-006）；CLI plain 模式 stdout 写原始字节、
+  状态行在 stderr，`--json` 带 `stdout_b64/stderr_b64`，MCP `iroh_exec` 文本每流 256 KiB 帽。
 - Stop hook → serve：`fleetd event`（CLI 回退）或 curl 到事件端点
 
 ## 5. 模块分层（crate 按功能命名，无前缀）

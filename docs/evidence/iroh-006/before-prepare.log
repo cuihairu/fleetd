@@ -1,0 +1,60 @@
+# before — flagship fleetd 0.1.0+g57e75cc (b01b1e2 build), work-runner 0.1.0+g3d2d9e9, 2026-12-01 11:29:22 +0800
+## runner udp ports (ss -ulnp): 0.0.0.0:45469 v4, [::]:46812 v6 → hint --addr 10.147.19.166:45469
+## prepare files on work-runner
+exit=0 elapsed_ms=825 via=direct truncated=false
+10485760 /tmp/iroh006.bin
+       0 /tmp/iroh006-allbytes.bin
+  405264 /tmp/iroh006-text.txt
+10891024 total
+f915814f3c47e7d766dbb62c272d80071ec8494e036007622fff4e996db1d110  /tmp/iroh006.bin
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  /tmp/iroh006-allbytes.bin
+4040f42b6188771963223310e33d2b5a3f01d11d0ab37d25e4fa6a50f223034b  /tmp/iroh006-text.txt
+Traceback (most recent call last):
+  File "/home/cui/.fleetd/runtime/lib/python3.14/linecache.py", line 11, in <module>
+    import tokenize
+  File "/home/cui/.fleetd/runtime/lib/python3.14/tokenize.py", line 33, in <module>
+    import re
+  File "/home/cui/.fleetd/runtime/lib/python3.14/re.py", line 125, in <module>
+    import sre_compile
+  File "/home/cui/.fleetd/runtime/lib/python3.14/sre_compile.py", line 17, in <module>
+    assert _sre.MAGIC == MAGIC, "SRE module mismatch"
+AssertionError: SRE module mismatch
+rc=0
+
+## redo allbytes with /usr/bin/python3 (bundled runtime python has SRE mismatch)
+exit=0 elapsed_ms=15 via=direct truncated=false
+0 /tmp/iroh006-allbytes.bin
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  /tmp/iroh006-allbytes.bin
+Traceback (most recent call last):
+  File "/home/cui/.fleetd/runtime/lib/python3.14/linecache.py", line 11, in <module>
+    import tokenize
+  File "/home/cui/.fleetd/runtime/lib/python3.14/tokenize.py", line 33, in <module>
+    import re
+  File "/home/cui/.fleetd/runtime/lib/python3.14/re.py", line 125, in <module>
+    import sre_compile
+  File "/home/cui/.fleetd/runtime/lib/python3.14/sre_compile.py", line 17, in <module>
+    assert _sre.MAGIC == MAGIC, "SRE module mismatch"
+AssertionError: SRE module mismatch
+rc=0
+
+## BEFORE: cat 10 MB (--json): truncated flag + decoded bytes
+rc=0
+{"exit":0,"truncated":true,"elapsed_ms":215,"error":null,"stdout_len":76478}
+## BEFORE: cat allbytes (--json): decoded bytes (lossy) + sha256 of what came back
+1
+{"exit":0,"truncated":false}
+## BEFORE: cat 405 KB text (--json)
+{"exit":0,"truncated":true,"stdout_len":101315}
+## BEFORE: plain redirect (header line is on stdout)
+rc=0 stderr_bytes=0 stdout_bytes=101362
+exit=0 elapsed_ms=4 via=direct truncated=true
+VXmFLarcPGndm4
+
+## redo allbytes with perl (any python3 inherits the serve's bundled PYTHONHOME → SRE mismatch; record as env note)
+exit=0 elapsed_ms=143 via=direct truncated=false
+102400 /tmp/iroh006-allbytes.bin
+27783e87963a4efb6829b531c9ba57b44f45797f6770bd637fbf0d807cbdbae0  /tmp/iroh006-allbytes.bin
+rc=0
+## BEFORE: cat allbytes (--json): bytes that survive the lossy decode, sha256 of decoded b64
+{"exit":0,"truncated":true}
+returned_bytes=3 sha256=af000fd46500e8c9f06ef2731c4d5d6b084570090abd33a71eaae37232acba78

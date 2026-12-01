@@ -6,11 +6,20 @@
 > 本文保留作为决策过程记录。
 >
 > **【2026-12-01 实装对账，IROH-002】** exec.req/exec.res 已跑在 ALPN `fleetd/exec/1` 上（`fleetd_core::iroh_proto`，
-> 4 字节 BE 帧帽 + JSON，单帧上限 256 KiB）：stdout/stderr 按 `stdout_b64`/`stderr_b64` 走 base64；超限**截断**
-> （`truncated=true`）而非分片，不分片、不 gzip——raw 字节端到端/分片/压缩列 todo IROH-006。只收**钉定**的
+> 4 字节 BE 帧帽 + JSON，单帧上限 256 KiB）：stdout/stderr 按 `stdout_b64`/`stderr_b64` 走 base64。只收**钉定**的
 > EndpointId（IROH-007 身份钉定：`iroh_endpoints.pinned`，钉源 fleet.toml `iroh_id` / FLEETD_IROH_TRUST / `fleetd iroh trust`；
 > hb 声明只刷新精确匹配的 last_seen，不建行、不开门，陌生声明记 `iroh.unknown_peer_claim`），relay 仍 Disabled，dial 靠 `--addr` 提示。
 > 证据见 `docs/evidence/iroh-002/`、`docs/evidence/iroh-007/`。
+>
+> **【2026-12-01 实装对账，IROH-006】** 大结果**不再截断**：JSON ≤ 256 KiB 仍是单帧，形状与旧版逐字节相同；超过则
+> **头帧 + 块帧**——头帧带 `frag: {enc, stdout_len, stderr_len, chunks}`、流字段置空、`truncated=true`（老 dialer 读到的就是
+> 「被截断」，不会拼出半个结果），随后 `chunks` 个 ≤ 256 KiB 的块帧按序承载 `stdout‖stderr` 的**原始字节**（gzip 仅在更小时
+> 用，`enc` 标明）；dialer 先按声明尺寸校验块数上限与 256 MiB 总帽，再严格校验块数/总长/gzip 膨胀后重组。hostexec 保留 raw
+> 字节（`RunOutcome.stdout_raw/stderr_raw`），文本面仍是 `clean_text(lossy)`；目标机每流 64 MiB 帽（超限置 `truncated=true`，
+> 继续排水不阻塞子进程）。读者面：CLI plain 模式 stdout/stderr 写**原始字节**（状态行移到 stderr，`> file` 逐字节落盘）、
+> `--json` 加 `stdout_b64/stderr_b64`；MCP `iroh_exec` 文本每流 256 KiB 帽（`stdout_cut/stderr_cut/stdout_len/stderr_len`，
+> 整份走 CLI）；审计文本每流 1 MiB 帽。本文 §2 的 Envelope `frag` 字段是自研协议的记录，与线上 `frag` 同名不同形。
+> 证据见 `docs/evidence/iroh-006/`。
 
 状态：设计待审（2026-11-30，用户令「数据帧需要设计下，最好针对协议路由设备优化」）。
 先回答你的问题：**是的，存在且应该存在一个路由模块**——现在的路由逻辑是散的（`machine.rs Pool.route` 管 caps→least-load 选机、`config.rs channel` 字段管通道声明、`relay` 管心跳协议），没有一个统一的「按协议/按设备能力选路径」的模块。本节把它定型。

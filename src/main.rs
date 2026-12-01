@@ -510,12 +510,15 @@ fn iroh_cli(args: &[String], cfg: Option<&FleetConfig>) -> Result<()> {
                     .map_err(|e| anyhow::anyhow!("unreachable: {id}: {e:#}"))?
             };
             if json_out {
-                // Decoded streams for scripts; the wire frame itself carries
-                // stdout_b64/stderr_b64 (fleetd_core::iroh_proto::ExecResult).
+                // Decoded text for scripts; stdout_b64/stderr_b64 carry the
+                // exact bytes (IROH-006), so a redirect through `base64 -d`
+                // reproduces a remote file bit for bit.
                 let v = serde_json::json!({
                     "exit": res.exit,
                     "stdout": res.stdout(),
                     "stderr": res.stderr(),
+                    "stdout_b64": res.stdout_b64,
+                    "stderr_b64": res.stderr_b64,
                     "elapsed_ms": res.elapsed_ms,
                     "truncated": res.truncated,
                     "error": res.error,
@@ -524,22 +527,20 @@ fn iroh_cli(args: &[String], cfg: Option<&FleetConfig>) -> Result<()> {
                 });
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
-                println!(
+                use std::io::Write;
+                // The status line is metadata: it goes to stderr so that
+                // `> file` captures the target's stdout byte for byte
+                // (raw, not the cleaned text — a binary must not be
+                // rewritten on its way through).
+                eprintln!(
                     "exit={} elapsed_ms={} via={via} truncated={}",
                     res.exit, res.elapsed_ms, res.truncated
                 );
-                let stdout = res.stdout();
-                print!("{stdout}");
-                if !stdout.is_empty() && !stdout.ends_with('\n') {
-                    println!();
-                }
-                let stderr = res.stderr();
-                if !stderr.is_empty() {
-                    eprint!("{stderr}");
-                    if !stderr.ends_with('\n') {
-                        eprintln!();
-                    }
-                }
+                let mut out = std::io::stdout().lock();
+                let mut err = std::io::stderr().lock();
+                out.write_all(&res.stdout_bytes()).context("write stdout")?;
+                out.flush().ok();
+                err.write_all(&res.stderr_bytes()).context("write stderr")?;
                 if let Some(e) = &res.error {
                     eprintln!("error: {e}");
                 }
