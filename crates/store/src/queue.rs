@@ -419,16 +419,49 @@ pub fn submit_with(c: &rusqlite::Connection, opts: SubmitOpts<'_>) -> Result<Str
 /// queue is empty or one claim lands. Candidate order applies starvation
 /// aging (SRCQUEUE-001): effective_priority halves every 2h of waiting,
 /// and ties fall back to created_at ASC so the longer-waiting job wins.
+/// The claim face for a seat. Two-stage candidate selection (CLAIM-REPO-001):
+/// stage one only offers rows whose `repo` matches the seat name — a seat
+/// working in `~/workspaces/<seat>` picks up its own repo's head job first.
+/// Only when that comes up empty (or the seat is the global dispatcher) do
+/// we fall back to the full queue, so a seat can never silently consume
+/// another repo's job (the falcon incident, 2026-12-01/02: `queue claim
+/// falcon` popped kode and seep ci-fail rows and burned their attempts).
 pub fn claim_next(c: &rusqlite::Connection, seat: &str) -> Result<Option<QueueRow>> {
+    // "serve" is the dispatcher: it routes to arbitrary hosts by design.
+    if seat == DISPATCHER {
+        return claim_next_global(c, seat);
+    }
+    if let Some(row) = claim_next_where(c, seat, Some(seat))? {
+        return Ok(Some(row));
+    }
+    claim_next_global(c, seat)
+}
+
+/// The pre-CLAIM-REPO-001 behavior: candidates from the whole queue. Kept
+/// as its own function so the dispatcher face and the seat fallback share
+/// one code path.
+fn claim_next_global(c: &rusqlite::Connection, seat: &str) -> Result<Option<QueueRow>> {
+    claim_next_where(c, seat, None)
+}
+
+/// Shared claim walk: `repo_filter = Some(r)` restricts candidates to that
+/// repo; `None` = the whole queue. Candidates are ranked by effective
+/// priority (starvation aging) with created_at ASC tie-break, then claimed
+/// with the atomic conditional UPDATE.
+fn claim_next_where(
+    c: &rusqlite::Connection,
+    seat: &str,
+    repo_filter: Option<&str>,
+) -> Result<Option<QueueRow>> {
     let now = now_secs();
     for _ in 0..32 {
         let mut candidates: Vec<(String, i64, i64)> = {
             let mut st = c.prepare(
                 "SELECT id, priority, created_at FROM task_queue
-                 WHERE status='queued' LIMIT 64",
+                 WHERE status='queued' AND (?1 IS NULL OR repo=?1) LIMIT 64",
             )?;
             let out = st
-                .query_map([], |r| {
+                .query_map(rusqlite::params![repo_filter], |r| {
                     Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
                 })?
                 .collect::<std::result::Result<Vec<(String, i64, i64)>, _>>()?;
@@ -989,6 +1022,35 @@ mod tests {
         // And the claim is owned by seat-a only.
         let again = claim_next(&c, "seat-b").unwrap();
         assert!(again.is_none());
+    }
+
+    #[test]
+    fn claim_prefers_the_seat_repo_and_falls_back_only_when_empty() {
+        // CLAIM-REPO-001: `queue claim falcon` with kode rows queued ahead
+        // must NOT hand falcon kode's job. Stage one = repo match; the
+        // global pop is only the fallback when the seat's own repo has
+        // nothing queued.
+        let c = mem_db();
+        let path = mk_task("# task\nacceptance: self-check\n");
+        // kode's job is older AND higher priority (lower number): under the
+        // old global pop it would always beat falcon's own row.
+        let kode_job = submit(&c, path.to_str().unwrap(), "kode", 1, true).unwrap();
+        let falcon_job = submit(&c, path.to_str().unwrap(), "falcon", 5, true).unwrap();
+        let claimed = claim_next(&c, "falcon").unwrap().unwrap();
+        assert_eq!(
+            claimed.repo, "falcon",
+            "a seat claims its own repo's job first, never another repo's head"
+        );
+        assert_eq!(claimed.id, falcon_job);
+        // Own repo drained -> the fallback now serves kode's job (the
+        // dispatcher-style behavior is preserved for genuinely idle seats).
+        let second = claim_next(&c, "falcon").unwrap().unwrap();
+        assert_eq!(second.id, kode_job);
+        // The dispatcher keeps the global pop (routes to any host).
+        let kode_only = mem_db();
+        let j = submit(&kode_only, path.to_str().unwrap(), "kode", 5, true).unwrap();
+        let d = claim_next(&kode_only, DISPATCHER).unwrap().unwrap();
+        assert_eq!(d.id, j, "serve must keep claiming across all repos");
     }
 
     #[test]

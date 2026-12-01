@@ -58,7 +58,7 @@ pub const META_SCHEMA_VERSION: &str = "schema_version";
 pub const META_SCHEMA_HISTORY: &str = "schema_history";
 
 /// Latest schema version this binary knows how to write and read.
-pub const SCHEMA_VERSION: i64 = 14;
+pub const SCHEMA_VERSION: i64 = 15;
 
 /// The ledger is newer than this binary — the refusal `migrate` gives an
 /// old build. Typed rather than a formatted string (MCP-SCHEMA-STALE) so a
@@ -438,6 +438,17 @@ fn m14_tool_env(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// CLAIM-REPO-001: the seat-scoped claim face filters candidates by
+/// `repo = <seat>`; this composite index makes that walk an index search
+/// (same shape as idx_task_queue_ready but repo-leading).
+fn m15_task_queue_repo_index(c: &Connection) -> Result<()> {
+    c.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_task_queue_repo_ready
+             ON task_queue(repo, status, priority, created_at);",
+    )?;
+    Ok(())
+}
+
 /// JOB-PAYLOAD v9: the dispatches table carries the parsed env/data halves
 /// of the job payload trio as JSON (observability + machine consumption).
 /// NULL = the task book declared no trio (legacy shape).
@@ -551,6 +562,11 @@ static MIGRATIONS: &[Migration] = &[
         version: 14,
         description: "tool_env: recorded toolchain scans per host (TOOLENV-001)",
         up: m14_tool_env,
+    },
+    Migration {
+        version: 15,
+        description: "task_queue: (repo, status, priority, created_at) index for the repo-scoped claim face (CLAIM-REPO-001)",
+        up: m15_task_queue_repo_index,
     },
 ];
 
