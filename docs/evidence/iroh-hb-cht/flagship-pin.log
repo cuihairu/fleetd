@@ -1,0 +1,23 @@
+# IROH-HB-CHT flagship pin — 2026-12-01T12:18:34+08:00
+$ fleetd iroh trust cuihaitao f482ca… (ledger face, fleet.toml untouched, no restart needed)
+pinned cuihaitao -> f482ca246bc22ad828f8cd106a9008615919a9673a7fc564384169281bfe0ccd (1 name)
+
+$ fleetd iroh status
+HOST             ENDPOINT VIA     
+coding           -        down    
+imac             -        down    
+dev              -        down    
+work-runner      f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc direct  
+cuihaitao        f482ca246bc22ad828f8cd106a9008615919a9673a7fc564384169281bfe0ccd direct  
+openclaw         -        down    
+istoreos         -        down    
+
+$ sqlite3 iroh_endpoints
+host|id|pinned|last_seen_at|seen
+work-runner|f343033dd1114a03|1|1796098676|2026-12-01 12:17:56
+cuihaitao|f482ca246bc22ad8|1|1796098639|2026-12-01 12:17:19
+
+$ curl /v1/routes
+{"generated_at":1796098714,"hosts":{"coding":"down","cuihaitao":"direct","dev":"down","imac":"down","istoreos":"down","openclaw":"down","work-runner":"direct"},"self":"local"}
+$ fleetd --version (flagship)
+fleetd 0.1.0+g09f7d5a

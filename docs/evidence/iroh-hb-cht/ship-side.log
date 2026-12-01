@@ -1,0 +1,58 @@
+# IROH-HB-CHT ship side (cuihaitao) — 2026-12-01T12:18:52+08:00 via: fleetd host ps1 cuihaitao /tmp/cht-evidence.ps1
+[host] exit 0 in 2350ms
+---- C:\Users\admin\.fleetd\fleetd-run.bat (now) ----
+@echo off
+set FLEETD_SELF_HOST=cuihaitao
+set FLEETD_FLAGSHIP_URL=http://192.168.5.188:3790
+set FLEETD_IROH_TRUST=coding=a9f645a40f7955baab13a25eeeb1d33b3da74d5528707c50352012d377aa5ffd
+C:\Users\admin\.fleetd\fleetd.exe serve --no-tray --http > C:\fleetd-run.log 2>&1
+---- C:\Users\admin\.fleetd\fleetd-run.bat.bak-pre-hb (rollback) ----
+@echo off
+C:\Users\admin\.fleetd\fleetd.exe serve --no-tray --http > C:\fleetd-run.log 2>&1
+---- scheduled task FleetD ----
+
+
+TaskName : FleetD
+State    : Running
+User     : SYSTEM
+RunLevel : Limited
+
+
+
+
+
+LastRunTime    : 2026/12/1 12:11:18
+LastTaskResult : 267009
+
+
+
+---- fleetd processes ----
+
+   Id SessionId StartTime         
+   -- --------- ---------         
+36072         0 2026/12/1 12:11:18
+37068         1 2026/12/1 11:20:12
+
+
+---- fleetd.exe version ----
+fleetd 0.1.0+gb01b1e2
+---- run log: head (serve start 12:11:18) ----
+job saved: queue-snapshot (every 1m)
+job saved: queue-archive (every 60m)
+job saved: load-sample (every 1m)
+fleetd iroh face: 1 pinned peer(s) from config/env
+fleetd iroh face: listening as f482ca246bc22ad828f8cd106a9008615919a9673a7fc564384169281bfe0ccd bound=[0.0.0.0:53687, [::]:53689]
+fleetd iroh liveness: cuihaitao -> http://192.168.5.188:3790 every 120s (retry 15s)
+fleetd flagship named pipe: \\.\pipe\flagship (local tray face)
+fleetd event endpoint: http://127.0.0.1:3790/v1/events
+fleetd flagship socket: "C:\\ProgramData\\fleetd\\flagship.sock" (local tray face)
+job queue-snapshot: exit=1
+job load-sample: exit=1
+scheduler: ran 2 job(s)
+fleetd iroh liveness: cuihaitao -> flagship up (79 ms)
+---- run log: every iroh/liveness line, and any line with error/fail ----
+fleetd iroh face: 1 pinned peer(s) from config/env
+fleetd iroh face: listening as f482ca246bc22ad828f8cd106a9008615919a9673a7fc564384169281bfe0ccd bound=[0.0.0.0:53687, [::]:53689]
+fleetd iroh liveness: cuihaitao -> http://192.168.5.188:3790 every 120s (retry 15s)
+fleetd iroh liveness: cuihaitao -> flagship up (79 ms)
+(end)
