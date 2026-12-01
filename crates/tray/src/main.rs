@@ -4,6 +4,12 @@
 //! closure baggage, deployment is copying one small exe. The main thread
 //! blocks forever while the window thread lives (a returning main = process
 //! exit = instant tray death, seen live on cuihaitao 2026-11-27).
+//
+// GUI subsystem: without this the exe links as a console binary and every
+// launch (schtasks ONLOGON included) pops a terminal window on the desktop.
+// The tray never reads stdin; the two stdout/eprintln diagnostics are lost in
+// a GUI exe, which is fine — tray state is visible on the icon itself.
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 #[cfg(target_os = "windows")]
 fn main() {
