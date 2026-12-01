@@ -1,5 +1,5 @@
 //! fleetd-scheduler: events HTTP face, scheduler, headless runs, MCP, pyhost, SCM.
-//! 服务器面层——依赖 fleetd-core 的账本/派单原语。
+//! Server layer — depends on the ledger/dispatch primitives in fleetd-core.
 
 #[cfg(target_os = "windows")]
 pub mod afunix_win;

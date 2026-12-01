@@ -1,4 +1,4 @@
-//! Reviewer trait abstraction (ROLE-001, 2026-11-29 施工).
+//! Reviewer trait abstraction (ROLE-001, built 2026-11-29).
 //!
 //! GATE-001 built the review gate (states, evidence, escalation) but had no
 //! checker — the orchestrator reviewed by hand. This module turns the check

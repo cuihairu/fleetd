@@ -1,0 +1,42 @@
+# fleetd i18n gate after the drain (worktree; reviewer.rs/singleinstance.rs carry a sibling's uncommitted rustfmt hunks, not part of this job)
+
+$ PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci/check_no_cjk_comments.py
+i18n gate: OK (no CJK in comments)
+EXIT=0
+
+$ PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci/verify_comment_only.py --staged   # index = what the commit holds
+comment-only check: OK (24 changed source file(s) in index vs HEAD, 3 added file(s) skipped)
+EXIT=0
+
+# before: 88 occurrences in 24 files (fleetd-01-before.txt); the 24 source files are the ones rewritten
+
+$ git diff --cached --stat
+ .github/workflows/windows.yml       |   5 ++
+ crates/core/src/hostexec.rs         |   5 +-
+ crates/core/src/presence.rs         |   3 +-
+ crates/core/src/queue.rs            |   2 +-
+ crates/core/src/reviewer.rs         |   2 +-
+ crates/core/src/schedule.rs         |   5 +-
+ crates/core/src/singleinstance.rs   |   3 +-
+ crates/mcp/src/lib.rs               |   8 +-
+ crates/register/src/lib.rs          |   8 +-
+ crates/register/src/registry.rs     |   4 +-
+ crates/relay/src/forward.rs         |   5 +-
+ crates/relay/src/lib.rs             |   8 +-
+ crates/relay/src/relay.rs           |   5 +-
+ crates/scheduler/src/events.rs      |  38 +++++----
+ crates/scheduler/src/lib.rs         |   2 +-
+ crates/scheduler/src/selfupdate.rs  |   2 +-
+ crates/service/src/service.rs       |   2 +-
+ crates/store/src/ledger.rs          |   5 +-
+ crates/store/src/queue.rs           |   4 +-
+ crates/store/src/queue_snapshot.rs  |   3 +-
+ crates/tray/src/board.rs            |   6 +-
+ crates/tray/src/menu.rs             |  27 +++---
+ crates/tray/src/tray.rs             |  53 ++++++------
+ jobs/idle_watch.py                  |   2 +-
+ scripts/ci/check_no_cjk_comments.py |  57 +++++++++++++
+ scripts/ci/cjk_comment_lexer.py     | 159 ++++++++++++++++++++++++++++++++++++
+ scripts/ci/verify_comment_only.py   | 102 +++++++++++++++++++++++
+ src/main.rs                         |  25 +++---
+ 28 files changed, 448 insertions(+), 102 deletions(-)

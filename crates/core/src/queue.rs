@@ -3,7 +3,7 @@
 //! module owns the numbers — timeouts, attempt limits, the preempt tiers
 //! — so the state machine stays testable without a database.
 //!
-//! User mandate behind the design (2026-11-29 三问): ① a global queue
+//! User mandate behind the design (2026-11-29, three questions): ① a global queue
 //! must exist (full fleet = submit still succeeds, no more instant
 //! failure) ② preemption ③ exclusivity — one claim, atomic, only the
 //! claimer marks done.

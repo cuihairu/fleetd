@@ -1310,7 +1310,7 @@ pub fn review_counts_by_seat(c: &Connection) -> Result<Vec<(String, i64)>> {
 /// Review-stale watchdog: reviews older than 24h get exactly one
 /// review_stale event each (deduped by the dispatch reference in the note).
 /// Deliberately NO auto-pass — a stale review keeps waiting; only the
-/// orchestrator decides (宁可积压不可虚过).
+/// orchestrator decides (a backlog is acceptable, a false pass is not).
 pub fn review_stale_alerts(c: &Connection) -> Result<Vec<i64>> {
     const REVIEW_STALE_SECS: i64 = 24 * 3600;
     let cutoff = now_secs() - REVIEW_STALE_SECS;
@@ -2419,7 +2419,8 @@ pub fn memory_seat_counts(c: &Connection) -> Result<Vec<(String, i64)>> {
 }
 
 /// Dispatches fired but not yet finished — the "is fleetd working" signal
-/// that drives the tray rotation speed (2026-11-27 用户令:跑任务时 icon 缓转).
+/// that drives the tray rotation speed (2026-11-27 user order: the icon
+/// turns slowly while tasks run).
 pub fn in_flight_count() -> i64 {
     let c = match open() {
         Ok(c) => c,

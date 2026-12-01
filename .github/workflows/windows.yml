@@ -36,6 +36,11 @@ jobs:
         with:
           python-version: "3.14"
 
+      # Comments must be English (I18N-DRAIN-SEATS); Chinese UI copy lives in
+      # string literals only, which the gate leaves alone.
+      - name: i18n gate (no CJK in comments)
+        run: python scripts/ci/check_no_cjk_comments.py
+
       - name: Build flagship + tray (native msvc)
         run: cargo build --release -p fleetd -p tray
 

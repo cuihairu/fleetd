@@ -1,5 +1,6 @@
-//! relay 协议与编排面:Heartbeat/Reply 类型 + heartbeat 编排(调 register
-//! 登记 + forward 取件)。登记细节在 fleetd-register,队列细节在 forward。
+//! Relay protocol and orchestration: the Heartbeat/Reply types plus the
+//! heartbeat orchestration (register for registration, forward for pulls).
+//! Registration details live in fleetd-register, queue details in forward.
 
 use crate::forward::{pending_pull, PullDispatch};
 use anyhow::{Context, Result};

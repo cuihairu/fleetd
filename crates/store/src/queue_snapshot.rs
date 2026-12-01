@@ -1,5 +1,6 @@
 //! queue_snapshot: RDB-style durability for the task queue
-//! (SRCQUEUE-001 persistence increment ②, 2026-11-30, 用户令「重启不丢任务」).
+//! (SRCQUEUE-001 persistence increment ②, 2026-11-30, user order: a restart
+//! must not lose tasks).
 //!
 //! Two layers:
 //! 1. task_brief inline (queue.rs) — every mutation already hits WAL, so

@@ -1,5 +1,5 @@
-//! 注册中心面:节点心跳登记(agent_seen)与存活汇总。
-//! 2026-11-27 拆为独立 crate fleetd-register(注册中心/转发两相分离)。
+//! Registry face: node heartbeat registration (agent_seen) and the liveness summary.
+//! Its own crate fleetd-register since 2026-11-27 (registry and forwarding split).
 
 use anyhow::{Context, Result};
 use rusqlite::Connection;

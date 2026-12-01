@@ -1,4 +1,5 @@
-//! Single-instance lock (2026-11-29 user order: "这个需要实现不能重复运行").
+//! Single-instance lock (2026-11-29 user order: this must be implemented so a
+//! second copy never runs).
 //!
 //! Atomic pid-file create: `create_new` is an atomic syscall, so exactly one
 //! process wins; everyone else reads the pid, checks liveness, and exits.

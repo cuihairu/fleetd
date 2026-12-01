@@ -373,7 +373,8 @@ pub fn latest_transcript(seat: &str) -> Option<std::path::PathBuf> {
 }
 
 /// Open and blocked todo counts for a workspace seat (same rule as the
-/// `blocked` verb: `- [ ]` lines; blocked markers BLOCKED / 阻塞 / ⛔).
+/// `blocked` verb: `- [ ]` lines; blocked markers BLOCKED, the Chinese
+/// spelling of "blocked", ⛔ — see the marker list below).
 /// Returns (open, blocked).
 pub fn todo_counts(seat: &str) -> (i64, i64) {
     let base = dirs::home_dir()

@@ -713,7 +713,7 @@ mod tests {
     #[test]
     fn version_string_carries_hash_suffix() {
         let v = version_string();
-        // Release-gate rule (2026-11-29 用户令): fleetd has no published
+        // Release-gate rule (2026-11-29 user order): fleetd has no published
         // release yet — dev builds are always 0.1.0+g<hash> until the user
         // cuts a real release. Never bump the workspace version preemptively.
         assert!(v.starts_with("fleetd 0.1.0+g"), "got: {v}");

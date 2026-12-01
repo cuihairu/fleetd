@@ -1,8 +1,10 @@
 //! fleetd-relay: heartbeat pull protocol.
 //!
-//! 中继协议层(2026-11-27 拆分):flagship 侧的 heartbeat 端点处理与 ship 侧
-//! 的心跳拉单循环共用同一契约(Heartbeat/HeartbeatReply/PullDispatch),
-//! 单独成 crate 让 server(端点)与 agent(循环)各自依赖,协议形态单一事实。
+//! Relay protocol layer (split out 2026-11-27): the flagship's heartbeat
+//! endpoint handling and the ship-side heartbeat pull loop share one
+//! contract (Heartbeat/HeartbeatReply/PullDispatch). Its own crate so the
+//! server (endpoint) and the agent (loop) each depend on it, with the
+//! protocol shape defined in exactly one place.
 
 pub mod forward;
 pub mod relay;

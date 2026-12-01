@@ -317,7 +317,7 @@ pub struct SubmitOpts<'a> {
 
 /// Enqueue a task file (user source — the original face). Always succeeds —
 /// the queue absorbs fleet saturation by design (user 2026-11-29 ①:
-/// 满载即失败 is the bug being fixed). Priority clamps into 0..=9 (0
+/// "fails because the fleet is full" is the bug being fixed). Priority clamps into 0..=9 (0
 /// highest). The task body is copied into the row (task_brief) at submit
 /// time; the file path stays as a source note only.
 pub fn submit(
@@ -571,7 +571,7 @@ pub fn reclaim_stale(c: &rusqlite::Connection) -> Result<(Vec<String>, Vec<Strin
     Ok((requeued, dead))
 }
 
-/// A seat reports completion. GATE linkage (user ③: 完成必须显式标 done,
+/// A seat reports completion. GATE linkage (user ③: done must be marked explicitly,
 /// and GATE-001's rule — no evidence, no done — applies to jobs too):
 /// self-check tasks land done directly; undeclared/adversarial/user-
 /// verify tasks enter review for the orchestrator. Ownership enforced.

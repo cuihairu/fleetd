@@ -1,6 +1,7 @@
 //! Schedule parsing/matching primitives (pure logic, no IO).
-//! 2026-11-27 下沉自 server::scheduler——fleetd-mcp 的 job 工具也需要
-//! 解析/解释 schedule,纯面放 core 避免拖入 pyhost 依赖。
+//! Moved down from server::scheduler on 2026-11-27: the fleetd-mcp job
+//! tools need to parse schedules too, and the pure face lives in core so
+//! neither side drags in the pyhost dependency.
 
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Datelike, Local, Timelike};

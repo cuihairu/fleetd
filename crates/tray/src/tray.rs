@@ -12,7 +12,7 @@
 //! platforms run fleetd headless. Any tray failure is silent — the daemon must
 //! never die because of the tray.
 //!
-//! Data plane (FLEETD-TRAY-002, 2026-11-29 用户定案否决 loopback HTTP):
+//! Data plane (FLEETD-TRAY-002, 2026-11-29 user ruling: loopback HTTP rejected):
 //! everything the tray shows is read from the flagship's local AF_UNIX
 //! socket (`flagship.sock`) with a one-line command protocol — no TCP, no
 //! ports, no HTTP anywhere on this wire. The gear spins by live in-flight
@@ -20,8 +20,8 @@
 //! when serve comes back. The native panel window drawn from the same socket
 //! is a hidden path since TRAY-MENU-DEDUP (2026-12-01): no menu row opens
 //! it, the code stays for a one-revert rollback. The menu itself is the pure
-//! plan in menu.rs: status | — | 打开看板 (browser, flagship board) | — |
-//! 退出 fleetd.
+//! plan in menu.rs: status | — | board (browser, flagship board) | — |
+//! quit.
 
 // Windows-only desktop face. serve is a pure service on every platform;
 // macOS/Linux desktop indicators are future UDS-socket faces (not "tray").
@@ -62,14 +62,15 @@ const TIMER_ID: usize = 1;
 const PANEL_TIMER_ID: usize = 2;
 const WM_APP: u32 = 0x8000;
 /// Retry cadence while the flagship socket is unreachable — gentle polling,
-/// never a retry storm (FLEETD-TRAY-002 断连行为).
+/// never a retry storm (FLEETD-TRAY-002 disconnect behaviour).
 const RETRY_MS: u32 = 5000;
 
-/// Rotation cadence by in-flight dispatch count (2026-11-27 用户令「任务越多
-/// 转动越快，最快也要看得清」): 0 tasks = idle drift (1.2 s/frame), each
-/// running task speeds the gear up, clamped at 400 ms/frame (2.5 rev/min —
-/// clearly readable, never a blur). The WM_TIMER tick re-arms itself with the
-/// current cadence, so the speed tracks live load with no extra thread.
+/// Rotation cadence by in-flight dispatch count (2026-11-27 user order: more
+/// tasks spin faster, but the top speed must stay readable): 0 tasks = idle
+/// drift (1.2 s/frame), each running task speeds the gear up, clamped at
+/// 400 ms/frame (2.5 rev/min — clearly readable, never a blur). The WM_TIMER
+/// tick re-arms itself with the current cadence, so the speed tracks live
+/// load with no extra thread.
 fn cadence_ms(in_flight: i64) -> u32 {
     if in_flight <= 0 {
         1200
@@ -86,24 +87,25 @@ static G_EXIT: AtomicBool = AtomicBool::new(false);
 static G_CONNECTED: AtomicBool = AtomicBool::new(false);
 static G_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 
-// --- Right-click menu (2026-11-27 用户令「右键能看状态」) -------------------
+// --- Right-click menu (2026-11-27 user order: right-click shows status) ------
 // Status line lives in a global set by the tick (UTF-16 ready); the status
 // row is disabled with id 0 (never matched in WM_COMMAND), menu ids are
 // small consts so WM_COMMAND can act on them. The rows themselves are the
-// pure plan in menu.rs (TRAY-MENU-DEDUP, 2026-12-01): status | — | 打开看板
-// | — | 退出 fleetd.
+// pure plan in menu.rs (TRAY-MENU-DEDUP, 2026-12-01): status | — | board
+// | — | quit.
 /// Native panel (TRAY-002). Retired from the menu by TRAY-MENU-DEDUP (12-01
-/// 用户令「面板重复」: it showed what the board rows show). No row sends this
-/// id; the WM_COMMAND arm stays so one added row brings the panel back.
+/// user order "duplicate panels": it showed what the board rows show). No row
+/// sends this id; the WM_COMMAND arm stays so one added row brings the panel back.
 const MENU_OPEN_PANEL: usize = 101;
 const MENU_QUIT: usize = 102;
-/// `打开看板`: the flagship board in the browser. Before TRAY-MENU-DEDUP
-/// this was two rows — 103 打开本机看板 (127.0.0.1) and 104 打开全局看板
-/// (flagship) — over the same data; one row is left and takes the 103 slot.
+/// Board row (Chinese label, "open board"): the flagship board in the browser.
+/// Before TRAY-MENU-DEDUP this was two rows — 103 local board (127.0.0.1) and
+/// 104 global board (flagship) — over the same data; one row is left and takes
+/// the 103 slot.
 const MENU_BOARD: usize = 103;
 
 /// Status text shown as the disabled first row of the menu, e.g.
-/// "fleetd 0.1.0 — 2 在飞". Written by the tick before the menu opens.
+/// (Chinese) "fleetd 0.1.0 — 2 in flight". Written by the tick before the menu opens.
 static G_STATUS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// Panel body lines, rebuilt from the `board` socket answer every refresh.
@@ -190,7 +192,7 @@ fn board_lines(json: &str) -> Vec<String> {
 // Board URL contract (user 2026-11-30 ruling): bare root, no URL params —
 // serve knows this machine's own host identity. `?host=<name>` is a
 // remote/phone concern (peering into one machine), never the tray's. The one
-// `打开看板` row opens the flagship address: env > dashboard.conf > loopback
+// board row (MENU_BOARD) opens the flagship address: env > dashboard.conf > loopback
 // (board::resolve_board_url; on the flagship that is this machine's own
 // serve). The pure builders live in board.rs (tested on every platform);
 // this side only shells out to the browser.
@@ -219,7 +221,7 @@ unsafe fn build_menu() -> HMENU {
     if menu.is_null() {
         return std::ptr::null_mut();
     }
-    // Admiral framing (2026-11-27 用户令): the human running this fleet is the
+    // Admiral framing (2026-11-27 user order): the human running this fleet is the
     // admiral; the menu speaks to them in fleet vocabulary.
     let status = G_STATUS
         .lock()
@@ -252,7 +254,7 @@ unsafe fn build_menu() -> HMENU {
 
 /// Open the native panel window (FLEETD-TRAY-002: socket data drawn by the
 /// process itself — no browser, no URL, nothing to shell out to). Retired
-/// from the menu by TRAY-MENU-DEDUP (12-01 用户令「面板重复」); kept whole so
+/// from the menu by TRAY-MENU-DEDUP (12-01 user order "duplicate panels"); kept whole so
 /// the rollback is adding one row, not rewriting the panel.
 unsafe fn open_panel() {
     if G_PANEL_OPEN.load(Ordering::SeqCst) {
@@ -661,8 +663,9 @@ pub fn spawn() -> Option<StopHandle> {
     Some(StopHandle)
 }
 
-/// standalone 进程主线程阻塞:窗口线程活着进程就活着;用户菜单退出路径
-/// process::exit(0) 直接收进程,不需要跨线程协调。
+/// Blocks the main thread of the standalone process: the process lives as
+/// long as the window thread does; the menu quit path calls process::exit(0)
+/// and ends the process directly, no cross-thread coordination needed.
 pub fn wait_forever() {
     loop {
         let handle = TRAY_THREAD.lock().ok().and_then(|mut s| s.take());
@@ -777,8 +780,8 @@ mod tests {
     fn build_menu_renders_the_pure_plan() {
         // Walk the real HMENU (Windows CI, and wine on the Linux seats): the
         // shell menu must be exactly the pure plan in menu.rs — disabled
-        // status row, separator, one `打开看板` row carrying MENU_BOARD,
-        // separator, `退出 fleetd` carrying MENU_QUIT — and never the native
+        // status row, separator, one board row carrying MENU_BOARD,
+        // separator, one quit row carrying MENU_QUIT — and never the native
         // panel's id (TRAY-MENU-DEDUP: the panel is a hidden path).
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             GetMenuItemCount, GetMenuItemID, GetMenuState, GetMenuStringW, MF_BYPOSITION,

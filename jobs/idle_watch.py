@@ -10,7 +10,7 @@ Logic parity with the bash version (2026-11-22 v3/v4 rules):
 - idle  = bypass footer 'esc to interrupt · ←' without a number
 - skip  = session missing, repo frozen-private, noauto-nudge flag,
           fleetd seat gate DISABLED, no open todos (lowercase todo.md only)
-- nudge = paste 继续 via tmux, logged via fleetd.log
+- nudge = paste the continue key via tmux (see main()), logged via fleetd.log
 """
 import os
 import subprocess

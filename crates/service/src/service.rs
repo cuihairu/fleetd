@@ -75,7 +75,7 @@ pub fn launchd_plist(exe: &str) -> String {
 /// Windows: serve registers as a REAL SCM service (`sc create`, auto-start,
 /// restart-on-failure) — manageable from services.msc. The tray is a separate
 /// ONLOGON task launching `fleetd tray` in the interactive session
-/// (2026-11-27 用户令「serve 应该以服务的方式运行」).
+/// (2026-11-27 user order: serve must run as a service).
 pub fn windows_commands(exe: &str) -> Vec<String> {
     vec![
         format!(

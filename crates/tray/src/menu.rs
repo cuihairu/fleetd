@@ -1,12 +1,14 @@
-//! Right-click menu plan (TRAY-MENU-DEDUP, 2026-12-01 用户令「tray 右键展示
-//! 的面板有重复」). Pure rows + labels so the menu's shape is pinned by a unit
-//! test on every platform; the Windows `build_menu` only renders what this
-//! module says, so the shell menu cannot drift from the test.
+//! Right-click menu plan (TRAY-MENU-DEDUP, 2026-12-01 user order: the tray
+//! right-click menu showed duplicate panels). Pure rows + labels so the
+//! menu's shape is pinned by a unit test on every platform; the Windows
+//! `build_menu` only renders what this module says, so the shell menu
+//! cannot drift from the test.
 //!
 //! Before 12-01 the menu carried three overlapping entries — the native panel
-//! (TRAY-002), `打开本机看板` and `打开全局看板` (TRAY-001). On the flagship
-//! all three were the same serve; on a ship the two boards were two skins over
-//! the same data. Now there is one `打开看板` row: the flagship address via
+//! (TRAY-002), a "local board" row and a "global board" row (TRAY-001; the
+//! labels are Chinese). On the flagship all three were the same serve; on a
+//! ship the two boards were two skins over the same data. Now there is one
+//! board row (MenuRow::Board): the flagship address via
 //! `board::resolve_board_url` (env > dashboard.conf > loopback), which on the
 //! flagship is this machine's own serve. The native panel code stays in
 //! tray.rs as a hidden path (no row sends its id), so the retirement is one
@@ -16,13 +18,14 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuRow {
     /// Disabled first row: the live status text written by the tick
-    /// ("fleetd 0.1.0 — 2 在飞"); id 0, never matched in WM_COMMAND.
+    /// (a Chinese "fleetd 0.1.0 — 2 in flight" line); id 0, never matched
+    /// in WM_COMMAND.
     Status,
     Separator,
-    /// `打开看板`: opens the flagship's web board in the default browser.
-    /// Was two rows (本机 / 全局) before TRAY-MENU-DEDUP.
+    /// Board (Chinese label, "open board"): opens the flagship's web board
+    /// in the default browser. Was two rows (local / global) before TRAY-MENU-DEDUP.
     Board,
-    /// `退出 fleetd`.
+    /// Quit (Chinese label, "exit fleetd").
     Quit,
 }
 
@@ -39,7 +42,7 @@ impl MenuRow {
     }
 }
 
-/// The whole menu, top to bottom: status | — | 打开看板 | — | 退出 fleetd.
+/// The whole menu, top to bottom: status | — | board | — | quit.
 pub fn menu_rows() -> Vec<MenuRow> {
     use MenuRow::*;
     vec![Status, Separator, Board, Separator, Quit]

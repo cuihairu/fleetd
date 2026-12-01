@@ -1,5 +1,6 @@
-//! 转发面:pull 任务队列与待投递取件(flagship 侧投递、ship 侧心跳领走)。
-//! 2026-11-27 从 relay.rs 按职责拆出(注册/汇总/转发三面)。
+//! Forwarding face: the pull task queue and pending deliveries (the flagship
+//! enqueues, a ship's heartbeat takes them). Split out of relay.rs by
+//! responsibility on 2026-11-27 (registry / summary / forwarding).
 
 use anyhow::{Context, Result};
 use register::registry::db;

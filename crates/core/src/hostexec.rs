@@ -455,8 +455,9 @@ pub fn hash8(s: &str) -> String {
 }
 
 /// Run with automatic reconnect retries (D-14, 2026-11-29 user order:
-/// "断线了立马重新连接"): flapping ZT/LAN links get an immediate 3-attempt
-/// retry ladder (2s/5s/15s backoff) so a short link outage no longer fails
+/// reconnect at once when a link drops): flapping ZT/LAN links get an
+/// immediate 3-attempt retry ladder (2s/5s/15s backoff) so a short link
+/// outage no longer fails
 /// the operation. Only connection-class failures retry — a command that
 /// genuinely ran and exited non-zero is returned as-is.
 pub fn run_with_retry(host: &Host, cmd: &str, timeout_secs: u64) -> Result<RunOutcome> {

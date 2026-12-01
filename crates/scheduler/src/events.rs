@@ -68,7 +68,7 @@ pub fn parse_body(raw: &str) -> Result<SeatEvent> {
     Ok(ev)
 }
 
-/// R5 auto-continuation (2026-11-29 用户令「优先把 fleet 功能开发完成」):
+/// R5 auto-continuation (2026-11-29 user order: finish the fleet features first):
 /// when a seat completes a round and its repo still has actionable todo
 /// items, submit the next item as a queued job automatically (now through
 /// the TodoSource adapter — SRCQUEUE-001: inline body, dedup on the item's
@@ -130,7 +130,7 @@ pub fn ingest_and_dispatch(raw: &str, auto: bool) -> Result<(String, String)> {
     // No queued tag source yet (queue lands later); nudge todo when open.
     let decision =
         fleetd_core::dispatcher::decide(v, open, blocked, None, dirty, true, true, false);
-    // R5 execution (2026-11-29 用户令): when a round completes and the repo
+    // R5 execution (2026-11-29 user order): when a round completes and the repo
     // still has actionable todo items, auto-enqueue the next one. This is
     // the "completion -> continuation" loop that ends manual re-dispatch.
     let mut executed = String::new();
@@ -243,8 +243,9 @@ fn heartbeat_admit(tokened: bool, peer_loopback: bool) -> bool {
     tokened || peer_loopback
 }
 
-/// 泛化到 Read+Write:HTTP 解析只做读写,UnixListener/插座面同链路复用
-/// (2026-11-27 UNIX socket 默认面拆分)。
+/// Generic over Read+Write: HTTP parsing only reads and writes, so the
+/// UnixListener and socket faces reuse the same path (2026-11-27 UNIX
+/// socket default face split).
 pub fn handle_stream<S: Read + Write + PeerAddr>(
     stream: &mut S,
     relay_token: Option<&str>,
@@ -376,11 +377,11 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
                 }
             }
         }
-        // Local status face for the tray (2026-11-27 用户令「tray 尽量用
-        // UNIX socket 通信」): loopback-only, no token — the tray pulls
-        // version/port/in-flight from here each tick instead of sharing
-        // process memory, so the tray keeps working when serve moves to
-        // another process. Non-loopback peers get 403.
+        // Local status face for the tray (2026-11-27 user order: the tray
+        // should talk over the UNIX socket): loopback-only, no token — the
+        // tray pulls version/port/in-flight from here each tick instead of
+        // sharing process memory, so the tray keeps working when serve
+        // moves to another process. Non-loopback peers get 403.
         Some("GET") if request_line.contains("/v1/status") => {
             if !loopback_peer(stream) {
                 (403, r#"{"error":"loopback only"}"#.to_string())
@@ -1148,9 +1149,9 @@ fn find_double_crlf(buf: &[u8]) -> Option<usize> {
 /// Serve events forever on `bind_addr`. Blocks the caller. Pass "127.0.0.1"
 /// for the loopback-only default, or "0.0.0.0" when agents reach the flagship
 /// over the network (fleetd agent pull mode / dev public relay).
-/// 本机 socket 面(2026-11-27 默认):AF_UNIX,路径 ~/.fleetd/flagship.sock。
-/// Windows 10 1803+ 原生 AF_UNIX(std::os::windows::net::UnixListener 同 API)。
-/// 每次 bind 前清残留 socket 文件。
+/// Local socket face (default since 2026-11-27): AF_UNIX at ~/.fleetd/flagship.sock.
+/// Windows 10 1803+ has native AF_UNIX (std::os::windows::net::UnixListener, same API).
+/// A stale socket file is removed before every bind.
 #[cfg(unix)]
 pub fn serve_on_unix(sock_path: &std::path::Path) -> Result<()> {
     let relay_token = std::env::var("FLEETD_RELAY_TOKEN")
@@ -1198,9 +1199,10 @@ pub fn serve_on_unix(sock_path: &std::path::Path) -> Result<()> {
 }
 
 /// Windows named-pipe face (D-1: local IPC default, HTTP only with --http).
-/// `\\.\pipe\flagship` — AF_UNIX 的 Windows 正统对应物；与 unix socket 同一
-/// HTTP-over-stream 协议，handle_stream 直接复用。2026-11-29 用户令回填
-/// （TRAY-001 曾绕道 loopback TCP，违背 D-1，本函数是其纠正）。
+/// `\\.\pipe\flagship` — the proper Windows counterpart of AF_UNIX; same
+/// HTTP-over-stream protocol as the unix socket, handle_stream is reused as is.
+/// Backfilled on the 2026-11-29 user order (TRAY-001 had detoured through
+/// loopback TCP, violating D-1; this function is the correction).
 #[cfg(windows)]
 pub fn serve_on_named_pipe(pipe_name: &str) -> Result<()> {
     use std::os::windows::io::FromRawHandle;
@@ -1404,11 +1406,11 @@ pub fn serve_on_unix(sock_path: &std::path::Path) -> Result<()> {
     crate::afunix_win::serve(sock_path)
 }
 
-/// Socket 路径约定(unix=~/.fleetd/flagship.sock;windows=%PROGRAMDATA%\fleetd\
-/// flagship.sock)。windows 不能跟 home:the flagship may run as the
+/// Socket path convention (unix=~/.fleetd/flagship.sock; windows=%PROGRAMDATA%\fleetd\
+/// flagship.sock). Windows cannot follow the home dir: the flagship may run as the
 /// LocalSystem service (systemprofile) while the tray runs as the console
 /// user — those homes differ, ProgramData is the one machine-global spot
-/// both sides agree on (2026-11-29, imac service shape 实测抓到断裂)。
+/// both sides agree on (2026-11-29, found broken on imac's service shape).
 /// FLEETD_FLAGSHIP_SOCK overrides on every platform.
 pub fn flagship_socket_path() -> std::path::PathBuf {
     if let Ok(p) = std::env::var("FLEETD_FLAGSHIP_SOCK") {

@@ -50,8 +50,8 @@ fn read_dashboard_conf() -> (Option<String>, Option<u16>) {
         .unwrap_or((None, None))
 }
 
-/// The one board URL the tray opens (TRAY-MENU-DEDUP, 2026-12-01 用户令
-/// 「面板重复」): the flagship's bare root, no URL parameters (2026-11-30
+/// The one board URL the tray opens (TRAY-MENU-DEDUP, 2026-12-01 user order
+/// "duplicate panels"): the flagship's bare root, no URL parameters (2026-11-30
 /// ruling — serve knows the local host's own identity; picking one machine
 /// with `?host=<name>` is a remote/phone concern only, never the tray's).
 /// Before 12-01 this was a `(local, global)` pair and the menu carried both;
@@ -78,7 +78,7 @@ pub fn resolve_flagship(env: Option<&str>, conf: Option<&str>) -> String {
         .unwrap_or_else(|| format!("http://127.0.0.1:{DEFAULT_PORT}"))
 }
 
-/// The URL behind the menu's one `打开看板` row: the `resolve_flagship` order
+/// The URL behind the menu's one board row (MenuRow::Board): the `resolve_flagship` order
 /// (env > dashboard.conf > loopback) with the root's trailing slash. On the
 /// flagship this machine's own serve answers; a ship's tray reaches the
 /// fleet board.

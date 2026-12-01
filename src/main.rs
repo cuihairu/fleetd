@@ -1194,7 +1194,7 @@ fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
             // Candidate 2: a FREE online device covering every token on its
             // own (an exclusive android-real rig, for example). Occupancy
             // itself stays with the seat-side claim/release protocol (spec:
-            // 复用现有 claim/release) — the gate only judges availability,
+            // reuse the existing claim/release) — the gate only judges availability,
             // it never reserves; a reservation made here would leak on any
             // dispatch failure (caught live 2026-11-30).
             let device_ok = device_caps.iter().any(|(id, caps)| {
@@ -1336,7 +1336,7 @@ fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
 }
 
 fn main() -> Result<()> {
-    // Single-instance lock (D-12, 2026-11-29 用户令): a second serve/tray
+    // Single-instance lock (D-12, 2026-11-29 user order): a second serve/tray
     // must refuse to start — duplicate faces confuse dispatch and the tray.
     if let Err(reason) = fleetd_core::singleinstance::acquire("serve") {
         eprintln!("fleetd: {reason}");
@@ -2248,9 +2248,9 @@ fn main() -> Result<()> {
                     );
                 }
                 Some("bootstrap") => {
-                    // D-15 (2026-11-29 用户令「启动会话没告诉 claude 用 fleet」):
-                    // fleetd seat bootstrap <name> [workdir] — the ONE command
-                    // that creates a fleet-native seat:
+                    // D-15 (2026-11-29 user order: the bootstrapped session was
+                    // never told to use fleet): fleetd seat bootstrap <name>
+                    // [workdir] — the ONE command that creates a fleet-native seat:
                     //   1. tmux session rooted at <workdir>/<name>
                     //   2. `claude mcp add fleetd` inside the seat (the agent
                     //      gets queue heartbeat/done/status tools natively)
@@ -2796,7 +2796,7 @@ fn main() -> Result<()> {
         Some("iroh") => iroh_cli(&args, cfg.as_ref())?,
         Some("cleanup") => cleanup(cfg.as_ref().context("config required")?)?,
         Some("dispatch") => {
-            // Natural-language dispatch: fleetd dispatch "修一下 kode 的登录超时"
+            // Natural-language dispatch: fleetd dispatch "fix the kode login timeout"
             // — resolves repo by fuzzy match over /home/cui/workspaces (name +
             // todo content), picks an idle seat on the resolved repo, fires.
             // No IDs, no file paths — the user speaks, fleetd finds the target.
@@ -3784,8 +3784,8 @@ fn main() -> Result<()> {
             }
         }
         Some("serve") => {
-            // Tray is a SEPARATE process now (`fleetd tray`, 2026-11-27 用户令
-            // 「tray 和 serve 拆开」): serve never spawns it; the OS service
+            // Tray is a SEPARATE process now (`fleetd tray`, 2026-11-27 user order:
+            // split tray and serve): serve never spawns it; the OS service
             // face (FleetDTray ONLOGON / launchd agent) launches `fleetd tray`
             // in the interactive session. Serve headless always.
             run_serve_cli(&args)?;
@@ -4013,10 +4013,11 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
         let line = scheduler::selfupdate::auto_tick();
         eprintln!("fleetd selfupdate: {line}");
     });
-    // 通信面(D-1):默认本机 IPC 面(unix=AF_UNIX ~/.fleetd/flagship.sock,
-    // windows=named pipe \\.\pipe\flagship);--http 显式才加 TCP HTTP 面。
-    // 2026-11-29 用户令:windows 不再默认 loopback TCP(违背 D-1 的 TRAY-001
-    // 偏离已回填为 serve_on_named_pipe)。--http keeps BOTH faces for relay。
+    // Transport faces (D-1): the local IPC face is the default (unix=AF_UNIX
+    // ~/.fleetd/flagship.sock, windows=named pipe \\.\pipe\flagship); TCP HTTP
+    // comes only with an explicit --http. 2026-11-29 user order: windows no
+    // longer defaults to loopback TCP (the TRAY-001 deviation from D-1 has
+    // been backfilled as serve_on_named_pipe). --http keeps BOTH faces for relay.
     // TCP also comes up when [serve] bind is configured: that key IS the
     // explicit user intent behind the dashboard face (FLEETD-DASHBOARD-001,
     // bind="0.0.0.0:3790" for ZT-net boards) — plain `serve` must not lose
