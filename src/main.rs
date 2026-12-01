@@ -4596,4 +4596,8 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
     }
+    #[cfg(not(unix))]
+    fn set_mode(p: &Path, mode: u32) {
+        let _ = (p, mode);
+    }
 }
