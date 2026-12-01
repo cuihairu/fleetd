@@ -109,11 +109,29 @@ pub async fn build_endpoint_on(secret: &SecretKey, bind: Option<&str>) -> Result
 /// discover — the PoC CLI takes `--addr` so two fresh LAN nodes can find
 /// each other deterministically.
 pub fn dial_addr(id: EndpointId, direct_hint: Option<SocketAddr>) -> EndpointAddr {
-    let addr = EndpointAddr::new(id);
     match direct_hint {
-        Some(sa) => addr.with_addrs([TransportAddr::Ip(sa)]),
-        None => addr,
+        Some(sa) => dial_addr_many(id, &[sa]),
+        None => dial_addr_many(id, &[]),
     }
+}
+
+/// [`dial_addr`] with several direct hints (every address a flagship
+/// hostname resolved to, in order): iroh tries them until one answers.
+pub fn dial_addr_many(id: EndpointId, hints: &[SocketAddr]) -> EndpointAddr {
+    EndpointAddr::new(id).with_addrs(hints.iter().map(|sa| TransportAddr::Ip(*sa)))
+}
+
+/// The endpoint this process bound for the accept face: `(id, bound
+/// sockets)`, published by [`spawn_accept_face_with`] right after the bind
+/// so the HTTP discovery face (`GET /v1/iroh`) and the real face can never
+/// disagree. The UDP port is random per restart — it cannot be configured
+/// ahead of time, only discovered.
+static BOUND_ENDPOINT: std::sync::OnceLock<(EndpointId, Vec<SocketAddr>)> = std::sync::OnceLock::new();
+
+/// `(id, bound sockets)` of this process's accept face; None when no
+/// endpoint was bound (iroh face disabled or the bind failed).
+pub fn bound_endpoint() -> Option<(EndpointId, Vec<SocketAddr>)> {
+    BOUND_ENDPOINT.get().cloned()
 }
 
 /// Outcome of one heartbeat echo roundtrip.
@@ -187,6 +205,11 @@ pub async fn exec_roundtrip(conn: &Connection, req: &ExecRequest) -> Result<Exec
 /// How long the dialer waits for the peer's handshake before reporting
 /// `unreachable` (no relay: an absent peer is silence, not a refusal).
 pub const EXEC_DIAL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The liveness beat's dial bound (IROH-HB-PERIODIC): a heartbeat frame is
+/// tiny and the flagship was just reached over HTTP, so a handshake that
+/// takes longer than this is a dead port — retry on the next beat.
+pub const HB_DIAL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Dialer side in one call: build an endpoint, connect on the exec ALPN
 /// within [`EXEC_DIAL_TIMEOUT`], one roundtrip, done. The endpoint is kept
@@ -576,6 +599,9 @@ pub fn spawn_accept_face_with(
                     }
                 };
                 let _ = tx.send(Ok(ep.clone()));
+                // Published for the discovery face before the first accept:
+                // a ship asking /v1/iroh must get the live id and port.
+                let _ = BOUND_ENDPOINT.set((ep.id(), ep.bound_sockets()));
                 accept_loop_with(ep, on_hb, on_exec).await;
             });
             // Reached when the endpoint was closed by the owning process.
@@ -647,6 +673,11 @@ mod tests {
         let with = dial_addr(id, Some(hint));
         assert_eq!(with.addrs.len(), 1);
         assert_eq!(with.id, id);
+        // Several hints (a hostname with several addresses) all ride along.
+        let second: SocketAddr = "[fd00::5]:4242".parse().unwrap();
+        let many = dial_addr_many(id, &[hint, second]);
+        assert_eq!(many.id, id);
+        assert_eq!(many.addrs.len(), 2);
     }
 
     /// The full echo roundtrip over loopback, through the same
@@ -703,6 +734,7 @@ mod tests {
                     dirty: None,
                     kind: "heartbeat".into(),
                 },
+                liveness: false,
             };
             hb_roundtrip(&conn, &env).await.unwrap()
         });

@@ -461,6 +461,20 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
                 }
             }
         }
+        // Iroh discovery face (IROH-HB-PERIODIC): where to dial this
+        // process's iroh endpoint. The UDP port is random per restart, so
+        // ships ask here on every liveness beat instead of holding a
+        // configured address. Read face like /v1/routes: the EndpointId is
+        // a public key the status/peers faces already show, and a dial
+        // still needs the secret key to be heard. 503 when the iroh face
+        // never bound (nothing to dial).
+        Some("GET") if request_line.contains("/v1/iroh") => {
+            if !read_face_peer(stream) {
+                (403, r#"{"error":"loopback only"}"#.to_string())
+            } else {
+                crate::iroh_liveness::discovery_response()
+            }
+        }
         // Review gate face (FLEETD-SERVE-001): the GATE-001 backlog and the
         // pass/fail decision, readable and drivable over HTTP as well as the
         // CLI (`fleetd review ...`). Loopback gate only — the checker sits on

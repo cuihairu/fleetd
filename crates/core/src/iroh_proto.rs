@@ -109,12 +109,45 @@ pub fn decode_frame(buf: &[u8]) -> Result<&[u8], FrameError> {
 /// envelope does not repeat it. `event` is the same SeatEvent body the HTTP
 /// fallback posts: one schema, two transports (this ticket keeps `/v1/agent/
 /// heartbeat` working untouched as the fallback path).
+///
+/// `liveness` marks the periodic serve-side heartbeat (IROH-HB-PERIODIC):
+/// the receiver only refreshes the pinned row's `last_seen_at` and does not
+/// ingest `event` — one events-table row per beat per ship would drown the
+/// ledger. False is omitted on the wire, so a full heartbeat keeps its old
+/// shape; an old receiver ignores the unknown field and ingests `event`
+/// (whose seat is the host name), which is the pre-ticket agent_seen path.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HbEnvelope {
     /// Fleet host name of the sender (ledger identity, e.g. `work-runner`).
     pub host: String,
     /// The heartbeat body, verbatim `SeatEvent` semantics.
     pub event: crate::verdict::SeatEvent,
+    /// Liveness-only beat: proof of life, never ingested as an event.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub liveness: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// The periodic liveness beat a ship's serve sends to the flagship: the
+/// claimed host name plus a minimal heartbeat body. `event.seat` is the host
+/// name on purpose — an old flagship that does not know `liveness` ingests
+/// the body, and a `seat = host` row is exactly what its agent_seen reads.
+pub fn liveness_envelope(host: &str) -> HbEnvelope {
+    HbEnvelope {
+        host: host.to_string(),
+        event: crate::verdict::SeatEvent {
+            seat: host.to_string(),
+            head: None,
+            open: Some(0),
+            blocked: None,
+            dirty: None,
+            kind: "heartbeat".into(),
+        },
+        liveness: true,
+    }
 }
 
 /// Deadline applied when an exec request names none (IROH-002).
@@ -326,12 +359,32 @@ mod tests {
                 dirty: None,
                 kind: "heartbeat".into(),
             },
+            liveness: false,
         };
         let json = serde_json::to_vec(&env).unwrap();
+        // A full heartbeat keeps its pre-liveness wire shape: no new key.
+        assert!(!String::from_utf8_lossy(&json).contains("liveness"));
         let back: HbEnvelope = serde_json::from_slice(&json).unwrap();
         // SeatEvent carries no PartialEq (verdict.rs is shared with other
         // faces); compare the serde view instead.
         assert_eq!(serde_json::to_value(&back).unwrap(), serde_json::to_value(&env).unwrap());
+    }
+
+    #[test]
+    fn liveness_envelope_roundtrips_and_old_shape_decodes() {
+        let env = liveness_envelope("work-runner");
+        assert!(env.liveness);
+        assert_eq!(env.event.seat, "work-runner", "old receivers read seat=host as agent_seen");
+        let json = serde_json::to_vec(&env).unwrap();
+        let back: HbEnvelope = serde_json::from_slice(&json).unwrap();
+        assert!(back.liveness);
+        assert_eq!(back.host, "work-runner");
+        // A frame from before the field existed decodes as a full heartbeat.
+        let old: HbEnvelope = serde_json::from_str(
+            r#"{"host":"work-runner","event":{"seat":"fleetd","kind":"heartbeat"}}"#,
+        )
+        .unwrap();
+        assert!(!old.liveness);
     }
 
     #[test]
@@ -346,6 +399,7 @@ mod tests {
                 dirty: Some(0),
                 kind: "stop".into(),
             },
+            liveness: false,
         };
         let frame = encode_frame(&serde_json::to_vec(&env).unwrap());
         let payload = decode_frame(&frame).unwrap();

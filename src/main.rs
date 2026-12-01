@@ -219,18 +219,34 @@ fn start_iroh_face(cfg: Option<&FleetConfig>) {
             };
             // Only an exact pin match (name AND key) refreshes and is heard.
             // Everything else is noted and dropped — never registered.
-            let matched = store::iroh::endpoint_note_seen(&c, &env.host, &remote.to_string(), now)
-                .unwrap_or(false);
-            if !matched {
+            let Some(prev_seen) = store::iroh::endpoint_mark_seen(&c, &env.host, &remote.to_string(), now)
+                .unwrap_or(None)
+            else {
                 let note = format!("host={:?} endpoint={remote}", env.host);
-                let _ = store::ledger::record_event(
-                    &c,
-                    "local",
-                    "iroh.unknown_peer_claim",
-                    None,
-                    Some(&note),
-                );
+                // A periodic beat from a misconfigured ship would write one
+                // claim row per beat: the same claim is noted once a window.
+                let window_start = now - scheduler::iroh_face::AGENT_SEEN_WINDOW_SECS;
+                let fresh = !env.liveness
+                    || !store::iroh::claim_noted_within(&c, &note, window_start).unwrap_or(false);
+                if fresh {
+                    let _ = store::ledger::record_event(
+                        &c,
+                        "local",
+                        "iroh.unknown_peer_claim",
+                        None,
+                        Some(&note),
+                    );
+                }
                 eprintln!("fleetd iroh hb: {remote} claims {:?}, no pin matches — dropped", env.host);
+                return;
+            };
+            if env.liveness {
+                // Liveness beat (IROH-HB-PERIODIC): the stamp is the whole
+                // message — no events row. One line when the host comes back
+                // from unseen, silence for a steady beat.
+                if prev_seen < now - scheduler::iroh_face::AGENT_SEEN_WINDOW_SECS {
+                    eprintln!("fleetd iroh hb: {} liveness seen ({remote})", env.host);
+                }
                 return;
             }
             let body = match serde_json::to_string(&env.event) {
@@ -396,6 +412,7 @@ fn iroh_cli(args: &[String], cfg: Option<&FleetConfig>) -> Result<()> {
                     dirty: None,
                     kind: "heartbeat".into(),
                 },
+                liveness: false,
             };
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -3992,6 +4009,9 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
     // never takes serve down; HTTP fallback keeps the fleet on its feet).
     // IROH-007: the config is also a pin source (`[[hosts]] iroh_id`).
     start_iroh_face(serve_cfg.as_ref());
+    // IROH-HB-PERIODIC: on a ship (FLEETD_FLAGSHIP_URL set) the periodic
+    // liveness beat to the flagship; without the variable it is one line.
+    scheduler::iroh_liveness::start_from_env();
     #[cfg(unix)]
     {
         if http {

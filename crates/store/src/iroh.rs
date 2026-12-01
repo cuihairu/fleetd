@@ -35,13 +35,23 @@ pub fn endpoints_ddl() -> &'static str {
 /// Pin a host's EndpointId (idempotent). A re-pin under the same name
 /// replaces the id: the name follows the operator's pin, never a peer's
 /// claim. Pin sources: config/env at serve start, `fleetd iroh trust`.
+///
+/// A pin is an operator act, not a sighting: it never writes `last_seen_at`.
+/// A fresh row starts at 0 (never seen), a re-pin of the same id keeps what
+/// heartbeats recorded, a re-pin under a new id resets to 0 — the old key's
+/// sightings say nothing about the new one. (Serve re-applies every pin at
+/// start; bumping the stamp there made each pinned host look seen for a
+/// whole window after every flagship restart.)
 pub fn endpoint_pin(c: &Connection, host: &str, endpoint_id: &str, now: i64) -> Result<()> {
     c.execute(
         "INSERT INTO iroh_endpoints (host, endpoint_id, added_at, last_seen_at, pinned)
-         VALUES (?1, ?2, ?3, ?3, 1)
+         VALUES (?1, ?2, ?3, 0, 1)
          ON CONFLICT(host) DO UPDATE SET
              endpoint_id = excluded.endpoint_id,
-             last_seen_at = excluded.last_seen_at,
+             last_seen_at = CASE
+                 WHEN iroh_endpoints.endpoint_id = excluded.endpoint_id THEN iroh_endpoints.last_seen_at
+                 ELSE 0
+             END,
              pinned = 1",
         rusqlite::params![host, endpoint_id, now],
     )?;
@@ -63,12 +73,51 @@ pub fn endpoint_unpin(c: &Connection, host: &str) -> Result<bool> {
 /// stranger's claim — unknown name, or a pinned name with another id —
 /// writes nothing here; the caller records it as an event.
 pub fn endpoint_note_seen(c: &Connection, host: &str, endpoint_id: &str, now: i64) -> Result<bool> {
-    let n = c.execute(
-        "UPDATE iroh_endpoints SET last_seen_at = ?3
-         WHERE host = ?1 AND endpoint_id = ?2 AND pinned = 1",
-        rusqlite::params![host, endpoint_id, now],
+    Ok(endpoint_mark_seen(c, host, endpoint_id, now)?.is_some())
+}
+
+/// [`endpoint_note_seen`] that also tells what the row said before: `Some(prev)`
+/// when a pinned row matched and was refreshed (prev = its old `last_seen_at`,
+/// 0 when never seen), `None` when nothing matched and nothing was written.
+/// The accept side uses `prev` to log a beat only when a host comes back
+/// from unseen — a periodic liveness heartbeat must not be a log line each.
+pub fn endpoint_mark_seen(
+    c: &Connection,
+    host: &str,
+    endpoint_id: &str,
+    now: i64,
+) -> Result<Option<i64>> {
+    let prev: Option<i64> = c
+        .query_row(
+            "SELECT last_seen_at FROM iroh_endpoints
+             WHERE host = ?1 AND endpoint_id = ?2 AND pinned = 1",
+            rusqlite::params![host, endpoint_id],
+            |r| r.get(0),
+        )
+        .ok();
+    match prev {
+        Some(prev) => {
+            c.execute(
+                "UPDATE iroh_endpoints SET last_seen_at = ?3
+                 WHERE host = ?1 AND endpoint_id = ?2 AND pinned = 1",
+                rusqlite::params![host, endpoint_id, now],
+            )?;
+            Ok(Some(prev))
+        }
+        None => Ok(None),
+    }
+}
+
+/// Was this host's pinned endpoint heard from at or after `since`? The
+/// route face's agent_seen fact for quiet hosts (IROH-HB-PERIODIC): rows
+/// written by the periodic liveness heartbeat, pinned rows only — an
+/// unpinned row's stamp is history, not trust.
+pub fn endpoint_seen_within(c: &Connection, host: &str, since: i64) -> Result<bool> {
+    let mut st = c.prepare(
+        "SELECT 1 FROM iroh_endpoints
+         WHERE host = ?1 AND pinned = 1 AND last_seen_at > 0 AND last_seen_at >= ?2 LIMIT 1",
     )?;
-    Ok(n > 0)
+    Ok(st.exists(rusqlite::params![host, since])?)
 }
 
 /// Look up a pinned host's EndpointId.
@@ -90,6 +139,18 @@ pub fn endpoint_list(c: &Connection) -> Result<Vec<(String, String, i64, bool)>>
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0)))?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(rows)
+}
+
+/// Was an `iroh.unknown_peer_claim` row with exactly this note written at
+/// or after `since`? The accept side asks before recording a liveness
+/// beat's claim: the beat repeats every interval, so one row per window is
+/// enough (a full heartbeat's claim is operator-driven and always noted).
+pub fn claim_noted_within(c: &Connection, note: &str, since: i64) -> Result<bool> {
+    let mut st = c.prepare(
+        "SELECT 1 FROM events
+         WHERE kind = 'iroh.unknown_peer_claim' AND note = ?1 AND ts >= ?2 LIMIT 1",
+    )?;
+    Ok(st.exists(rusqlite::params![note, since])?)
 }
 
 /// Known-peer gate for the exec face (IROH-002, pinned since IROH-007): is
@@ -138,7 +199,8 @@ mod tests {
         assert_eq!(all.len(), 2);
         let wr = all.iter().find(|(h, _, _, _)| h == "work-runner").unwrap();
         assert_eq!(wr.1, "abc999");
-        assert_eq!(wr.2, 2000);
+        // A pin is not a sighting: the new id has never been heard from.
+        assert_eq!(wr.2, 0);
         assert!(wr.3);
         // Host ordering is stable.
         assert_eq!(all[0].0, "flagship");
@@ -167,6 +229,49 @@ mod tests {
         assert_eq!(endpoint_list(&c).unwrap().len(), 1);
         assert!(!endpoint_pinned(&c, "str1").unwrap());
         assert!(!endpoint_pinned(&c, "evil99").unwrap());
+    }
+
+    #[test]
+    fn pin_never_claims_a_sighting_and_mark_seen_reports_the_previous_stamp() {
+        let c = mem();
+        endpoint_pin(&c, "work-runner", "abc123", 1000).unwrap();
+        assert!(!endpoint_seen_within(&c, "work-runner", 400).unwrap(), "a fresh pin is unseen");
+        // First heartbeat: never seen before (prev = 0).
+        assert_eq!(endpoint_mark_seen(&c, "work-runner", "abc123", 1500).unwrap(), Some(0));
+        assert!(endpoint_seen_within(&c, "work-runner", 1000).unwrap());
+        assert!(!endpoint_seen_within(&c, "work-runner", 1501).unwrap());
+        // Serve start re-applies the same pin: the sighting survives.
+        endpoint_pin(&c, "work-runner", "abc123", 1600).unwrap();
+        assert_eq!(endpoint_list(&c).unwrap()[0].2, 1500);
+        assert!(endpoint_seen_within(&c, "work-runner", 1000).unwrap(), "restart must not fake a sighting");
+        // Second heartbeat reports the previous stamp.
+        assert_eq!(endpoint_mark_seen(&c, "work-runner", "abc123", 1700).unwrap(), Some(1500));
+        // A re-pin under a new id: the old key's sightings are not the new key's.
+        endpoint_pin(&c, "work-runner", "abc999", 1800).unwrap();
+        assert_eq!(endpoint_list(&c).unwrap()[0].2, 0);
+        assert!(!endpoint_seen_within(&c, "work-runner", 0).unwrap(), "stamp 0 means never");
+        // No match (wrong id, unknown name, unpinned): None, nothing written.
+        assert_eq!(endpoint_mark_seen(&c, "work-runner", "abc123", 1900).unwrap(), None);
+        assert_eq!(endpoint_mark_seen(&c, "stranger", "abc999", 1900).unwrap(), None);
+        endpoint_unpin(&c, "work-runner").unwrap();
+        assert_eq!(endpoint_mark_seen(&c, "work-runner", "abc999", 1900).unwrap(), None);
+        assert!(!endpoint_seen_within(&c, "work-runner", 0).unwrap(), "unpinned rows are not trust");
+    }
+
+    #[test]
+    fn a_claim_note_is_found_by_text_and_window() {
+        let c = mem();
+        let note = "host=\"work-runner\" endpoint=abc";
+        assert!(!claim_noted_within(&c, note, 0).unwrap());
+        ledger::record_event(&c, "local", "iroh.unknown_peer_claim", None, Some(note)).unwrap();
+        // record_event stamps "now"; a window starting at 0 finds it.
+        assert!(claim_noted_within(&c, note, 0).unwrap());
+        // Another text, or a window that starts after the row: no.
+        assert!(!claim_noted_within(&c, "host=\"x\" endpoint=abc", 0).unwrap());
+        let ts: i64 = c
+            .query_row("SELECT ts FROM events WHERE kind = 'iroh.unknown_peer_claim' LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        assert!(!claim_noted_within(&c, note, ts + 1).unwrap());
     }
 
     #[test]

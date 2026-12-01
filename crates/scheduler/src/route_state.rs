@@ -111,7 +111,9 @@ pub fn tracked(state: &mut RouteState, facts: RouteInput<'_>) -> (Route, bool) {
 }
 
 /// The facts `route::resolve` reads, gathered the way the status face
-/// always has: agent heartbeat inside the freshness window (events table),
+/// always has: agent heartbeat inside the freshness window (events table,
+/// or the pinned endpoint's `last_seen_at` for quiet hosts — their serve's
+/// periodic liveness heartbeat stamps that row, IROH-HB-PERIODIC),
 /// infra-watch's view of the machine, the configured channel for the
 /// worker (Auto when none is configured), and the clock.
 pub fn facts<'a>(
@@ -143,13 +145,17 @@ fn facts_with<'a>(
     infra_watch: bool,
     now: i64,
 ) -> RouteInput<'a> {
+    let window_start = now - crate::iroh_face::AGENT_SEEN_WINDOW_SECS;
     let agent_seen = c
         .query_row(
             "SELECT 1 FROM events WHERE seat = ?1 AND ts >= ?2 LIMIT 1",
-            rusqlite::params![host, now - crate::iroh_face::AGENT_SEEN_WINDOW_SECS],
+            rusqlite::params![host, window_start],
             |_| Ok(()),
         )
-        .is_ok();
+        .is_ok()
+        // A quiet host posts no events of its own: its serve's periodic
+        // liveness heartbeat stamps the pinned endpoint row instead.
+        || store::iroh::endpoint_seen_within(c, host, window_start).unwrap_or(false);
     let channel = cfg
         .workers()
         .into_iter()
@@ -416,6 +422,33 @@ mod tests {
         assert_eq!(decide(&c, "wr", "flagship", &cfg, &infra, &state_path, 1300), "relay");
         let st = RouteState::load(&state_path);
         assert_eq!(entry(&st, "wr"), Some(("relay".into(), 1300)));
+        let _ = std::fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn a_quiet_host_is_seen_through_its_pinned_endpoint_stamp() {
+        // IROH-HB-PERIODIC: no events row for "wr" at all — only its serve's
+        // liveness heartbeat stamping iroh_endpoints.
+        let r = root("decide-endpoint-seen");
+        let infra = r.join("infra-watch.json");
+        let state_path = r.join("route-state.json");
+        let c = Connection::open_in_memory().unwrap();
+        store::ledger::migrate(&c).unwrap();
+        let cfg: FleetConfig = toml::from_str("[[hosts]]\nname=\"wr\"\nssh=\"wr\"\n").unwrap();
+        std::fs::write(&infra, "{\"wr\":\"up\"}").unwrap();
+        // Pinned but never heard from: still down (a pin is not a sighting).
+        store::iroh::endpoint_pin(&c, "wr", "abc123", 900).unwrap();
+        assert_eq!(decide(&c, "wr", "flagship", &cfg, &infra, &state_path, 1000), "down");
+        // The liveness heartbeat landed 50 s ago: direct.
+        store::iroh::endpoint_note_seen(&c, "wr", "abc123", 950).unwrap();
+        assert_eq!(decide(&c, "wr", "flagship", &cfg, &infra, &state_path, 1000), "direct");
+        // Outside the window the stamp is stale: down again.
+        let late = 950 + crate::iroh_face::AGENT_SEEN_WINDOW_SECS + 1;
+        assert_eq!(decide(&c, "wr", "flagship", &cfg, &infra, &state_path, late), "down");
+        // An unpinned row's stamp is history, not a sighting.
+        store::iroh::endpoint_unpin(&c, "wr").unwrap();
+        assert!(!store::iroh::endpoint_note_seen(&c, "wr", "abc123", 1000).unwrap());
+        assert_eq!(decide(&c, "wr", "flagship", &cfg, &infra, &state_path, 1010), "down");
         let _ = std::fs::remove_dir_all(&r);
     }
 
