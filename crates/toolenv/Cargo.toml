@@ -1,0 +1,19 @@
+[package]
+name = "toolenv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "fleet tool-environment scanner: records per-host toolchains into the ledger"
+
+[[bin]]
+name = "fleetd-toolenv"
+path = "src/main.rs"
+
+[dependencies]
+fleetd-core = { path = "../core" }
+store = { path = "../store" }
+rusqlite.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true

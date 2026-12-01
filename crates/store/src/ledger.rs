@@ -58,7 +58,7 @@ pub const META_SCHEMA_VERSION: &str = "schema_version";
 pub const META_SCHEMA_HISTORY: &str = "schema_history";
 
 /// Latest schema version this binary knows how to write and read.
-pub const SCHEMA_VERSION: i64 = 13;
+pub const SCHEMA_VERSION: i64 = 14;
 
 /// The ledger is newer than this binary — the refusal `migrate` gives an
 /// old build. Typed rather than a formatted string (MCP-SCHEMA-STALE) so a
@@ -420,6 +420,24 @@ fn m13_iroh_endpoint_pins(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// TOOLENV-001: recorded toolchain scans. One row per (host, tool) with the
+/// version/path the scanner reported, so a seat can ask "does this node have
+/// DevEco/Node/Python and which version" without re-probing the machine.
+fn m14_tool_env(c: &Connection) -> Result<()> {
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS tool_env (
+            host TEXT NOT NULL,
+            tool TEXT NOT NULL,
+            version TEXT NOT NULL DEFAULT '',
+            path TEXT NOT NULL DEFAULT '',
+            detail TEXT NOT NULL DEFAULT '',
+            scanned_at INTEGER NOT NULL,
+            PRIMARY KEY (host, tool)
+        );",
+    )?;
+    Ok(())
+}
+
 /// JOB-PAYLOAD v9: the dispatches table carries the parsed env/data halves
 /// of the job payload trio as JSON (observability + machine consumption).
 /// NULL = the task book declared no trio (legacy shape).
@@ -528,6 +546,11 @@ static MIGRATIONS: &[Migration] = &[
         version: 13,
         description: "iroh_endpoints: pinned trust flag; heartbeat claims no longer write rows (IROH-007)",
         up: m13_iroh_endpoint_pins,
+    },
+    Migration {
+        version: 14,
+        description: "tool_env: recorded toolchain scans per host (TOOLENV-001)",
+        up: m14_tool_env,
     },
 ];
 
