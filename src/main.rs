@@ -118,11 +118,30 @@ fn seat_dirty_count(seat: &str) -> Option<i64> {
     )
 }
 
+/// Legacy dispatch ledger behind `fleetd dispatch` / `dispatch-file` /
+/// `ledger`: `~/.fleetd/fleetd.db`, or the pre-move `~/.hermes/fleetd.db`
+/// for as long as that is where the rows are (`paths::dispatch_db_path`).
 fn db_path() -> PathBuf {
-    dirs::home_dir()
-        .expect("home")
-        .join(".hermes")
-        .join("fleetd.db")
+    fleetd_core::paths::dispatch_db_path()
+}
+
+/// `FleetConfig::load_with_source` plus one stderr line naming the file
+/// that was read, so the effective config is visible on every host face
+/// (stdout stays clean for pasting). A legacy `~/.hermes` file also gets a
+/// move hint — nothing is migrated behind the user's back.
+fn load_config_reporting(path: Option<PathBuf>) -> Result<FleetConfig> {
+    let (cfg, used) = FleetConfig::load_with_source(path)?;
+    if fleetd_core::paths::is_legacy(&used) {
+        let new = fleetd_core::paths::new_config_path();
+        eprintln!(
+            "[config] {} (legacy location; move it to {})",
+            used.display(),
+            new.display()
+        );
+    } else {
+        eprintln!("[config] {}", used.display());
+    }
+    Ok(cfg)
 }
 
 fn init_db(c: &Connection) -> Result<()> {
@@ -291,7 +310,7 @@ fn start_iroh_face(cfg: Option<&FleetConfig>) {
 
 /// Host config is only required by commands that dispatch across hosts or
 /// show the per-host route. Ship-local commands (event/mcp/init/job/fleet)
-/// must work without it — a remote ship has no ~/.hermes/fleet.toml and
+/// must work without it — a remote ship has no fleet config (~/.fleetd/fleet.toml) and
 /// still must come up. Same for every `iroh` face except `status` (id /
 /// peers / hb-send / exec / trust are ledger-only): the second word decides.
 /// Kept pure so the table is unit-tested, not learned from a live run.
@@ -1405,7 +1424,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let cfg = if needs_hosts {
-        Some(FleetConfig::load(cfg_path)?)
+        Some(load_config_reporting(cfg_path)?)
     } else {
         None
     };
@@ -1922,7 +1941,7 @@ fn main() -> Result<()> {
                 .get(2)
                 .map(String::as_str)
                 .context("usage: fleetd host <run|ps1|shot|log|put|get|hosts> ...")?;
-            let cfg = FleetConfig::load(None)?;
+            let cfg = load_config_reporting(None)?;
             // "--timeout N" / "--log PATH" may sit anywhere in the tail.
             let mut timeout: u64 = fleetd_core::hostexec::DEFAULT_TIMEOUT_SECS;
             let mut log_copy: Option<PathBuf> = None;
@@ -3795,15 +3814,21 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
     }
     let mut port: u16 = fleetd_core::config::DEFAULT_PORT;
     let mut bind = "127.0.0.1".to_string();
-    match FleetConfig::load(None).ok().and_then(|c| c.serve.bind) {
-        Some(b) => match fleetd_core::config::parse_bind(&b) {
-            Some((h, p)) => {
-                bind = h;
-                port = p;
+    // One line in the journal naming the file serve actually read.
+    match FleetConfig::load_with_source(None) {
+        Ok((c, p)) => {
+            eprintln!("fleetd serve: config {}", p.display());
+            if let Some(b) = c.serve.bind {
+                match fleetd_core::config::parse_bind(&b) {
+                    Some((h, p)) => {
+                        bind = h;
+                        port = p;
+                    }
+                    None => eprintln!("fleetd serve: ignoring unparseable [serve] bind ({b})"),
+                }
             }
-            None => eprintln!("fleetd serve: ignoring unparseable [serve] bind ({b})"),
-        },
-        None => {}
+        }
+        Err(e) => eprintln!("fleetd serve: fleet config not loaded ({e:#})"),
     }
     let flag = |name: &str| -> Option<&str> {
         args.iter()

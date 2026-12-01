@@ -15,6 +15,7 @@ pub mod iroh_proto;
 pub mod job;
 pub mod loadgate;
 pub mod machine;
+pub mod paths;
 pub mod planner;
 pub mod presence;
 pub mod queue;

@@ -18,7 +18,12 @@ import time
 
 FLEETD = "/home/cui/workspaces/fleetd/target/release/fleetd"
 WORKSPACES = "/home/cui/workspaces"
-NOAUTO = "/home/cui/.hermes/noauto-nudge"
+# noauto-nudge kill switch: ~/.fleetd/noauto-nudge first, the legacy
+# ~/.hermes/noauto-nudge second (hermes-side skills still create flags there).
+NOAUTO_DIRS = (
+    os.path.expanduser("~/.fleetd/noauto-nudge"),
+    os.path.expanduser("~/.hermes/noauto-nudge"),
+)
 FROZEN_PRIVATE = {"skt-miner", "skt-s12-scratch"}
 SESSION_SKIP = ("oc-", "hermes-guard", "exec", "log-")
 
@@ -66,8 +71,7 @@ def main():
             continue
         if seat in FROZEN_PRIVATE:
             continue
-        flag = os.path.join(NOAUTO, "ALL")
-        if os.path.exists(flag) or os.path.exists(os.path.join(NOAUTO, seat)):
+        if any(os.path.exists(os.path.join(d, n)) for d in NOAUTO_DIRS for n in ("ALL", seat)):
             continue
         if gate_disabled(seat):
             skipped.append(f"{seat}=GATED")

@@ -34,10 +34,10 @@ pub fn run(
         });
     route_executor(&executor)?;
 
-    // 1) safety flags
-    let global_flag = std::path::Path::new("/home/cui/.hermes/noauto-nudge/ALL").exists();
-    let seat_flag =
-        std::path::Path::new(&format!("/home/cui/.hermes/noauto-nudge/{seat}")).exists();
+    // 1) safety flags — ~/.fleetd/noauto-nudge/ first, the legacy ~/.hermes
+    // directory second (the hermes-side scripts still create the flag there)
+    let global_flag = fleetd_core::paths::noauto_flag_set("ALL");
+    let seat_flag = fleetd_core::paths::noauto_flag_set(seat);
 
     // 2) live busy check (never stack on a working seat)
     let pane = fleetd_core::agent::tmux_run(host, &["capture-pane", "-p", "-t", seat])

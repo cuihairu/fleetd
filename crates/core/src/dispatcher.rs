@@ -82,7 +82,7 @@ pub fn decide(
 pub fn task_text(d: &Decision, seat: &str) -> Option<String> {
     match d {
         Decision::DispatchQueued { tag } => Some(format!(
-            "执行 ~/.hermes/cache/scratch/tasks/{tag}.md (fleetd auto-dispatch) — 读任务书后按验收执行，验证一个功能点即 commit+push，不攒批。"
+            "执行任务书 {tag}.md（~/.fleetd/tasks/，旧位置 ~/.hermes/cache/scratch/tasks/ 同样认）(fleetd auto-dispatch) — 读任务书后按验收执行，验证一个功能点即 commit+push，不攒批。"
         )),
         Decision::NudgeTodo { open } => Some(format!(
             "继续 {seat} 的 todo.md 顺序清任务（open={open}）：先查上一单是否已 commit+push，未完成的先收口，再做下一项。禁重做已完成部分。"

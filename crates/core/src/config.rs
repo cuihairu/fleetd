@@ -1,6 +1,6 @@
 use serde::Deserialize;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// A registered machine in the fleet.
 #[derive(Debug, Clone, Deserialize)]
@@ -171,6 +171,10 @@ impl LoadGuardCfg {
 pub struct FleetConfig {
     /// Legacy face: one host = one implicit claude executor. Kept for
     /// backward compatibility; `workers` supersedes it (worker-design.md).
+    /// Defaults to empty so a file that carries only the `[ship]`/`[fleet]`
+    /// topology sections parses (as an unusable config, see `load_file`)
+    /// instead of failing the whole default-path fallback.
+    #[serde(default)]
     pub hosts: Vec<Host>,
     /// New face: capability-declared workers (2026-11-27 worker-design.md).
     /// Empty = derive from `hosts` (each host becomes one worker with a
@@ -285,22 +289,72 @@ impl Worker {
 }
 
 impl FleetConfig {
-    /// Load from default path ~/.hermes/fleet.toml or an explicit path.
+    /// Load from the default location or an explicit path. Use
+    /// `load_with_source` when the caller shows the user which file was read.
     pub fn load(path: Option<PathBuf>) -> anyhow::Result<Self> {
-        let p = path.unwrap_or_else(|| {
-            dirs::home_dir()
-                .expect("home dir")
-                .join(".hermes")
-                .join("fleet.toml")
-        });
-        let raw =
-            fs::read_to_string(&p).map_err(|e| anyhow::anyhow!("read {}: {}", p.display(), e))?;
-        let cfg: FleetConfig =
-            toml::from_str(&raw).map_err(|e| anyhow::anyhow!("parse {}: {}", p.display(), e))?;
+        Self::load_with_source(path).map(|(cfg, _)| cfg)
+    }
+
+    /// `load`, plus the path that was actually read.
+    ///
+    /// The default is a two-level fallback (user order 2026-12-01: fleetd
+    /// has nothing to do with hermes, its config does not belong under
+    /// `~/.hermes`): `~/.fleetd/fleet.toml` first, then the legacy
+    /// `~/.hermes/fleet.toml`, so a ship that upgrades keeps its config
+    /// with no manual step. A candidate that parses but carries no hosts is
+    /// skipped rather than fatal — `~/.fleetd/fleet.toml` also holds the
+    /// `[ship]`/`[fleet]` topology sections and may exist as a stub before
+    /// the fleet config is moved there. A candidate that fails to parse or
+    /// read is an error: a broken file is never silently bypassed.
+    pub fn load_with_source(path: Option<PathBuf>) -> anyhow::Result<(Self, PathBuf)> {
+        match path {
+            Some(p) => Self::load_file(&p).map(|cfg| (cfg, p)),
+            None => Self::load_first_usable(&crate::paths::config_paths()),
+        }
+    }
+
+    /// First usable config among `candidates`, in order, with its path.
+    pub fn load_first_usable(candidates: &[PathBuf]) -> anyhow::Result<(Self, PathBuf)> {
+        let mut no_hosts = None;
+        for p in candidates {
+            if !p.exists() {
+                continue;
+            }
+            let cfg = Self::parse_file(p)?;
+            if cfg.hosts.is_empty() {
+                no_hosts = Some(anyhow::anyhow!("no hosts in {}", p.display()));
+                continue;
+            }
+            return Ok((cfg, p.clone()));
+        }
+        match no_hosts {
+            Some(e) => Err(e),
+            None => anyhow::bail!(
+                "config not found: tried {}",
+                candidates
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
+    }
+
+    /// Read and parse one file. Fails on a read/parse error or when the
+    /// file declares no hosts (a topology-only file is not a fleet config).
+    pub fn load_file(p: &Path) -> anyhow::Result<Self> {
+        let cfg = Self::parse_file(p)?;
         if cfg.hosts.is_empty() {
             anyhow::bail!("no hosts in {}", p.display());
         }
         Ok(cfg)
+    }
+
+    /// Read and parse one file; the hosts check is the caller's.
+    fn parse_file(p: &Path) -> anyhow::Result<Self> {
+        let raw =
+            fs::read_to_string(p).map_err(|e| anyhow::anyhow!("read {}: {}", p.display(), e))?;
+        toml::from_str(&raw).map_err(|e| anyhow::anyhow!("parse {}: {}", p.display(), e))
     }
 
     /// All workers: declared `workers` if present, else derived from legacy
@@ -540,5 +594,151 @@ tags = ["desktop"]
         assert_eq!(parse_bind("host:port"), None);
         assert_eq!(parse_bind(":70000"), None);
         assert_eq!(parse_bind(""), None);
+    }
+
+    // --- default-path fallback (2026-12-01: ~/.fleetd first, ~/.hermes legacy) ---
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "fleetd-cfg-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    const REAL: &str = "[[hosts]]\nname=\"wr\"\nssh=\"wr\"\n\n[serve]\nbind=\"0.0.0.0:3790\"\n";
+    const STUB: &str = "[ship]\nname = \"coding\"\n\n[fleet]\nhub = true\n";
+
+    #[test]
+    fn default_candidates_in_order_new_then_legacy() {
+        let home = scratch("order");
+        let paths = crate::paths::config_paths_under(&home);
+        assert_eq!(
+            paths,
+            vec![
+                home.join(".fleetd/fleet.toml"),
+                home.join(".hermes/fleet.toml")
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn topology_stub_first_is_skipped_for_the_legacy_config() {
+        // The flagship's pre-migration state: ~/.fleetd/fleet.toml holds only
+        // the [ship]/[fleet] topology, the fleet config is still in ~/.hermes.
+        let home = scratch("stub");
+        std::fs::create_dir_all(home.join(".fleetd")).unwrap();
+        std::fs::create_dir_all(home.join(".hermes")).unwrap();
+        std::fs::write(home.join(".fleetd/fleet.toml"), STUB).unwrap();
+        std::fs::write(home.join(".hermes/fleet.toml"), REAL).unwrap();
+        let (cfg, used) =
+            FleetConfig::load_first_usable(&crate::paths::config_paths_under(&home)).unwrap();
+        assert_eq!(used, home.join(".hermes/fleet.toml"));
+        assert_eq!(cfg.hosts[0].name, "wr");
+        assert_eq!(cfg.serve.bind.as_deref(), Some("0.0.0.0:3790"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn migrated_file_wins_and_tolerates_the_topology_sections() {
+        // After the move: one file in ~/.fleetd carrying [ship]/[fleet] too.
+        let home = scratch("moved");
+        std::fs::create_dir_all(home.join(".fleetd")).unwrap();
+        std::fs::create_dir_all(home.join(".hermes")).unwrap();
+        std::fs::write(home.join(".fleetd/fleet.toml"), format!("{REAL}{STUB}")).unwrap();
+        std::fs::write(home.join(".hermes/fleet.toml"), REAL).unwrap();
+        let (cfg, used) =
+            FleetConfig::load_first_usable(&crate::paths::config_paths_under(&home)).unwrap();
+        assert_eq!(used, home.join(".fleetd/fleet.toml"));
+        assert_eq!(cfg.hosts.len(), 1);
+        assert_eq!(cfg.serve.bind.as_deref(), Some("0.0.0.0:3790"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn only_legacy_config_still_loads() {
+        let home = scratch("legacy-only");
+        std::fs::create_dir_all(home.join(".hermes")).unwrap();
+        std::fs::write(home.join(".hermes/fleet.toml"), REAL).unwrap();
+        let (cfg, used) =
+            FleetConfig::load_first_usable(&crate::paths::config_paths_under(&home)).unwrap();
+        assert_eq!(used, home.join(".hermes/fleet.toml"));
+        assert_eq!(cfg.hosts[0].name, "wr");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn explicit_path_is_exact_no_fallback() {
+        let home = scratch("explicit");
+        std::fs::create_dir_all(home.join("elsewhere")).unwrap();
+        let p = home.join("elsewhere/fleet.toml");
+        std::fs::write(&p, REAL).unwrap();
+        std::fs::create_dir_all(home.join(".hermes")).unwrap();
+        std::fs::write(home.join(".hermes/fleet.toml"), REAL).unwrap();
+        let (cfg, used) = FleetConfig::load_with_source(Some(p.clone())).unwrap();
+        assert_eq!(used, p);
+        assert_eq!(cfg.hosts.len(), 1);
+        let err = FleetConfig::load(Some(home.join("missing.toml"))).unwrap_err();
+        assert!(err.to_string().contains("missing.toml"), "{err}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn broken_new_file_is_an_error_not_a_silent_fallback() {
+        let home = scratch("broken");
+        std::fs::create_dir_all(home.join(".fleetd")).unwrap();
+        std::fs::create_dir_all(home.join(".hermes")).unwrap();
+        std::fs::write(home.join(".fleetd/fleet.toml"), "[[hosts]\n").unwrap();
+        std::fs::write(home.join(".hermes/fleet.toml"), REAL).unwrap();
+        let err = FleetConfig::load_first_usable(&crate::paths::config_paths_under(&home))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("parse") && err.contains(".fleetd/fleet.toml"),
+            "{err}"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn no_config_anywhere_names_both_candidates() {
+        let home = scratch("none");
+        let err = FleetConfig::load_first_usable(&crate::paths::config_paths_under(&home))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("config not found")
+                && err.contains(".fleetd/fleet.toml")
+                && err.contains(".hermes/fleet.toml"),
+            "{err}"
+        );
+        // A stub alone is not a fleet config either.
+        std::fs::create_dir_all(home.join(".fleetd")).unwrap();
+        std::fs::write(home.join(".fleetd/fleet.toml"), STUB).unwrap();
+        let err = FleetConfig::load_first_usable(&crate::paths::config_paths_under(&home))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no hosts"), "{err}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn load_file_reads_one_file_and_names_a_missing_one() {
+        let home = scratch("loadfile");
+        let p = home.join("x.toml");
+        std::fs::write(&p, REAL).unwrap();
+        assert_eq!(FleetConfig::load_file(p.as_path()).unwrap().hosts.len(), 1);
+        let err = FleetConfig::load_file(Path::new("/nonexistent/fleet.toml"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("read /nonexistent/fleet.toml"), "{err}");
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

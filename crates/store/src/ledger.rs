@@ -908,7 +908,8 @@ fn close_dispatch(
 /// Resolve the task text behind a dispatch tag: the tag itself when it
 /// looks like inline task text (carries declarations or many words), else a
 /// task file on disk (seat fire / relay queue pass full paths), else a bare
-/// task-file name under the hermes scratch dir. None = nothing readable.
+/// task-file name under `~/.fleetd/tasks/` and then the legacy hermes
+/// scratch dir (`paths::task_file_paths`). None = nothing readable.
 fn task_text_for_tag(tag: &str) -> Option<String> {
     // any trio/acceptance declaration in the tag means the tag IS the text
     let looks_inline = fleetd_core::gate::parse_acceptance(tag).is_some()
@@ -916,12 +917,8 @@ fn task_text_for_tag(tag: &str) -> Option<String> {
     if looks_inline {
         return Some(tag.to_string());
     }
-    let candidates = [
-        std::path::PathBuf::from(tag.trim()),
-        PathBuf::from(home_dir())
-            .join(".hermes/cache/scratch/tasks")
-            .join(format!("{}.md", tag.trim())),
-    ];
+    let mut candidates = vec![std::path::PathBuf::from(tag.trim())];
+    candidates.extend(fleetd_core::paths::task_file_paths(tag));
     for path in &candidates {
         if path.is_file() {
             if let Ok(text) = std::fs::read_to_string(path) {
@@ -935,8 +932,9 @@ fn task_text_for_tag(tag: &str) -> Option<String> {
 /// Resolve the TaskSpec for a dispatch tag. The tag may carry an inline
 /// `acceptance:` declaration (natural-language dispatches paste the whole
 /// task text as the tag), name a task file on disk (seat fire / relay queue
-/// pass full paths), or be a bare task-file name under the hermes scratch
-/// dir. Anything unreadable defaults to adversarial — the safe gate.
+/// pass full paths), or be a bare task-file name under `~/.fleetd/tasks/`
+/// (then the legacy hermes scratch dir). Anything unreadable defaults to
+/// adversarial — the safe gate.
 fn task_spec_for_tag(tag: &str) -> fleetd_core::gate::TaskSpec {
     use fleetd_core::gate::{parse_acceptance, TaskSpec};
     if let Some(a) = parse_acceptance(tag) {

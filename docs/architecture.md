@@ -103,6 +103,12 @@
   （gzip 可选，老 dialer 看到 truncated=true），目标机每流 64 MiB 帽（IROH-006）；CLI plain 模式 stdout 写原始字节、
   状态行在 stderr，`--json` 带 `stdout_b64/stderr_b64`，MCP `iroh_exec` 文本每流 256 KiB 帽。
 - Stop hook → serve：`fleetd event`（CLI 回退）或 curl 到事件端点
+- 文件位置（2026-12-01 用户令：fleetd 与 hermes 无关，默认路径全部迁出 `~/.hermes`，`fleetd_core::paths` 一处定义）：
+  配置先读 `~/.fleetd/fleet.toml`，不存在（或只有 `[ship]`/`[fleet]` 拓扑段、没有 `[[hosts]]`）再读旧的
+  `~/.hermes/fleet.toml`——两级兜底，老机器升级零改动；`fleetd host …` 在 stderr 打 `[config] <实际读取的路径>`，
+  读的是旧路径时附迁移提示。noauto-nudge 旗标 `~/.fleetd/noauto-nudge/<ALL|seat>` → `~/.hermes/noauto-nudge/`；
+  任务书 `~/.fleetd/tasks/<tag>.md` → `~/.hermes/cache/scratch/tasks/<tag>.md`；旧派单账本 `~/.fleetd/fleetd.db` →
+  `~/.hermes/fleetd.db`（行在哪就还读哪，不自动搬）。新文件只写 `~/.fleetd`。
 
 ## 5. 模块分层（crate 按功能命名，无前缀）
 
