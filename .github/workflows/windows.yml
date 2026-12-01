@@ -56,21 +56,23 @@ jobs:
             target/release/fleetd.exe
             target/release/tray.exe
 
-      # Rolling nightly (D-11): daily build = binaries shipped whenever the
-      # schedule fires. Same-day rerun replaces the release (delete+create).
-      # Prerelease keeps it clearly outside any formal version.
+      # Rolling nightly (D-11, user ruling 2026-12-01: ONE tag, not one per
+      # day): the schedule ships binaries under the fixed tag `nightly` —
+      # delete+recreate moves the tag to the current SHA each run, so the
+      # tags page keeps a single entry instead of a daily pile. Prerelease
+      # keeps it clearly outside any formal version.
       - name: Publish nightly
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          TAG="nightly-$(date -u +%Y%m%d)"
+          TAG="nightly"
           gh release delete "$TAG" --yes --cleanup-on-delete || true
           gh release create "$TAG" \
             target/release/fleetd.exe \
             target/release/tray.exe \
             --target "$GITHUB_SHA" \
-            --title "nightly $(date -u +%Y%m%d)" \
+            --title "nightly $GITHUB_SHA" \
             --notes "Rolling daily build of fleetd.exe and tray.exe (windows msvc). Commit: $GITHUB_SHA. Version scheme: 0.1.0+g<hash> (dev builds only, no release here)." \
             --prerelease
