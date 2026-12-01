@@ -40,6 +40,7 @@
 - [ ] TOOLFACE-001 [P3] 席位工具面集中管理 skill/mcp/tools，`fleetd mcp list` 显示各席注册状态；不做技能内容审核：验收=bootstrap 装的席全绿
 - [ ] COMPONENT-TREE-001 [P3] 组件树：机器能力树形组织与路由（用户令 11-28）；依赖 MCP-TOOLS（capabilities 实体）+ DBMETA（已交付）：验收=树查询 API + 路由命中单测
 - [ ] RITUAL-001 [P3] 需求流程化：需求拆解→用户核对（硬门）→原子化 todo（格式 `- [ ] ID：动词一句 + 验收一行 + 依赖`），执行席只拿原子 todo（用户令 11-28）：验收=一份真实需求走完全链
+- [ ] TRAY-ROLLOUT-MENU [P3] 船上 tray.exe（cuihaitao / imac）换血到含 c98bb82 的 windows msvc artifact，右键菜单只剩 5 行（状态行 / — / 打开看板 / — / 退出 fleetd）：验收=UIA 读两船 tray 菜单各 5 行、无「打开面板」「本机看板」「全局看板」字样
 - [ ] LINKSTAB-001 [P3] 隧道稳定性工程（任务书 FLEETD-LINKSTAB-001 完整方案）：验收=按任务书验收节
 - [ ] OPS-BROWSER-001 [P3] 浏览器控制面集成微软 Playwright（Node.js 目标机校验；依赖 HOSTRUN-001 已交付）：验收=按任务书
 - [ ] OPS-GUI-001 [P3] wingman 能力复刻进 fleet（Rust 原生实现）：验收=按任务书
@@ -54,6 +55,7 @@
 - [x] UPDATE-FACE-LABEL [P3] `fleetd update` 输出 `X -> Y` 的 X 是本地构建哈希、`before:` 打的也是本地版本（selfupdate.rs `from = BUILD_HASH`，main.rs `before: version_string()`），远端旧版本看不到（PROBE-ADB-TIMEOUT 部署实录：显示 `ec2010e -> ec2010e`，实际 .bak 是 2e08d18）：验收=输出改为 pushed/remote-before/remote-after 三段且与 `.bak --version` 一致（bb41d79+a7ace00：三个 update 函数返回 `Swap{pushed, remote_before, remote_after}`，CLI `update on <host>: pushed <p>, remote <b> -> <a>( (restarted))`，`before:` 行删除，auto_tick/账本 note 同格式；真机 work-runner 两轮实录 `pushed a7ace00, remote bb41d79 -> a7ace00`，船上 .bak=bb41d79、服务 exe=a7ace00；首轮抓出 `timeout 10 LD_LIBRARY_PATH=… x` 把赋值当程序名 rc=127 → `remote ?`，a7ace00 修并加 bash 实跑探针用例；windows 的 bak/new 两行只过单测未上 imac；证据 docs/evidence/p3-batch-a/）
 - [x] SELFUPDATE-001b [P3] fleet.toml `[update]` 配置段未落（D10 如实登记，内置三机清单够用）：验收=fleet.toml 可覆盖 host 清单（c1ea8ac：`FleetConfig.update: UpdateCfg{hosts}` 缺段/空表回落内置三机；`selfupdate::update_hosts/shape_for/run_update`，`fleetd update --all [--restart]` 逐台跑 guard 一次、失败退出非零，单台 `--host` 按 `shape_for` 路由不再硬编码 imac；实弹 `--all` 抓出三坑并修：local 重建后 `/proc/self/exe` 带 ` (deleted)` 让 linux 船 scp 失败→`on_disk_path`(6f64263)、windows `& fleetd.exe.bak` 被 PATHEXT 拒跑 `bak ?`→Start-Process 探针(6f64263)、scheduler build.rs 监不存在的 `.git/HEAD` 每次全量重编→936e921；pushed 标签改读被发的二进制/工件 commit(8a48f9d)；真机 work-runner/local/imac 三船 `--all` rc=0，证据 docs/evidence/p3-batch-b/）
 - [x] PROFILE-TIMEOUT-NOSTORE [P3] profile 面脚本超时（PROBE-SCRIPT-DEADLINE 后 None=空 profile）仍被 `profile_face` 当真写进缓存（1s 帽实弹把 local profile 存空，默认帽重跑才恢复）：验收=脚本超时时 `resources profile` 报 timeout 且不写缓存，旧缓存保留（dcc5e1a：`collect_profile` 返回 `Option<HostProfile>`，None=脚本没应答，`profile_face` 报错不写缓存不动 caps 行；真机 1s 帽 rc=1 "cache left untouched"，profile-cache 行 length=6337 sha 逐字节不变，默认帽命中 [cached]，证据 docs/evidence/p3-batch-b/profile-cache.log）
+- [ ] CI-WIN-TEST-GATE [P2] windows.yml 的 `cargo test -p fleetd -p tray` 步 `continue-on-error: true` 把真红盖成绿（tray `socket_path_follows_the_userprofile_rule` 自 TRAY-002 起一直红，没人知道；c98bb82 已修该测试）：验收=test 步失败时 run 可见红，或至少 job summary 列出失败用例名
 - [ ] LIBTMUX-MIGRATE [P3] tmux_run 14 处调用点渐进迁 libtmux typed API（随 EXECUTOR-001 后续）
 
 ## 阻塞（需用户拍板 / 外部条件）
@@ -80,6 +82,7 @@
 - [x] RES-002 / RES-CAPS-001 / RES-DISCOVER-001 资源探测三面
 - [x] SEATKB-001 席位知识库（单在 review）
 - [x] TRAY-001 / TRAY-002 Windows tray + socket 数据面
+- [x] TRAY-MENU-DEDUP tray 右键菜单去重（用户令 12-01「面板重复」；c98bb82：菜单=状态行 | — | `打开看板`（旗舰地址 env > dashboard.conf > loopback，一项）| — | `退出 fleetd`，本机/全局看板两项合一，原生面板退役为隐藏路径（代码与 WM_COMMAND 101 臂保留，加一行回滚）；结构由 crates/tray/src/menu.rs 纯函数钉死 + 真 HMENU 遍历单测，windows-gnu 构建 0 warning、wine 跑 windows 测试二进制 13/13；证据 docs/evidence/tray-menu-dedup/；单在 review）
 - [x] WEBHOOK-001 + JOB-PAYLOAD-001 webhook 接力 + job 载荷三件套
 - [x] WORKDIR-001 席位工作目录约定（5b4dbef）
 - [x] IROH-001 互联传输层切换 iroh（1b216f1）
