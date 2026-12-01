@@ -277,6 +277,32 @@ pub fn exec_remote_within(
     req: &ExecRequest,
     dial_timeout: Duration,
 ) -> Result<ExecResult> {
+    // The target cuts the command at req.timeout(); the result then has
+    // to land too. Chunks can stall like any read (IROH-006 made the
+    // result many frames long), so the whole roundtrip is bounded.
+    exec_remote_bounded(
+        secret,
+        id,
+        hint,
+        req,
+        dial_timeout,
+        req.timeout() + EXEC_TRANSFER_MARGIN,
+    )
+}
+
+/// Slack on top of the request's own deadline for the result frames to
+/// arrive: covers a 128 MiB result on a slow link, not a peer that died.
+const EXEC_TRANSFER_MARGIN: Duration = Duration::from_secs(60);
+
+/// [`exec_remote_within`] with an explicit roundtrip bound as well.
+pub fn exec_remote_bounded(
+    secret: &SecretKey,
+    id: EndpointId,
+    hint: Option<SocketAddr>,
+    req: &ExecRequest,
+    dial_timeout: Duration,
+    roundtrip_budget: Duration,
+) -> Result<ExecResult> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -294,7 +320,15 @@ pub fn exec_remote_within(
             )
         })?
         .map_err(|e| anyhow::anyhow!("{e:#}"))?;
-        exec_roundtrip(&conn, req).await
+        tokio::time::timeout(roundtrip_budget, exec_roundtrip(&conn, req))
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "exec timed out: no whole result within {}ms (deadline {}ms)",
+                    roundtrip_budget.as_millis(),
+                    req.timeout().as_millis()
+                )
+            })?
     })
 }
 
@@ -1144,6 +1178,84 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(tmp_key("dial-server").parent().unwrap());
         let _ = std::fs::remove_dir_all(tmp_key("dial-client").parent().unwrap());
+    }
+
+    /// A peer that sends the header and then goes quiet: the dialer comes
+    /// back with an error inside its roundtrip budget instead of waiting
+    /// for the chunk frames forever (the dial bound alone did not cover
+    /// the read).
+    #[test]
+    fn exec_remote_gives_up_on_a_peer_that_stalls_mid_result() {
+        use fleetd_core::iroh_proto::{PayloadEnc, StreamFrag};
+        let server_key = load_or_create_secret(&tmp_key("stall-server")).unwrap();
+        let client_key = load_or_create_secret(&tmp_key("stall-client")).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<(iroh::EndpointId, SocketAddr)>();
+        let server = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                let ep = build_endpoint(&server_key).await.unwrap();
+                let hint = ep
+                    .bound_sockets()
+                    .iter()
+                    .find(|sa| sa.is_ipv4())
+                    .copied()
+                    .unwrap();
+                tx.send((ep.id(), hint)).unwrap();
+                tokio::spawn(async move {
+                    let conn = ep.accept().await.unwrap().await.unwrap();
+                    let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+                    let _ = read_frame(&mut recv).await;
+                    let header = ExecResult {
+                        exit: 0,
+                        stdout_b64: String::new(),
+                        stderr_b64: String::new(),
+                        elapsed_ms: 1,
+                        truncated: true,
+                        error: None,
+                        frag: Some(StreamFrag {
+                            enc: PayloadEnc::Identity,
+                            stdout_len: 10,
+                            stderr_len: 0,
+                            chunks: 1,
+                        }),
+                    };
+                    // Header only, send side left open: one chunk promised,
+                    // none ever comes.
+                    let _ = send
+                        .write_all(&iroh_proto::encode_frame(
+                            &serde_json::to_vec(&header).unwrap(),
+                        ))
+                        .await;
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                });
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            });
+        });
+        let (id, hint) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let req = ExecRequest {
+            cmd: "echo never-lands".into(),
+            timeout_ms: Some(100),
+            workdir: None,
+        };
+        let started = std::time::Instant::now();
+        let err = exec_remote_bounded(
+            &client_key,
+            id,
+            Some(hint),
+            &req,
+            Duration::from_secs(2),
+            Duration::from_millis(600),
+        )
+        .err()
+        .expect("a stalling peer must be an error");
+        assert!(format!("{err:#}").contains("no whole result"), "{err:#}");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(tmp_key("stall-server").parent().unwrap());
+        let _ = std::fs::remove_dir_all(tmp_key("stall-client").parent().unwrap());
     }
 
     #[test]

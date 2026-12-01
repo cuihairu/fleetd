@@ -14,7 +14,8 @@
 > **【2026-12-01 实装对账，IROH-006】** 大结果**不再截断**：JSON ≤ 256 KiB 仍是单帧，形状与旧版逐字节相同；超过则
 > **头帧 + 块帧**——头帧带 `frag: {enc, stdout_len, stderr_len, chunks}`、流字段置空、`truncated=true`（老 dialer 读到的就是
 > 「被截断」，不会拼出半个结果），随后 `chunks` 个 ≤ 256 KiB 的块帧按序承载 `stdout‖stderr` 的**原始字节**（gzip 仅在更小时
-> 用，`enc` 标明）；dialer 先按声明尺寸校验块数上限与 256 MiB 总帽，再严格校验块数/总长/gzip 膨胀后重组。hostexec 保留 raw
+> 用，`enc` 标明）；dialer 先按声明尺寸校验块数上限与 256 MiB 总帽，再严格校验块数/总长/gzip 膨胀后重组，整个往返以
+> `req.timeout()`+60 s 封顶（对端发完头帧停摆 → 报错，不悬挂）。hostexec 保留 raw
 > 字节（`RunOutcome.stdout_raw/stderr_raw`），文本面仍是 `clean_text(lossy)`；目标机每流 64 MiB 帽（超限置 `truncated=true`，
 > 继续排水不阻塞子进程）。读者面：CLI plain 模式 stdout/stderr 写**原始字节**（状态行移到 stderr，`> file` 逐字节落盘）、
 > `--json` 加 `stdout_b64/stderr_b64`；MCP `iroh_exec` 文本每流 256 KiB 帽（`stdout_cut/stderr_cut/stdout_len/stderr_len`，
