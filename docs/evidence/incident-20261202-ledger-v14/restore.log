@@ -1,0 +1,17 @@
+== 2026-12-02T01:17:37+0800 restore start
+-- before:
+c912cc79e1e4  fleetd 0.1.0+g8a48f9d  13
+c912cc79e1e4  fleetd 0.1.0+g8a48f9d  13
+running image: fleetd 0.1.0+gc27a052 schema=13
+-- keep every old binary under /home/cui/.cache/fleetd-incident-20261202 (nothing is deleted):
+-rwxrwxr-x  1 cui cui 34696952 2026-12-01 07:44:39.522824147 +0800 fleetd.bak-v13-g8a48f9d-20261201T0744
+-rwxrwxr-x  1 cui cui 34696952 2026-12-01 22:49:05.690296385 +0800 fleetd.ondisk-v13-g8a48f9d-20261201T2249
+-rwxrwxr-x  1 cui cui 35113312 2026-12-02 01:12:47.920296487 +0800 fleetd.running-v13-gc27a052-20261201T1649
+-- new binary: fleetd 0.1.0+g1f2318a schema=14
+-- install (copy to a staged name, rename over: a busy executable cannot be written in place):
+-- after:
+520e9f2c52e8  fleetd 0.1.0+g1f2318a  14
+520e9f2c52e8  fleetd 0.1.0+g1f2318a  14
+-- systemctl --user restart fleetd
+unit: active  2901809
+== 2026-12-02T01:17:41+0800 restore done

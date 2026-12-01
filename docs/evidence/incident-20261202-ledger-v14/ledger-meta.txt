@@ -1,0 +1,2 @@
+schema_history|63652},{"version":14,"description":"tool_env: recorded toolchain scans per host (TOOLENV-001)","applied_at":1796131456}]
+schema_version|14

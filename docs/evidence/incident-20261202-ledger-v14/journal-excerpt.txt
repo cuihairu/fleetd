@@ -1,0 +1,13 @@
+Dec 01 21:24:32 coding fleetd[1970806]: presence error: migrate ledger /home/cui/.fleetd/ledger.db: database schema version 14 is newer than this fleetd supports (13); downgrade not supported — update
+Dec 01 21:25:32 coding fleetd[1970806]: presence error: migrate ledger /home/cui/.fleetd/ledger.db: database schema version 14 is newer than this fleetd supports (13); downgrade not supported — update
+Dec 01 21:26:32 coding fleetd[1970806]: presence error: migrate ledger /home/cui/.fleetd/ledger.db: database schema version 14 is newer than this fleetd supports (13); downgrade not supported — update
+Dec 01 22:49:05 coding fleetd[1970806]: fleetd selfupdate: update failed, rolled back: cannot reach origin: fatal: 'origin' does not appear to be a git repository
+Dec 02 01:17:38 coding systemd[1638]: Stopped fleetd.service - fleetd hub/ship agent.
+Dec 02 01:17:38 coding systemd[1638]: Started fleetd.service - fleetd hub/ship agent.
+Dec 02 01:17:38 coding fleetd[2901809]: fleetd serve: config /home/cui/.fleetd/fleet.toml
+Dec 02 01:17:39 coding fleetd[2901809]: presence: reconciled 30 seat(s)
+Dec 02 01:17:51 coding fleetd[2901809]: fleetd iroh hb: work-runner liveness seen (f343033dd1114a03d95223b1a5cc9376e9e9c29b15dafd21342ef5c80a34a1dc)
+Dec 02 01:18:39 coding fleetd[2901809]: LOAD local cpu=5.1 mem=26.7 disk=77.0 gate=PAUSED (hysteresis hold: below-75% not yet 600s)
+Dec 02 01:18:39 coding fleetd[2901809]: presence: reconciled 30 seat(s)
+Dec 02 01:18:39 coding fleetd[2901809]: fleetd iroh hb: openclaw liveness seen (a07ceb03e98e0d828053b11d660fd0c1a8c4b05de2983ccd9d9c399ecb7f7c01)
+Dec 02 01:19:14 coding fleetd[2901809]: fleetd iroh hb: cuihaitao liveness seen (f482ca246bc22ad828f8cd106a9008615919a9673a7fc564384169281bfe0ccd)

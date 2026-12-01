@@ -1,0 +1,7 @@
+== cargo build --release -p fleetd (1f2318a + TOOLENV-001 v14 working-tree files) 2026-12-02T01:14:53+0800
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `tray`
+warning: `fleetd` (manifest) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 2m 11s
+build rc=0 2026-12-02T01:17:04+0800
