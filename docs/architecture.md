@@ -96,7 +96,8 @@
 - ship agent ↔ flagship serve：心跳 + 领任务（relay 协议）
 - ship serve ↔ flagship serve（iroh，IROH-001/007/HB-PERIODIC）：船侧 serve 每拍 `GET <旗舰>/v1/iroh`
   发现旗舰 EndpointId + UDP 口（每次旗舰重启随机），dial `fleetd/hb/1` 发 liveness 信封；旗舰只刷 pinned 行
-  `last_seen_at`（不写 events），这就是 `fleetd iroh status` 对安静主机 agent_seen 的事实源。配置：
+  `last_seen_at`（不写 events），这就是 `fleetd iroh status` 对安静主机 agent_seen 的事实源，也是 infra 可达事实
+  （窗口内的 liveness 戳 = 机器应答了直连 QUIC dial，via=direct；不在 infra-watch 表里的船如 cuihaitao 靠它，IROH-HB-CHT）。配置：
   `FLEETD_FLAGSHIP_URL` / `FLEETD_SELF_HOST` / `FLEETD_IROH_HB_SECS`（默认 120s，down 态 15s 重试）。
   exec 走 `fleetd/exec/1`（IROH-002），只认 pinned 对端；结果 raw 字节端到端，超 256 KiB 单帧走头帧+块帧
   （gzip 可选，老 dialer 看到 truncated=true），目标机每流 64 MiB 帽（IROH-006）；CLI plain 模式 stdout 写原始字节、

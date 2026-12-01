@@ -146,6 +146,9 @@ fn facts_with<'a>(
     now: i64,
 ) -> RouteInput<'a> {
     let window_start = now - crate::iroh_face::AGENT_SEEN_WINDOW_SECS;
+    // A quiet host posts no events of its own: its serve's periodic
+    // liveness heartbeat stamps the pinned endpoint row instead.
+    let iroh_seen = store::iroh::endpoint_seen_within(c, host, window_start).unwrap_or(false);
     let agent_seen = c
         .query_row(
             "SELECT 1 FROM events WHERE seat = ?1 AND ts >= ?2 LIMIT 1",
@@ -153,9 +156,7 @@ fn facts_with<'a>(
             |_| Ok(()),
         )
         .is_ok()
-        // A quiet host posts no events of its own: its serve's periodic
-        // liveness heartbeat stamps the pinned endpoint row instead.
-        || store::iroh::endpoint_seen_within(c, host, window_start).unwrap_or(false);
+        || iroh_seen;
     let channel = cfg
         .workers()
         .into_iter()
@@ -166,7 +167,12 @@ fn facts_with<'a>(
         dst_host: host,
         self_host,
         agent_seen,
-        infra_watch,
+        // A fresh liveness stamp is the machine answering a direct QUIC
+        // dial (no relay is deployed, IROH-003 pending): the strongest
+        // reachability fact there is. Hosts outside the hard-coded
+        // infra-watch list would otherwise sit at "relay" while their
+        // exec channel is direct (cuihaitao, IROH-HB-CHT).
+        infra_watch: infra_watch || iroh_seen,
         channel,
         now,
         last_route: None,
@@ -509,6 +515,32 @@ mod tests {
         let st = RouteState::load(&state);
         assert_eq!(entry(&st, "wr1"), Some(("relay".into(), 1300)));
         assert_eq!(entry(&st, "wr2"), Some(("direct".into(), 1300)));
+        let _ = std::fs::remove_dir_all(state.parent().unwrap());
+    }
+
+    #[test]
+    fn a_fresh_iroh_stamp_counts_as_reachable() {
+        let (c, cfg, infra, state) = table_fixture("iroh-stamp");
+        // Not in infra-watch.json, no events of its own: only the
+        // liveness stamp speaks for this host (cuihaitao, IROH-HB-CHT).
+        let id = "f482ca246bc22ad828f8cd106a9008615919a9673a7fc564384169281bfe0ccd";
+        store::iroh::endpoint_pin(&c, "wr3", id, 1000).unwrap();
+        assert_eq!(
+            decide(&c, "wr3", "flagship", &cfg, &infra, &state, 1000),
+            "down",
+            "pinned but never heard from"
+        );
+        store::iroh::endpoint_mark_seen(&c, "wr3", id, 990).unwrap();
+        assert_eq!(decide(&c, "wr3", "flagship", &cfg, &infra, &state, 1000), "direct");
+        let t = table(&c, &cfg, "flagship", &infra, &state, 1000);
+        assert_eq!(t["wr1"], "direct", "the infra-watch path is unchanged");
+        assert_eq!(t["wr2"], "relay");
+        // The stamp ages out of the window: down again, held by nothing.
+        let late = 990 + crate::iroh_face::AGENT_SEEN_WINDOW_SECS + 1;
+        assert_eq!(
+            decide(&c, "wr3", "flagship", &cfg, &infra, &state, late),
+            "down"
+        );
         let _ = std::fs::remove_dir_all(state.parent().unwrap());
     }
 
