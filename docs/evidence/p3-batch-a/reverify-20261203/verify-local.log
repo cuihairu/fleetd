@@ -1,0 +1,32 @@
+== timeline of this ticket's local update (shared checkout, 2026-12-03) ==
+
+-- 06:47 pre-state (session transcript, read before the update) --
+ActiveState=active / MainPID=2192432 / NRestarts=0
+exe: /home/cui/workspaces/fleetd/target/release/fleetd
+served+on-disk version: fleetd 0.1.0+geea662d
+.fleetd/fleetd.bak: absent before the update
+
+-- 06:50:38 update_applied events 2058+2059 (ledger, epoch ts) --
+2058 2026-12-03 06:50:38 update_applied local pushed b1ccf8d, remote eea662d -> 2517562 restart=true
+2059 2026-12-03 06:50:41 update_applied work-runner pushed 2517562, remote 03d10f7 -> eea662d restart=true
+
+-- 06:52 first readback (immediately after the update, this ticket) --
+bak version: fleetd 0.1.0+geea662d   <- remote_before
+git HEAD at that moment: 2517562
+
+-- 06:55 second readback (this log, 3 min later) --
+ActiveState=active
+MainPID=2437090
+NRestarts=0
+exe: /home/cui/workspaces/fleetd/target/release/fleetd (deleted)
+service exe version: xargs: {}: No such file or directory
+bak version now: fleetd 0.1.0+g2517562
+bak mtime: 2026-12-03 06:54:27.020600745 +0800
+
+-- unattributed rotation --
+no second local update_applied row exists (2059 is work-runner), yet
+target/release/fleetd.bak went eea662d -> 2517562 between 06:52 and 06:55
+in this shared checkout: another seat's build/update rewrote it. Follow-up.
+-- running exe probe (image replaced on disk at 06:56 by a sibling build; /proc/<pid>/exe still executes the live image) --
+service exe version: fleetd 0.1.0+g2517562
+exe link: /home/cui/workspaces/fleetd/target/release/fleetd (deleted)

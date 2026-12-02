@@ -1,0 +1,8 @@
+== P3-BATCH-A re-verification (re-dispatch j1796078367, 2026-12-03) ==
+landed: bb41d79 (A Swap readback) + 1ce523f (B snapshot counter) + a7ace00 (probe fix), all on origin/main
+
+== A: cargo test -p scheduler --lib selfupdate ==
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 149 filtered out; finished in 3.51s
+
+rc=0
