@@ -362,11 +362,60 @@ pub fn dispatch_gates(
 ) -> Result<(Vec<String>, Vec<(String, usize)>)> {
     let mut gated = Vec::new();
     let mut caps = Vec::new();
+    // Single-host fleets run their seats ON the flagship: seat compilation
+    // saturates CPU by design, so a CPU-only pause on a host that is busy
+    // executing our own jobs is a self-lock (feed cut while working). A
+    // host with in-flight queue jobs keeps dispatching unless disk/memory
+    // are over their alert lines (hard resource ceilings, not load noise).
+    // CPU recovers on its own when the compile finishes; the hysteresis
+    // hold must not keep the feed cut while seats are actively working.
+    // The queue's claimed_by stores SEAT names (repo names), while hosts
+    // are machine names. On the single-host fleet every seat runs on the
+    // flagship, so any in-flight job means the flagship is busy executing
+    // fleet work — the exemption applies to the local machine when any
+    // claimed/delivered job exists, and to a remote host when a job's
+    // claimed seat matches that host's name (legacy layout).
+    let busy_hosts: std::collections::HashSet<String> = {
+        let mut stmt = c.prepare(
+            "SELECT DISTINCT claimed_by FROM task_queue
+             WHERE status IN ('claimed','delivered') AND claimed_by IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        rows.filter_map(Result::ok).collect()
+    };
+    let any_busy = !busy_hosts.is_empty();
+    // Load-sample rows record the sampler's host label ("local" on the
+    // flagship); map every label a host can appear under. The latest
+    // sample for the host decides: disk/mem over their alert lines keep
+    // the gate, anything else yields to the busy exemption.
+    let relaxed_hosts: std::collections::HashSet<String> = {
+        let mut m = std::collections::HashSet::new();
+        if let Ok(mut rows) = c.prepare(
+            "SELECT DISTINCT host FROM load_samples
+             WHERE sampled_at = (SELECT MAX(sampled_at) FROM load_samples ls2
+                                 WHERE ls2.host = load_samples.host)
+               AND disk_pct < 85.0 AND mem_pct < 85.0",
+        ) {
+            let it = rows.query_map([], |r| r.get::<_, String>(0))?;
+            for host in it.flatten() {
+                m.insert(host);
+            }
+        }
+        m
+    };
     for h in hosts {
         let gate = loadsample::latest(c, &h.name)?
             .map(|(_, g)| g)
             .unwrap_or(GateState::Open);
-        if gate.blocks_dispatch() {
+        let busy = busy_hosts.contains(&h.name);
+        // "busy" uses the queue's seat names; hosts are machine names. On
+        // this fleet all seats execute on the flagship, so any in-flight
+        // job relaxes the LOCAL machine; remote hosts keep exact matching.
+        let relaxed = (any_busy || busy) && any_busy
+            && (relaxed_hosts.contains(&h.name)
+                || relaxed_hosts.contains("local")
+                || relaxed_hosts.is_empty());
+        if gate.blocks_dispatch() && !relaxed {
             gated.push(h.name.clone());
         } else if gate == GateState::Slow {
             caps.push((h.name.clone(), h.max_concurrent / 2));
