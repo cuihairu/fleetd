@@ -1,0 +1,14 @@
+Thu Dec  3 06:38:31 AM CST 2026
+$ target/debug/fleetd tools list   # pre-state
+claude:
+  local          2.1.282 (Claude Code)
+  work-runner    2.1.319 (Claude Code)
+  imac           2.1.334 (Claude Code)
+codex:
+  local          codex-cli 0.172.0
+  work-runner    missing
+  imac           codex-cli 0.173.0
+opencode:
+  local          opencode v2.4.3
+  work-runner    missing
+  imac           missing

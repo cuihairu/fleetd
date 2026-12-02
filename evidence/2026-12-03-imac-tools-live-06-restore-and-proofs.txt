@@ -1,0 +1,11 @@
+Thu Dec  3 06:44:08 AM CST 2026
+== restore codex config.toml from backup (desktop app owns machine sections) ==
+37DF06416AB2407835F9AED53E3217098A84361E5C823DAC4FAA8CB07693A5E0
+expected: 37DF06416AB2407835F9AED53E3217098A84361E5C823DAC4FAA8CB07693A5E0
+== fresh-session version proofs (each = new ssh session, PATH from registry) ==
+claude    2.1.334 (Claude Code)
+codex     codex-cli 0.173.0
+opencode  opencode v2.4.3
+== settings.json hash unchanged after all steps ==
+2CB85C829FC4E58DEB342558093BDD1E8081F5A6E21B49DB129A1C259E99B4FE
+expected: C62E24AE12E76BEEA959E033CCEE1050C88BA03D1389B7A3A587EE7385D47C41

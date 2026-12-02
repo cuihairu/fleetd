@@ -1,0 +1,9 @@
+Thu Dec  3 06:43:59 AM CST 2026
+== settings.json post-configure semantic check (vs backup, token-masked) ==
+settings.json keys post: ['autoUpdatesChannel', 'enabledPlugins', 'env', 'extraKnownMarketplaces', 'model', 'skipDangerousModePermissionPrompt']
+semantic equal to backup (token-masked compare): True
+== codex config.toml post-configure content (24-byte minimal) ==
+model = "gpt-5.1-codex"
+
+== codex CLI health on minimal config ==
+codex-cli 0.173.0

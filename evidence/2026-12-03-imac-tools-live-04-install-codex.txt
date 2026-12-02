@@ -1,0 +1,6 @@
+Thu Dec  3 06:42:55 AM CST 2026
+$ target/debug/fleetd tools install codex --host imac   # winget + auto-configure (minimal section)
+installing codex on imac (official installer, os=windows)...
+OK: codex now codex-cli 0.173.0
+CONFIG: codex written to imac:~/.codex/config.toml (24 bytes)
+exit=0

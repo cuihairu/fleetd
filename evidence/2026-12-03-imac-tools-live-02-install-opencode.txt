@@ -1,0 +1,5 @@
+Thu Dec  3 06:38:40 AM CST 2026
+$ target/debug/fleetd tools install opencode --host imac
+installing opencode on imac (official installer, os=windows)...
+OK: opencode now opencode v2.4.3
+exit=0

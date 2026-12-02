@@ -1,0 +1,6 @@
+Thu Dec  3 06:39:38 AM CST 2026
+$ target/debug/fleetd tools install claude --host imac   # winget + auto-configure
+installing claude on imac (official installer, os=windows)...
+OK: claude now 2.1.334 (Claude Code)
+CONFIG: claude written to imac:~/.claude/settings.json (758 bytes)
+exit=0
