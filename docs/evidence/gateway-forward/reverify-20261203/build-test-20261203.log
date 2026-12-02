@@ -1,0 +1,24 @@
+== cargo build --release (isolated worktree at 12e7d64, own target, TMPDIR on home fs)
+    Finished `release` profile [optimized] target(s) in 1m 47s
+BUILD_RC=0
+
+== binary stamp/hash
+(release artifacts removed after recording: 0.1.0+g12e7d64, sha256 633995e1f661cb69...)
+
+== cargo test --workspace --no-fail-fast (scratch FLEETD_DB): 27 suites ok, TEST_RC=101
+27
+test headless::tests::launch_local_refuses_a_missing_binary_without_spawning ... FAILED
+test headless::tests::launch_local_starts_the_agent_with_the_spec_argv ... FAILED
+test headless::tests::launch_local_turns_an_early_death_into_an_error_with_stderr ... FAILED
+test headless::tests::confirm_start_for_an_artifact_agent_needs_a_non_empty_artifact ... FAILED
+test headless::tests::remote_cmd_exits_127_without_the_agent_and_zero_with_the_fallback ... FAILED
+test gateway::tests::ship_face_cuts_inflight_connections_when_the_flagship_is_killed ... FAILED
+test result: FAILED. 163 passed; 6 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.50s
+
+== attribution reruns
+- scheduler suite standalone: 168 passed, 1 failed (gateway ship_face_follows_the_flagship_down_and_back, RST under load 84)
+- that test standalone --test-threads=1: ok (3.18s)
+- headless::tests 5 failures root cause: Disk quota exceeded (os error 122) in the run's TMPDIR (env, not code); they pass in the scheduler standalone rerun above
+
+== earlier full-workspace run in the same clean worktree (before the quota episode):
+   28 result lines, 627 passed, 0 failed, TEST_RC=0

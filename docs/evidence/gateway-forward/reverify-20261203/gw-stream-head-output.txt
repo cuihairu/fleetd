@@ -1,0 +1,38 @@
+ship id      f6ac1ccf314d328b3188198267dd5b5f05a628ef74d1b590da6a139cc040777c
+flagship id  95338fc6215d2a7d3226c1a02ba46ee4d104016d48bb973107d4de77edaa908e
+
+== phase 1 non-streaming: fake upstream plain JSON, GET /v1/models through the ship
+1796252956.094 flagship id 95338fc6215d2a7d3226c1a02ba46ee4d104016d48bb973107d4de77edaa908e
+1796252956.180 flagship iroh bound [0.0.0.0:33464, [::]:47820]
+1796252956.305 flagship upstream 127.0.0.1:19083 cap 16
+1796252956.695 ship id f6ac1ccf314d328b3188198267dd5b5f05a628ef74d1b590da6a139cc040777c
+1796252956.935 ship listen 127.0.0.1:18081 -> flagship http://127.0.0.1:18557 (probe 10s retry 5s fail-after 3)
+via ship http=200 time=0.319069s bytes=79
+body: {"object":"list","data":[{"id":"sim-model","object":"model","owned_by":"sim"}]}
+-- ship log:
+1796252957.113 fleetd gateway: sim-ship: flagship 95338fc6215d2a7d3226c1a02ba46ee4d104016d48bb973107d4de77edaa908e up, listening on 127.0.0.1:18081
+-- flagship log:
+
+== phase 2 streaming: 8 SSE chunks every 300 ms, POST stream:true through the ship
+1796252959.630 flagship id 95338fc6215d2a7d3226c1a02ba46ee4d104016d48bb973107d4de77edaa908e
+1796252959.769 flagship iroh bound [0.0.0.0:57989, [::]:56021]
+1796252959.845 flagship upstream 127.0.0.1:19084 cap 16
+1796252960.618 ship id f6ac1ccf314d328b3188198267dd5b5f05a628ef74d1b590da6a139cc040777c
+1796252960.805 ship listen 127.0.0.1:18081 -> flagship http://127.0.0.1:18557 (probe 10s retry 5s fail-after 3)
+first chunk at +1.88s, last at +3.75s, 9 data lines, curl total 3.87s
+inter-chunk gap: min 159 ms, median 180 ms, max 394 ms
+all lines:
+  +1.88s data: {"id":"sim","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"chunk 1
+  +2.05s data: {"id":"sim","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"chunk 2
+  +2.23s data: {"id":"sim","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"chunk 3
+  +2.41s data: {"id":"sim","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"chunk 4
+  +2.59s data: {"id":"sim","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"chunk 5
+  +2.75s data: {"id":"sim","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"chunk 6
+  +3.05s data: {"id":"sim","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"chunk 7
+  +3.35s data: {"id":"sim","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"chunk 8
+  +3.75s data: [DONE]
+-- ship log:
+1796252961.626 fleetd gateway: sim-ship: flagship 95338fc6215d2a7d3226c1a02ba46ee4d104016d48bb973107d4de77edaa908e up, listening on 127.0.0.1:18081
+1796252965.640 fleetd gateway: #1 127.0.0.1:56308 <-> flagship 95338fc6215d2a7d3226c1a02ba46ee4d104016d48bb973107d4de77edaa908e up=230 down=981 bytes in 3419 ms
+-- flagship log:
+1796252965.616 fleetd gateway: f6ac1ccf314d328b3188198267dd5b5f05a628ef74d1b590da6a139cc040777c forwarded up=981 down=0 bytes in 2710 ms

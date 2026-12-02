@@ -1,0 +1,80 @@
+
+== work dir /home/cui/.cache/gw-reverify-gate-20261203
+ship id      4958f09ef6ab6e6022392332c86210e6b3826fcde4e2757b3989b6624705180c
+flagship id  5a34fb50d4b3f2115fa82d1213753ebccb6d80b6a159754a5b10f239961c625e
+
+== 3 concurrency gate: cap 16, upstream holds every request 12 s, 17 connections
+1796252981.602 fake-upstream 127.0.0.1:19081 hold 12s sse-chunks 0 every 500ms
+1796252983.502 flagship id 5a34fb50d4b3f2115fa82d1213753ebccb6d80b6a159754a5b10f239961c625e
+1796252983.563 flagship iroh bound [0.0.0.0:44323, [::]:49527]
+1796252983.636 flagship upstream 127.0.0.1:19081 cap 16
+flagship pid 2575042
+1796252984.173 ship id 4958f09ef6ab6e6022392332c86210e6b3826fcde4e2757b3989b6624705180c
+1796252984.236 ship listen 127.0.0.1:18081 -> flagship http://127.0.0.1:18558 (probe 10s retry 5s fail-after 3)
+-- 16 requests in flight (held by the upstream); the 17th now:
+17th: curl exit 56 (reset by peer) after 5.58s, http 000
+-- the 16 held requests, after the upstream let go (http codes):
+200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 
+of the 16: 16 answered 200 with the models body, took 23.36s from the 17th attempt (the upstream holds 12 s)
+-- flagship log: 1 refused, 16 forwarded
+1796252992.960 fleetd gateway: refused stream from 4958f09ef6ab6e6022392332c86210e6b3826fcde4e2757b3989b6624705180c: 16 stream(s) already forwarded, cap 16
+-- ship log for the 17th:
+1796252993.469 fleetd gateway: #17 127.0.0.1:43052 <-> flagship 5a34fb50d4b3f2115fa82d1213753ebccb6d80b6a159754a5b10f239961c625e up=0 down=0 bytes in 1757 ms (cut)
+=== GATE_RC=0 ===
+
+== work dir /home/cui/.cache/gw-reverify-degrade-20261203
+ship id      3930e8e0d93b197436556ba6fa86728b9934454f961b355f87f09bbf38acaa81
+flagship id  b0b94d8c1cccf624da50e2566d4cce1d691faafc5729bbac0677a95ecb15991c
+
+== 4 degrade: flagship killed (requests in flight held by the upstream), restarted with a new UDP port
+1796253012.629 fake-upstream 127.0.0.1:19081 hold 60s sse-chunks 0 every 500ms
+1796253014.481 flagship id b0b94d8c1cccf624da50e2566d4cce1d691faafc5729bbac0677a95ecb15991c
+1796253014.530 flagship iroh bound [0.0.0.0:38436, [::]:45454]
+1796253014.587 flagship upstream 127.0.0.1:19081 cap 16
+flagship pid 2579394
+1796253015.248 ship id 3930e8e0d93b197436556ba6fa86728b9934454f961b355f87f09bbf38acaa81
+1796253015.370 ship listen 127.0.0.1:18081 -> flagship http://127.0.0.1:18559 (probe 10s retry 5s fail-after 3)
+-- up: a request is held by the upstream (curl exit 28 = timeout after 2 s, so it went through)
+-- 3 requests in flight (held 60 s by the upstream); killing the flagship serve now (SIGTERM, pid 2579394)
+   flagship gone at t=1796253020.496722641 (the log stamps below are on this clock)
+-- new connections, one per second (curl -m 2; exit 7 = refused, 56 = reset, 28 = hung):
+   +2.30s  exit 28 http 000
+   +5.94s  exit 28 http 000
+   +8.08s  exit 7 http 000
+   refused after 8.59s (bound: 30 s)
+   in-flight request 1: curl exit 56 (reset by peer) at +5.41s after the kill
+   in-flight request 2: curl exit 56 (reset by peer) at +5.40s after the kill
+-- ship log, relative to the kill:
+   -5.25s  ship id 3930e8e0d93b197436556ba6fa86728b9934454f961b355f87f09bbf38acaa81
+   -5.13s  ship listen 127.0.0.1:18081 -> flagship http://127.0.0.1:18559 (probe 10s retry 5s fail-after 3)
+   -3.61s  fleetd gateway: sim-ship: flagship b0b94d8c1cccf624da50e2566d4cce1d691faafc5729bbac0677a95ecb15991c up, listening on 127.0.0.1:18081
+   +5.29s  fleetd gateway: #4 127.0.0.1:52846: not forwarded: dial b0b94d8c1cccf624da50e2566d4cce1d691faafc5729bbac0677a95ecb15991c timed out after 5000 ms (1 consecutive dial failure(s))
+   +5.43s  fleetd gateway: sim-ship: flagship unreachable (connect 127.0.0.1:18559: Connection refused (os error 111)); listener 127.0.0.1:18081 closed, new connections are refused until it is back
+   +5.58s  fleetd gateway: sim-ship: 3 in-flight connection(s) cut, their clients are reset
+   +5.66s  fleetd gateway: #1 127.0.0.1:46294 <-> flagship b0b94d8c1cccf624da50e2566d4cce1d691faafc5729bbac0677a95ecb15991c up=88 down=0 bytes in 8554 ms (cut)
+   +5.73s  fleetd gateway: #3 127.0.0.1:52834 <-> flagship b0b94d8c1cccf624da50e2566d4cce1d691faafc5729bbac0677a95ecb15991c up=0 down=0 bytes in 6314 ms (cut)
+   +5.80s  fleetd gateway: #2 127.0.0.1:52830 <-> flagship b0b94d8c1cccf624da50e2566d4cce1d691faafc5729bbac0677a95ecb15991c up=0 down=0 bytes in 6375 ms (cut)
+   +8.91s  fleetd gateway: #5 127.0.0.1:52862: not forwarded: dial b0b94d8c1cccf624da50e2566d4cce1d691faafc5729bbac0677a95ecb15991c timed out after 5000 ms (3 consecutive dial failure(s))
+-- upstream log (when the held answers were written):
+   -7.87s  fake-upstream 127.0.0.1:19081 hold 60s sse-chunks 0 every 500ms
+-- restarting the flagship serve: same key (same id), new UDP port, a fresh upstream
+1796253030.284 fake-upstream 127.0.0.1:19082 hold 0s sse-chunks 0 every 500ms
+1796253031.106 flagship id b0b94d8c1cccf624da50e2566d4cce1d691faafc5729bbac0677a95ecb15991c
+1796253031.132 flagship iroh bound [0.0.0.0:55119, [::]:38542]
+1796253031.193 flagship upstream 127.0.0.1:19082 cap 16
+flagship pid 2581143
+-- new connections, one per second until the listener is back:
+   +0.14s  exit 7 http 000
+   +1.56s  exit 7 http 000
+   +3.65s  exit 7 http 000
+   +6.09s  exit 0 http 200
+   listener back after 6.50s; body: {"object":"list","data":[{"id":"sim-model","object":"model","owned_by":"sim"}]}
+   kill -> refused 8.59s, refused -> back 8.94s, kill -> back 17.53s
+-- ship log, the way back (relative to the kill):
+   +5.80s  fleetd gateway: #2 127.0.0.1:52830 <-> flagship b0b94d8c1cccf624da50e2566d4cce1d691faafc5729bbac0677a95ecb15991c up=0 down=0 bytes in 6375 ms (cut)
+   +8.91s  fleetd gateway: #5 127.0.0.1:52862: not forwarded: dial b0b94d8c1cccf624da50e2566d4cce1d691faafc5729bbac0677a95ecb15991c timed out after 5000 ms (3 consecutive dial failure(s))
+   +15.93s  fleetd gateway: sim-ship: flagship b0b94d8c1cccf624da50e2566d4cce1d691faafc5729bbac0677a95ecb15991c up, listening on 127.0.0.1:18081
+   +17.22s  fleetd gateway: #6 127.0.0.1:53758 <-> flagship b0b94d8c1cccf624da50e2566d4cce1d691faafc5729bbac0677a95ecb15991c up=88 down=184 bytes in 333 ms
+-- flagship log:
+1796253037.841 fleetd gateway: 3930e8e0d93b197436556ba6fa86728b9934454f961b355f87f09bbf38acaa81 forwarded up=184 down=0 bytes in 149 ms
+=== DEGRADE_RC=0 ===
