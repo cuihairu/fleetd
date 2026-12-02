@@ -123,7 +123,11 @@ pub fn ci_pending_due(
     )?;
     let out = st
         .query_map([now], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, i64>(2)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(out)
@@ -484,7 +488,11 @@ fn claim_next_where(
             )?;
             let out = st
                 .query_map(rusqlite::params![repo_filter], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
                 })?
                 .collect::<std::result::Result<Vec<(String, i64, i64)>, _>>()?;
             out
@@ -523,6 +531,66 @@ pub fn heartbeat(c: &rusqlite::Connection, id: &str, seat: &str) -> Result<bool>
         rusqlite::params![now_secs(), id, seat],
     )?;
     Ok(rows == 1)
+}
+
+/// DEAD-SEAT-001: a seat whose tmux session vanished can never finish the
+/// work it holds — waiting for the 45min heartbeat timeout just idles the
+/// slot. Requeue the seat's claimed/delivered jobs (attempt+1, same
+/// dead-letter cap) so they re-dispatch immediately.
+///
+/// Safety rails against killing live remote work: a seat only requeues
+/// when it is in `known_local` (a previous tmux snapshot — seats this
+/// flagship has actually hosted) AND absent from `live_seats` (the
+/// current snapshot). Seats never hosted locally (remote workers) are
+/// never judged; the caller skips the whole sweep when tmux itself is
+/// unavailable (`tmux ls` failure must not read as "every seat gone").
+/// Returns (requeued, dead-lettered) job ids; the caller raises the
+/// `seat.dead` alerts.
+pub fn reclaim_dead_seats(
+    c: &rusqlite::Connection,
+    live_seats: &[String],
+    known_local: &[String],
+) -> Result<(Vec<String>, Vec<String>)> {
+    let busy: Vec<(String, String, i64)> = {
+        let mut st = c.prepare(
+            "SELECT id, claimed_by, attempt FROM task_queue
+             WHERE status IN ('claimed','delivered') AND claimed_by IS NOT NULL",
+        )?;
+        let out = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<std::result::Result<Vec<(String, String, i64)>, _>>()?;
+        out
+    };
+    let mut requeued = Vec::new();
+    let mut dead = Vec::new();
+    for (id, seat, attempt) in busy {
+        if !known_local.iter().any(|s| s == &seat) || live_seats.iter().any(|s| s == &seat) {
+            continue;
+        }
+        let next = attempt + 1;
+        if q::dead_letter(next) {
+            c.execute(
+                "UPDATE task_queue SET status='failed', attempt=?1,
+                     claimed_by=NULL, claimed_at=NULL, heartbeat_at=NULL,
+                     completed_at=?2, note='dead letter: seat tmux session gone'
+                 WHERE id=?3",
+                rusqlite::params![next, now_secs(), id],
+            )?;
+            bump_writes();
+            dead.push(id);
+        } else {
+            c.execute(
+                "UPDATE task_queue SET status='queued', attempt=?1,
+                     claimed_by=NULL, claimed_at=NULL, heartbeat_at=NULL,
+                     note='reclaimed: seat tmux session gone'
+                 WHERE id=?2",
+                rusqlite::params![next, id],
+            )?;
+            bump_writes();
+            requeued.push(id);
+        }
+    }
+    Ok((requeued, dead))
 }
 
 /// The dispatcher marked a claimed job as handed to its seat. The seat name
@@ -636,9 +704,7 @@ pub fn reclaim_stale(c: &rusqlite::Connection) -> Result<(Vec<String>, Vec<Strin
                AND COALESCE(review_at, claimed_at, created_at) < ?1",
         )?;
         let out = st
-            .query_map([now - q::REVIEW_STALE_SECS], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })?
+            .query_map([now - q::REVIEW_STALE_SECS], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<std::result::Result<Vec<(String, i64)>, _>>()?;
         out
     };
@@ -895,7 +961,10 @@ pub fn list_src(
         sql.push_str(" AND status=?1");
     }
     if source.is_some() {
-        sql.push_str(&format!(" AND source=?{}", if status.is_some() { 2 } else { 1 }));
+        sql.push_str(&format!(
+            " AND source=?{}",
+            if status.is_some() { 2 } else { 1 }
+        ));
     }
     sql.push_str(&format!(" ORDER BY created_at DESC LIMIT {}", limit));
     let mut st = c.prepare(&sql)?;
@@ -1050,14 +1119,12 @@ mod tests {
     #[test]
     fn submit_parses_requires_header_into_the_row() {
         let c = mem_db();
-        let path = mk_task(
-            "# caps task\n[requires: android-real, ios-sign]\nacceptance: caps routing\n",
-        );
+        let path =
+            mk_task("# caps task\n[requires: android-real, ios-sign]\nacceptance: caps routing\n");
         let id = submit(&c, path.to_str().unwrap(), "fleetd", 1, true).unwrap();
         let row = get_row(&c, &id).unwrap();
         assert_eq!(
-            row.requires,
-            "[\"android-real\",\"ios-sign\"]",
+            row.requires, "[\"android-real\",\"ios-sign\"]",
             "requires parsed at submit, not at dispatch"
         );
         // legacy rows keep an empty JSON array (no capability gate)
@@ -1078,7 +1145,10 @@ mod tests {
         assert_eq!(row.status, "queued");
         assert_eq!(row.attempt, 0, "waiting is not a failed attempt");
         assert_eq!(row.note.as_deref(), Some("waiting-caps: android-real"));
-        assert!(claim_next(&c, "serve").unwrap().is_some(), "eligible again next tick");
+        assert!(
+            claim_next(&c, "serve").unwrap().is_some(),
+            "eligible again next tick"
+        );
     }
 
     #[test]
@@ -1216,13 +1286,18 @@ mod tests {
         assert_eq!(row.attempt, 1);
         assert_eq!(row.note.as_deref(), Some("review-stale reclaim"));
         let review_at: Option<i64> = c
-            .query_row("SELECT review_at FROM task_queue WHERE id=?1", [&id], |r| r.get(0))
+            .query_row("SELECT review_at FROM task_queue WHERE id=?1", [&id], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert!(review_at.is_none(), "requeue clears the review stamp");
         assert_eq!(
-            c.query_row("SELECT COUNT(*) FROM task_queue WHERE status='review'", [], |r| r
-                .get::<_, i64>(0))
-                .unwrap(),
+            c.query_row(
+                "SELECT COUNT(*) FROM task_queue WHERE status='review'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
             0
         );
     }
@@ -1269,6 +1344,67 @@ mod tests {
             .note
             .unwrap()
             .contains("dead letter: review-stale reclaim"));
+    }
+
+    #[test]
+    fn dead_seat_requeues_only_locally_hosted_sessions() {
+        let c = mem_db();
+        let path = mk_task("# t\n");
+        // Two in-flight jobs: one on a seat this flagship hosted before,
+        // one on a remote-only seat we have never seen in tmux.
+        let local = submit(&c, path.to_str().unwrap(), "r", 3, true).unwrap();
+        claim_next(&c, "seat-l").unwrap();
+        let remote = submit(&c, path.to_str().unwrap(), "r", 3, true).unwrap();
+        claim_next(&c, "seat-remote").unwrap();
+        let (requeued, dead) =
+            reclaim_dead_seats(&c, &["seat-remote".into()], &["seat-l".into()]).unwrap();
+        // seat-l: known-local but session gone -> its job requeues.
+        assert_eq!(requeued, vec![local.clone()]);
+        let row = get_row(&c, &local).unwrap();
+        assert_eq!(row.status, "queued");
+        assert_eq!(row.attempt, 1);
+        assert_eq!(
+            row.note.as_deref(),
+            Some("reclaimed: seat tmux session gone")
+        );
+        assert_eq!(row.claimed_by, None);
+        // seat-remote: alive and never local here -> untouched even though
+        // it holds an in-flight job.
+        let row = get_row(&c, &remote).unwrap();
+        assert_eq!(row.status, "claimed");
+        assert_eq!(row.attempt, 0);
+        // A seat present in the live snapshot is alive regardless.
+        let (requeued, _) =
+            reclaim_dead_seats(&c, &["seat-remote".into()], &["seat-remote".into()]).unwrap();
+        assert!(requeued.is_empty());
+    }
+
+    #[test]
+    fn dead_seat_sweeps_delivered_rows_and_dead_letters_at_cap() {
+        let c = mem_db();
+        let path = mk_task("# t\n");
+        let id = submit(&c, path.to_str().unwrap(), "r", 3, true).unwrap();
+        claim_next(&c, "seat-l").unwrap();
+        mark_delivered(&c, &id, "seat-l").unwrap();
+        // delivered rows hold work too: swept like claimed ones.
+        let (requeued, _) = reclaim_dead_seats(&c, &[], &["seat-l".into()]).unwrap();
+        assert_eq!(requeued, vec![id.clone()]);
+        // Put it back in flight at the last attempt: the dead seat takes
+        // the job to the grave (dead letter), not another queue lap.
+        claim_next(&c, "seat-l").unwrap();
+        c.execute(
+            "UPDATE task_queue SET attempt=2 WHERE id=?1",
+            rusqlite::params![id],
+        )
+        .unwrap();
+        let (_, dead) = reclaim_dead_seats(&c, &[], &["seat-l".into()]).unwrap();
+        assert_eq!(dead, vec![id.clone()]);
+        let row = get_row(&c, &id).unwrap();
+        assert_eq!(row.status, "failed");
+        assert!(row
+            .note
+            .unwrap()
+            .contains("dead letter: seat tmux session gone"));
     }
 
     #[test]
@@ -1483,7 +1619,7 @@ mod tests {
     #[test]
     fn concurrent_submit_with_same_dedup_key_lands_one_row() {
         use std::sync::atomic::{AtomicU32, Ordering};
-        use std::sync::{Arc, Barrier, mpsc};
+        use std::sync::{mpsc, Arc, Barrier};
         static SEQ: AtomicU32 = AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
             "fleetd-qtest-dedup-{}-{}",

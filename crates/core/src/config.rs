@@ -166,16 +166,36 @@ pub struct LoadGuardCfg {
     pub sample_max_age_secs: i64,
 }
 
-fn lg_cpu_slow() -> f64 { 85.0 }
-fn lg_cpu_pause() -> f64 { 95.0 }
-fn lg_mem_pause() -> f64 { 85.0 }
-fn lg_mem_alert() -> f64 { 92.0 }
-fn lg_disk_frozen() -> f64 { 90.0 }
-fn lg_disk_alert() -> f64 { 95.0 }
-fn lg_recover() -> f64 { 75.0 }
-fn lg_cpu_sustain() -> i64 { 300 }
-fn lg_recover_sustain() -> i64 { 600 }
-fn lg_sample_max_age() -> i64 { 300 }
+fn lg_cpu_slow() -> f64 {
+    85.0
+}
+fn lg_cpu_pause() -> f64 {
+    95.0
+}
+fn lg_mem_pause() -> f64 {
+    85.0
+}
+fn lg_mem_alert() -> f64 {
+    92.0
+}
+fn lg_disk_frozen() -> f64 {
+    90.0
+}
+fn lg_disk_alert() -> f64 {
+    95.0
+}
+fn lg_recover() -> f64 {
+    75.0
+}
+fn lg_cpu_sustain() -> i64 {
+    300
+}
+fn lg_recover_sustain() -> i64 {
+    600
+}
+fn lg_sample_max_age() -> i64 {
+    300
+}
 
 impl Default for LoadGuardCfg {
     fn default() -> Self {
@@ -259,7 +279,9 @@ fn default_true() -> bool {
 
 impl Default for FlagshipCfg {
     fn default() -> Self {
-        Self { agent_enabled: true }
+        Self {
+            agent_enabled: true,
+        }
     }
 }
 
@@ -300,7 +322,11 @@ pub fn agent_enabled() -> bool {
 }
 
 /// The precedence as a pure function (tests pass every layer explicitly).
-pub fn resolve_agent_enabled(override_: Option<bool>, env: Option<&str>, file: Option<bool>) -> bool {
+pub fn resolve_agent_enabled(
+    override_: Option<bool>,
+    env: Option<&str>,
+    file: Option<bool>,
+) -> bool {
     if let Some(v) = override_ {
         return v;
     }
@@ -328,7 +354,11 @@ pub fn host_is_local(host: &Host, self_host: &str) -> bool {
 /// agents run here): its own `[[hosts]]` entry, plus any explicit
 /// `[[workers]]` on the `local` channel (the machine-plane route picks
 /// workers by name, so the gate has to name them too).
-pub fn hosts_skipped_without_agent(cfg: &FleetConfig, enabled: bool, self_host: &str) -> Vec<String> {
+pub fn hosts_skipped_without_agent(
+    cfg: &FleetConfig,
+    enabled: bool,
+    self_host: &str,
+) -> Vec<String> {
     if enabled {
         return Vec::new();
     }
@@ -367,12 +397,18 @@ pub struct UpdateCfg {
 }
 
 fn update_hosts_default() -> Vec<String> {
-    ["local", "work-runner", "imac"].iter().map(|s| s.to_string()).collect()
+    ["local", "work-runner", "imac"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
 }
 
 impl Default for UpdateCfg {
     fn default() -> Self {
-        Self { hosts: update_hosts_default(), token_ref: None }
+        Self {
+            hosts: update_hosts_default(),
+            token_ref: None,
+        }
     }
 }
 
@@ -579,23 +615,19 @@ mod tests {
     #[test]
     fn repo_binding_parses_string_list_and_absent() {
         // Single string (the common one-checkout host).
-        let c: FleetConfig = toml::from_str(
-            "[[hosts]]\nname = 'a'\nssh = 'local'\nrepo = 'fleetd'\n",
-        )
-        .unwrap();
+        let c: FleetConfig =
+            toml::from_str("[[hosts]]\nname = 'a'\nssh = 'local'\nrepo = 'fleetd'\n").unwrap();
         assert_eq!(c.hosts[0].repo, vec!["fleetd".to_string()]);
         // List (multi-repo hosts).
-        let c: FleetConfig = toml::from_str(
-            "[[hosts]]\nname = 'b'\nssh = 'local'\nrepo = ['fleetd', 'kode']\n",
-        )
-        .unwrap();
+        let c: FleetConfig =
+            toml::from_str("[[hosts]]\nname = 'b'\nssh = 'local'\nrepo = ['fleetd', 'kode']\n")
+                .unwrap();
         assert_eq!(
             c.hosts[0].repo,
             vec!["fleetd".to_string(), "kode".to_string()]
         );
         // Absent = unbound: takes any repo.
-        let c: FleetConfig =
-            toml::from_str("[[hosts]]\nname = 'c'\nssh = 'local'\n").unwrap();
+        let c: FleetConfig = toml::from_str("[[hosts]]\nname = 'c'\nssh = 'local'\n").unwrap();
         assert!(c.hosts[0].repo.is_empty());
         assert!(c.hosts[0].accepts_repo("anything"));
         // accepts_repo: bound hosts admit their own and refuse others.
@@ -647,8 +679,15 @@ mod tests {
 
     #[test]
     fn hosts_skipped_without_agent_are_the_local_entry_only_when_disabled() {
-        let local = Host { ssh: "local".into(), ..host("coding", 4, "linux") };
-        let mut c = cfg(vec![local, host("work-runner", 2, "linux"), host("imac", 2, "windows")]);
+        let local = Host {
+            ssh: "local".into(),
+            ..host("coding", 4, "linux")
+        };
+        let mut c = cfg(vec![
+            local,
+            host("work-runner", 2, "linux"),
+            host("imac", 2, "windows"),
+        ]);
         assert!(hosts_skipped_without_agent(&c, true, "coding").is_empty());
         // ssh = "local" names this box however the entry is called.
         assert_eq!(hosts_skipped_without_agent(&c, false, "nobody"), ["coding"]);
@@ -680,12 +719,13 @@ mod tests {
         assert_eq!(c.update.hosts, ["local", "dev"]);
         assert_eq!(c.hosts[0].os, "windows");
         // An empty list is not "update nothing": it falls back too.
-        let c: FleetConfig = toml::from_str(
-            "[[hosts]]\nname=\"wr\"\nssh=\"wr\"\n\n[update]\nhosts=[]\n",
-        )
-        .unwrap();
+        let c: FleetConfig =
+            toml::from_str("[[hosts]]\nname=\"wr\"\nssh=\"wr\"\n\n[update]\nhosts=[]\n").unwrap();
         assert_eq!(UpdateCfg::default().hosts, ["local", "work-runner", "imac"]);
-        assert!(c.update.hosts.is_empty(), "serde keeps what was written; update_hosts() applies the fallback");
+        assert!(
+            c.update.hosts.is_empty(),
+            "serde keeps what was written; update_hosts() applies the fallback"
+        );
     }
 
     #[test]

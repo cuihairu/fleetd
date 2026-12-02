@@ -355,8 +355,7 @@ fn m7_queue_persistence(c: &Connection) -> Result<()> {
              ON task_archive(dedup_key, status);",
     )?;
     let pending: Vec<(String, String)> = {
-        let mut st =
-            c.prepare("SELECT id, task_file FROM task_queue WHERE task_brief IS NULL")?;
+        let mut st = c.prepare("SELECT id, task_file FROM task_queue WHERE task_brief IS NULL")?;
         let out = st
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -381,11 +380,7 @@ fn m7_queue_persistence(c: &Connection) -> Result<()> {
 /// caps-less resources).
 fn m10_queue_requires(c: &Connection) -> Result<()> {
     for table in ["task_queue", "task_archive"] {
-        add_column_if_missing(
-            c,
-            table,
-            "requires TEXT NOT NULL DEFAULT '[]'",
-        )?;
+        add_column_if_missing(c, table, "requires TEXT NOT NULL DEFAULT '[]'")?;
     }
     Ok(())
 }
@@ -412,11 +407,7 @@ fn m12_iroh_endpoints(c: &Connection) -> Result<()> {
 /// source (config `iroh_id`, FLEETD_IROH_TRUST, `fleetd iroh trust`) pins
 /// them again.
 fn m13_iroh_endpoint_pins(c: &Connection) -> Result<()> {
-    add_column_if_missing(
-        c,
-        "iroh_endpoints",
-        "pinned INTEGER NOT NULL DEFAULT 0",
-    )?;
+    add_column_if_missing(c, "iroh_endpoints", "pinned INTEGER NOT NULL DEFAULT 0")?;
     Ok(())
 }
 
@@ -1049,10 +1040,7 @@ fn task_spec_for_tag(tag: &str) -> fleetd_core::gate::TaskSpec {
 /// Ok(None) = the book declares no trio (legacy shape — nothing to store).
 /// Err = the book declares a broken trio — the dispatch() pre-gate refuses
 /// these before launch; the recorder keeps the error for the ledger.
-fn payload_for_tag(
-    tag: &str,
-    seat: &str,
-) -> Result<Option<fleetd_core::job::JobPayload>, String> {
+fn payload_for_tag(tag: &str, seat: &str) -> Result<Option<fleetd_core::job::JobPayload>, String> {
     let Some(text) = task_text_for_tag(tag) else {
         return Ok(None);
     };
@@ -2004,7 +1992,10 @@ mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
-        assert!(env2.is_none() && data2.is_none(), "legacy book must store NULLs");
+        assert!(
+            env2.is_none() && data2.is_none(),
+            "legacy book must store NULLs"
+        );
 
         // a broken trio: the refusal lands in env_spec so the ledger keeps
         // the why (the dispatch() pre-gate refuses these before launch)
@@ -2017,7 +2008,9 @@ mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
-        assert!(env3.expect("refusal stored").starts_with("invalid: illegal env-repo"));
+        assert!(env3
+            .expect("refusal stored")
+            .starts_with("invalid: illegal env-repo"));
     }
 
     #[test]
@@ -2057,8 +2050,14 @@ mod tests {
             .unwrap()
             .collect::<std::result::Result<Vec<_>, _>>()
             .unwrap();
-        assert!(cols.iter().any(|c| c == "env_spec"), "env_spec added: {cols:?}");
-        assert!(cols.iter().any(|c| c == "data_spec"), "data_spec added: {cols:?}");
+        assert!(
+            cols.iter().any(|c| c == "env_spec"),
+            "env_spec added: {cols:?}"
+        );
+        assert!(
+            cols.iter().any(|c| c == "data_spec"),
+            "data_spec added: {cols:?}"
+        );
         assert_eq!(schema_version(&c).unwrap(), SCHEMA_VERSION);
     }
 
@@ -2079,9 +2078,11 @@ mod tests {
         migrate(&c).unwrap();
         assert_eq!(schema_version(&c).unwrap(), SCHEMA_VERSION);
         let pinned: i64 = c
-            .query_row("SELECT pinned FROM iroh_endpoints WHERE host = 'work-runner'", [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT pinned FROM iroh_endpoints WHERE host = 'work-runner'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(pinned, 0);
         assert_eq!(crate::iroh::endpoint_get(&c, "work-runner").unwrap(), None);
@@ -2100,7 +2101,10 @@ mod tests {
             .unwrap()
             .collect::<std::result::Result<Vec<_>, _>>()
             .unwrap();
-        assert!(cols.iter().any(|c| c == "requires"), "requires added: {cols:?}");
+        assert!(
+            cols.iter().any(|c| c == "requires"),
+            "requires added: {cols:?}"
+        );
         assert_eq!(schema_version(&c).unwrap(), SCHEMA_VERSION);
     }
 

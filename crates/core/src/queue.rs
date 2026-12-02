@@ -89,7 +89,11 @@ pub fn effective_priority(priority: i64, created_at: i64, now: i64) -> i64 {
 pub fn parse_requires(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for raw in text.lines() {
-        let line = raw.trim().trim_start_matches('-').trim_start_matches('*').trim();
+        let line = raw
+            .trim()
+            .trim_start_matches('-')
+            .trim_start_matches('*')
+            .trim();
         let Some(rest) = line.strip_prefix('[') else {
             continue;
         };
@@ -147,7 +151,9 @@ pub fn parse_repo_decl(text: &str) -> Option<String> {
         // Brief line: "repo: x" / "repo：x" / "[repo: x]".
         let open = line.strip_prefix('[').unwrap_or(line);
         let rest = open.strip_suffix(']').unwrap_or(open);
-        let Some(value) = rest.strip_prefix("repo:").or_else(|| rest.strip_prefix("repo："))
+        let Some(value) = rest
+            .strip_prefix("repo:")
+            .or_else(|| rest.strip_prefix("repo："))
         else {
             continue;
         };
@@ -299,18 +305,21 @@ mod tests {
             Some("kode")
         );
         // Bracketed shape like the requires header.
-        assert_eq!(parse_repo_decl("[repo: seep]\nbody").as_deref(), Some("seep"));
+        assert_eq!(
+            parse_repo_decl("[repo: seep]\nbody").as_deref(),
+            Some("seep")
+        );
         // Full-width colon variant.
         assert_eq!(parse_repo_decl("repo：meshlet").as_deref(), Some("meshlet"));
         // No declaration at all.
         assert_eq!(parse_repo_decl("# t\nacceptance: self-check\n"), None);
         // Unknown bracketed headers are not declarations.
-        assert_eq!(parse_repo_decl("[requires: cargo]\n[fleetd-job] completion: x"), None);
-        // Last declaration wins.
         assert_eq!(
-            parse_repo_decl("repo: a\nrepo: b").as_deref(),
-            Some("b")
+            parse_repo_decl("[requires: cargo]\n[fleetd-job] completion: x"),
+            None
         );
+        // Last declaration wins.
+        assert_eq!(parse_repo_decl("repo: a\nrepo: b").as_deref(), Some("b"));
         // The id= token is not a repo token.
         assert_eq!(
             parse_repo_decl("[fleetd-job] id=j1 repo=x").as_deref(),
@@ -437,11 +446,7 @@ mod tests {
     #[test]
     fn caps_missing_reports_only_the_gap() {
         let available = vec!["android".into(), "android-emu".into(), "cargo".into()];
-        let requires = vec![
-            "android-real".into(),
-            "ios-sign".into(),
-            "cargo".into(),
-        ];
+        let requires = vec!["android-real".into(), "ios-sign".into(), "cargo".into()];
         assert_eq!(
             caps_missing(&available, &requires),
             vec!["android-real".to_string(), "ios-sign".to_string()]

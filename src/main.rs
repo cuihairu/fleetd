@@ -9,10 +9,10 @@ use fleetd_core::config::{FleetConfig, Host};
 use fleetd_core::launch;
 // Unified entry aliases after the workspace split (2026-11-27): call
 // sites keep their short paths — the split moves boundaries only.
+use ::probe::discover;
 use agent::agent_loop;
 use fleetd_core::topology;
 use probe::probe;
-use ::probe::discover;
 use report::{fleet_view, summary};
 use scheduler::jobs;
 use scheduler::watch;
@@ -239,8 +239,9 @@ fn start_iroh_face(cfg: Option<&FleetConfig>) {
             };
             // Only an exact pin match (name AND key) refreshes and is heard.
             // Everything else is noted and dropped — never registered.
-            let Some(prev_seen) = store::iroh::endpoint_mark_seen(&c, &env.host, &remote.to_string(), now)
-                .unwrap_or(None)
+            let Some(prev_seen) =
+                store::iroh::endpoint_mark_seen(&c, &env.host, &remote.to_string(), now)
+                    .unwrap_or(None)
             else {
                 let note = format!("host={:?} endpoint={remote}", env.host);
                 // A periodic beat from a misconfigured ship would write one
@@ -257,7 +258,10 @@ fn start_iroh_face(cfg: Option<&FleetConfig>) {
                         Some(&note),
                     );
                 }
-                eprintln!("fleetd iroh hb: {remote} claims {:?}, no pin matches — dropped", env.host);
+                eprintln!(
+                    "fleetd iroh hb: {remote} claims {:?}, no pin matches — dropped",
+                    env.host
+                );
                 return;
             };
             if env.liveness {
@@ -293,8 +297,7 @@ fn start_iroh_face(cfg: Option<&FleetConfig>) {
         Ok(gw) => {
             eprintln!(
                 "fleetd gateway: forward face upstream {} cap {} stream(s)",
-                gw.upstream,
-                gw.max_conns
+                gw.upstream, gw.max_conns
             );
             Some(std::sync::Arc::new(scheduler::gateway::GatewayAccept {
                 gate: scheduler::gateway::Gate::new(gw.max_conns),
@@ -316,7 +319,10 @@ fn start_iroh_face(cfg: Option<&FleetConfig>) {
         scheduler::iroh_face::default_exec_handler(),
         gateway,
     );
-    match face.endpoint.recv_timeout(std::time::Duration::from_secs(10)) {
+    match face
+        .endpoint
+        .recv_timeout(std::time::Duration::from_secs(10))
+    {
         Ok(Ok(ep)) => {
             // Bound sockets in the log: without a relay or lookup service a
             // dialer needs an operator-supplied --addr hint (PoC CLI face).
@@ -333,7 +339,6 @@ fn start_iroh_face(cfg: Option<&FleetConfig>) {
     // serve does. `Endpoint` clones inside it keep the face alive.
     drop(face.join);
 }
-
 
 /// Host config is only required by commands that dispatch across hosts or
 /// show the per-host route. Ship-local commands (event/mcp/init/job/fleet)
@@ -367,7 +372,9 @@ enum TrustCmd {
 fn parse_trust_args(rest: &[String]) -> Result<TrustCmd> {
     match rest.first().map(String::as_str) {
         Some("--unpin") => {
-            let host = rest.get(1).context("usage: fleetd iroh trust --unpin <host>")?;
+            let host = rest
+                .get(1)
+                .context("usage: fleetd iroh trust --unpin <host>")?;
             Ok(TrustCmd::Unpin(host.clone()))
         }
         Some(host) => {
@@ -405,7 +412,10 @@ fn iroh_cli(args: &[String], cfg: Option<&FleetConfig>) -> Result<()> {
         }
         "peers" => {
             let c = ledger::open()?;
-            println!("{:16} {:8} {:66} {}", "HOST", "PINNED", "ENDPOINT", "LAST_SEEN");
+            println!(
+                "{:16} {:8} {:66} {}",
+                "HOST", "PINNED", "ENDPOINT", "LAST_SEEN"
+            );
             for (host, id, seen, pinned) in store::iroh::endpoint_list(&c)? {
                 println!(
                     "{host:<16} {:8} {id}  last_seen={seen}",
@@ -612,7 +622,9 @@ fn iroh_cli(args: &[String], cfg: Option<&FleetConfig>) -> Result<()> {
                 );
             }
         }
-        other => anyhow::bail!("unknown iroh subcommand `{other}` (id|peers|hb-send|exec|trust|status)"),
+        other => {
+            anyhow::bail!("unknown iroh subcommand `{other}` (id|peers|hb-send|exec|trust|status)")
+        }
     }
     Ok(())
 }
@@ -645,7 +657,11 @@ fn status(cfg: &FleetConfig) -> Result<()> {
                 running.push((h.name.clone(), n));
                 println!(
                     "{:12} {:>8} {:>8} {:>8} {:>8}",
-                    h.name, n, h.max_concurrent, gate_word(&h.name), via
+                    h.name,
+                    n,
+                    h.max_concurrent,
+                    gate_word(&h.name),
+                    via
                 );
             }
             Err(_) => {
@@ -847,7 +863,8 @@ fn cleanup_targets(args: &[String]) -> Result<()> {
     };
     let mut opts = fleetd_core::targets::Opts::new(root);
     if let Some(h) = flag("--idle-hours") {
-        opts.idle = std::time::Duration::from_secs(h.parse::<u64>().context("--idle-hours")? * 3600);
+        opts.idle =
+            std::time::Duration::from_secs(h.parse::<u64>().context("--idle-hours")? * 3600);
     }
     if let Some(g) = flag("--min-gb") {
         opts.min_bytes = (g.parse::<f64>().context("--min-gb")? * 1024.0 * 1024.0 * 1024.0) as u64;
@@ -939,13 +956,12 @@ fn dispatch(
         }
     }
     if !gated.is_empty() {
-        println!(
-            "DISPATCH gate: skipping gated seats: {}",
-            gated.join(", ")
-        );
+        println!("DISPATCH gate: skipping gated seats: {}", gated.join(", "));
     }
     if !agent_enabled {
-        println!("DISPATCH: agent disabled on this flagship (pure control plane); local host skipped");
+        println!(
+            "DISPATCH: agent disabled on this flagship (pure control plane); local host skipped"
+        );
     }
     // Machine-plane route (FLEETD-SCHED-MACHINE-001): pick + launch move
     // through the pool mailbox (caps filter -> least load -> submit, a
@@ -1314,12 +1330,20 @@ fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
     let mut host_caps: std::collections::HashMap<String, Vec<String>> = resource_rows
         .iter()
         .filter(|r| r.kind == "host")
-        .map(|r| (r.host.clone(), fleetd_core::queue::list_from_caps_json(&r.caps)))
+        .map(|r| {
+            (
+                r.host.clone(),
+                fleetd_core::queue::list_from_caps_json(&r.caps),
+            )
+        })
         .collect();
     // A host can run what its attached ONLINE devices can verify: device
     // caps (android-real/android-emu/...) ride on the host that holds the
     // device, because the seat drives it over adb from that host.
-    for r in resource_rows.iter().filter(|r| r.kind == "device" && r.state == "online") {
+    for r in resource_rows
+        .iter()
+        .filter(|r| r.kind == "device" && r.state == "online")
+    {
         let entry = host_caps.entry(r.host.clone()).or_default();
         for cap in fleetd_core::queue::list_from_caps_json(&r.caps) {
             if !entry.contains(&cap) {
@@ -1334,7 +1358,10 @@ fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
             let host = if w.channel == "local" {
                 "local".to_string()
             } else {
-                w.channel.strip_prefix("ssh:").unwrap_or(&w.channel).to_string()
+                w.channel
+                    .strip_prefix("ssh:")
+                    .unwrap_or(&w.channel)
+                    .to_string()
             };
             host_caps.entry(host).or_insert(caps);
         }
@@ -1342,7 +1369,12 @@ fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
     let device_caps: Vec<(String, Vec<String>)> = resource_rows
         .iter()
         .filter(|r| r.kind == "device" && r.state == "online")
-        .map(|r| (format!("{}:{}", r.host, r.name), fleetd_core::queue::list_from_caps_json(&r.caps)))
+        .map(|r| {
+            (
+                format!("{}:{}", r.host, r.name),
+                fleetd_core::queue::list_from_caps_json(&r.caps),
+            )
+        })
         .collect();
     while running < slots as i64 {
         let Some(job) = store::queue::claim_next(c, store::queue::DISPATCHER)? else {
@@ -1367,7 +1399,10 @@ fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
                 let host_name = if w.channel == "local" {
                     "local".to_string()
                 } else {
-                    w.channel.strip_prefix("ssh:").unwrap_or(&w.channel).to_string()
+                    w.channel
+                        .strip_prefix("ssh:")
+                        .unwrap_or(&w.channel)
+                        .to_string()
                 };
                 let mut have = host_caps.get(&host_name).cloned().unwrap_or_default();
                 have.extend(w.tags.iter().cloned());
@@ -1445,7 +1480,13 @@ fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
             .join(format!("{}.md", job.id));
         std::fs::create_dir_all(tmp.parent().expect("queue dir parent"))?;
         std::fs::write(&tmp, format!("{header}{original}"))?;
-        match dispatch(cfg, tmp.to_string_lossy().as_ref(), &job.repo, &load_gated, &host_caps) {
+        match dispatch(
+            cfg,
+            tmp.to_string_lossy().as_ref(),
+            &job.repo,
+            &load_gated,
+            &host_caps,
+        ) {
             Ok(()) => {
                 // Ownership handoff: the seat becomes the claim owner so its
                 // stop-hook heartbeats match claimed_by (heartbeat-fix).
@@ -1582,7 +1623,9 @@ fn main() -> Result<()> {
         // a disabled agent that still heartbeat-pulls tasks would execute
         // what `serve --no-agent` just refused to dispatch here.
         if !fleetd_core::config::agent_enabled() {
-            eprintln!("fleetd agent: agent disabled on this box (pure control plane); not starting");
+            eprintln!(
+                "fleetd agent: agent disabled on this box (pure control plane); not starting"
+            );
             return Ok(());
         }
         // --hub is a legacy alias for --flagship (rename 2026-11-27; old
@@ -1884,12 +1927,7 @@ fn main() -> Result<()> {
                         // --status opts into a specific slice.
                         let status = flag("--status");
                         let rows = if status.is_some() || source.is_some() {
-                            store::queue::list_src(
-                                &c,
-                                status.as_deref(),
-                                source.as_deref(),
-                                limit,
-                            )?
+                            store::queue::list_src(&c, status.as_deref(), source.as_deref(), limit)?
                         } else {
                             store::queue::list_active(&c, limit)?
                         };
@@ -1937,9 +1975,7 @@ fn main() -> Result<()> {
                 }
                 // SRCQUEUE-001 CiSource: `fleetd queue sync-ci <repo>`.
                 Some("sync-ci") => {
-                    let repo = args
-                        .get(3)
-                        .context("usage: fleetd queue sync-ci <repo>")?;
+                    let repo = args.get(3).context("usage: fleetd queue sync-ci <repo>")?;
                     let id = scheduler::sources::sync_ci(&c, repo)?;
                     println!("QUEUED id={id} repo={repo} source=ci");
                 }
@@ -1956,8 +1992,7 @@ fn main() -> Result<()> {
                         std::io::stdin().read_to_string(&mut buf)?;
                         buf
                     } else {
-                        std::fs::read_to_string(target)
-                            .with_context(|| format!("read {target}"))?
+                        std::fs::read_to_string(target).with_context(|| format!("read {target}"))?
                     };
                     let id = scheduler::sources::ingest_security(&c, &repo, &text)?;
                     println!("QUEUED id={id} repo={repo} source=security");
@@ -2510,7 +2545,14 @@ fn main() -> Result<()> {
                                 }
                                 let _ = child.wait();
                                 let _ = std::process::Command::new("tmux")
-                                    .args(["paste-buffer", "-b", "fleetd-bootstrap", "-t", &name, "-p"])
+                                    .args([
+                                        "paste-buffer",
+                                        "-b",
+                                        "fleetd-bootstrap",
+                                        "-t",
+                                        &name,
+                                        "-p",
+                                    ])
                                     .output();
                                 let _ = std::process::Command::new("tmux")
                                     .args(["send-keys", "-t", &name, "Enter"])
@@ -2585,7 +2627,10 @@ fn main() -> Result<()> {
                     ledger::record_dispatch(&c, name, task, None)?;
                     if let Some(url) = callback.as_deref() {
                         let r = scheduler::callback::register(name, url, "seat fire", Some(task))?;
-                        println!("CALLBACK {name} -> {} (fires once on the seat's next stop)", r.url);
+                        println!(
+                            "CALLBACK {name} -> {} (fires once on the seat's next stop)",
+                            r.url
+                        );
                     }
                     // composer submit: the paste lands as text; Enter commits it
                     let _ = std::process::Command::new("tmux")
@@ -3151,7 +3196,10 @@ fn main() -> Result<()> {
             ledger::record_dispatch(&c, &seat_dir, &task, None)?;
             if let Some(url) = callback.as_deref() {
                 let r = scheduler::callback::register(&seat_dir, url, "dispatch", Some(&task))?;
-                println!("CALLBACK {seat_dir} -> {} (fires once on the seat's next stop)", r.url);
+                println!(
+                    "CALLBACK {seat_dir} -> {} (fires once on the seat's next stop)",
+                    r.url
+                );
             }
             println!(
                 "{seat_dir} | {}",
@@ -3220,7 +3268,11 @@ fn main() -> Result<()> {
                 let out_file = headless::spec_for(kind).map_or("stream.jsonl", |s| s.out_file);
                 println!(
                     "HEADLESS {kind}/{run_id} | {} | stream: /tmp/fleetd-runs/{run_id}/{out_file}",
-                    if delivered { "DELIVERED" } else { "NO-INIT (poll: fleetd watch)" }
+                    if delivered {
+                        "DELIVERED"
+                    } else {
+                        "NO-INIT (poll: fleetd watch)"
+                    }
                 );
             } else {
                 dispatch(
@@ -3234,8 +3286,16 @@ fn main() -> Result<()> {
                     let first_line = std::fs::read_to_string(task_file)
                         .ok()
                         .and_then(|t| t.lines().find(|l| !l.trim().is_empty()).map(str::to_string));
-                    let r = scheduler::callback::register(repo, url, "dispatch-file", first_line.as_deref())?;
-                    println!("CALLBACK {repo} -> {} (fires once on the seat's next stop)", r.url);
+                    let r = scheduler::callback::register(
+                        repo,
+                        url,
+                        "dispatch-file",
+                        first_line.as_deref(),
+                    )?;
+                    println!(
+                        "CALLBACK {repo} -> {} (fires once on the seat's next stop)",
+                        r.url
+                    );
                 }
             }
         }
@@ -3815,9 +3875,10 @@ fn main() -> Result<()> {
         Some("kb") => {
             // Seat knowledge base (SEATKB-001): fleetd kb init <seat> |
             // kb show <seat> | kb search <seat> <query...>
-            let sub = args.get(2).map(String::as_str).context(
-                "usage: fleetd kb init <seat> | show <seat> | search <seat> <query...>",
-            )?;
+            let sub = args
+                .get(2)
+                .map(String::as_str)
+                .context("usage: fleetd kb init <seat> | show <seat> | search <seat> <query...>")?;
             match sub {
                 "init" => {
                     let seat = args.get(3).context("usage: fleetd kb init <seat>")?;
@@ -3845,9 +3906,7 @@ fn main() -> Result<()> {
                         }
                     }
                     let kb = store::kb::init_under(
-                        &dirs::home_dir()
-                            .context("home dir")?
-                            .join(".claude"),
+                        &dirs::home_dir().context("home dir")?.join(".claude"),
                         seat,
                         &repo_dir,
                         &events,
@@ -3862,7 +3921,9 @@ fn main() -> Result<()> {
                     }
                 }
                 "search" => {
-                    let seat = args.get(3).context("usage: fleetd kb search <seat> <query...>")?;
+                    let seat = args
+                        .get(3)
+                        .context("usage: fleetd kb search <seat> <query...>")?;
                     let query = args[4..].join(" ");
                     anyhow::ensure!(!query.trim().is_empty(), "empty search query");
                     let hits = store::kb::search(seat, &query);
@@ -4117,7 +4178,10 @@ fn main() -> Result<()> {
 /// reference belongs must not land in the ledger.
 fn cred_face(args: &[String]) -> Result<()> {
     let provider = vault::from_env().context("no credential backend")?;
-    let Some((mode, raw)) = args.split_first().map(|(m, rest)| (m.as_str(), rest.first())) else {
+    let Some((mode, raw)) = args
+        .split_first()
+        .map(|(m, rest)| (m.as_str(), rest.first()))
+    else {
         println!(
             "credential backend {} (source {}); usage: fleetd cred check <IDENTITY/ITEM/FIELD>  (length + sha256 prefix, never the value)",
             provider.kind(),
@@ -4134,15 +4198,27 @@ fn cred_face(args: &[String]) -> Result<()> {
         "usage: fleetd cred check|resolve <IDENTITY/ITEM/FIELD> (got {mode})"
     );
     let r = fleetd_core::cred::SecretRef::parse(raw).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let line = format!("backend={} source={} ref={r}", provider.kind(), provider.source());
+    let line = format!(
+        "backend={} source={} ref={r}",
+        provider.kind(),
+        provider.source()
+    );
     match provider.fetch(&r) {
         Ok(secret) => {
             cred_note(
                 "cred.resolved",
-                &format!("{line} len={} sha256={} face={mode}", secret.len(), secret.fingerprint()),
+                &format!(
+                    "{line} len={} sha256={} face={mode}",
+                    secret.len(),
+                    secret.fingerprint()
+                ),
             );
             if mode == "check" {
-                println!("ok {line} len={} sha256={}", secret.len(), secret.fingerprint());
+                println!(
+                    "ok {line} len={} sha256={}",
+                    secret.len(),
+                    secret.fingerprint()
+                );
             } else {
                 println!("{}", secret.expose());
             }
@@ -4325,6 +4401,14 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
         // scheduler kill switch; ships without fleet.toml simply skip it.
         static LAST_CI_CHECK_SWAP: std::sync::atomic::AtomicI64 =
             std::sync::atomic::AtomicI64::new(0);
+        // DEAD-SEAT-001: the previous tmux snapshot (seats this flagship
+        // has actually hosted) and the sweep throttle. First round only
+        // learns the snapshot — judging seats before we have seen tmux
+        // once would requeue work on seats we cannot vouch for.
+        static LAST_LOCAL_SEATS: std::sync::Mutex<Option<Vec<String>>> =
+            std::sync::Mutex::new(None);
+        static LAST_DEAD_SEAT_SWAP: std::sync::atomic::AtomicI64 =
+            std::sync::atomic::AtomicI64::new(0);
         if let Ok(qcfg) = FleetConfig::load(None) {
             std::thread::spawn(move || loop {
                 // Sleep in slices so a Stop-hook wakeup (WEBHOOK-001 item 4:
@@ -4352,6 +4436,55 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
                     let n = scheduler::sources::run_pending_ci_checks(&c);
                     if n > 0 {
                         eprintln!("fleetd ci check tick: {n} pending row(s) consumed");
+                    }
+                }
+                // DEAD-SEAT-001 (60 s cadence): seats this flagship hosted
+                // whose tmux session vanished while holding in-flight jobs
+                // — requeue the work (attempt+1, dead-letter at the cap)
+                // and raise seat.dead alerts. tmux unavailable = skip the
+                // round (a broken tmux must never read as every seat gone);
+                // seats never hosted locally are never judged.
+                if now >= LAST_DEAD_SEAT_SWAP.load(std::sync::atomic::Ordering::Relaxed) {
+                    LAST_DEAD_SEAT_SWAP.store(now + 60, std::sync::atomic::Ordering::Relaxed);
+                    match scheduler::presence::tmux_seats_checked() {
+                        Ok(live) => {
+                            let known = LAST_LOCAL_SEATS
+                                .lock()
+                                .expect("dead-seat snapshot lock")
+                                .clone()
+                                .unwrap_or_default();
+                            match store::queue::reclaim_dead_seats(&c, &live, &known) {
+                                Ok((requeued, dead)) => {
+                                    if !requeued.is_empty() || !dead.is_empty() {
+                                        eprintln!(
+                                            "fleetd dead-seat sweep: {} requeued, {} dead-lettered",
+                                            requeued.len(),
+                                            dead.len()
+                                        );
+                                        for seat in known.iter().filter(|s| !live.contains(s)) {
+                                            let ts = store::loadsample::now_secs();
+                                            let note = format!(
+                                                "tmux session gone; dead-seat sweep requeued {} job(s), dead-lettered {}",
+                                                requeued.len(),
+                                                dead.len()
+                                            );
+                                            let _ = c.execute(
+                                                "INSERT INTO events (ts, seat, kind, note)
+                                                 VALUES (?1, ?2, 'seat.dead', ?3)",
+                                                rusqlite::params![ts, seat, note],
+                                            );
+                                        }
+                                    }
+                                }
+                                Err(e) => eprintln!("fleetd dead-seat sweep: {e:#}"),
+                            }
+                            if let Ok(mut slot) = LAST_LOCAL_SEATS.lock() {
+                                *slot = Some(live);
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("fleetd dead-seat sweep: tmux unavailable, skipped ({e})")
+                        }
                     }
                 }
             });
@@ -4588,8 +4721,18 @@ mod tests {
         // `fleetd iroh status` showed "config required" without --config:
         // the table keyed on the first word alone and `iroh` is ledger-only.
         assert!(cmd_needs_hosts(Some("iroh"), Some("status")));
-        for sub2 in [Some("id"), Some("peers"), Some("hb-send"), Some("exec"), Some("trust"), None] {
-            assert!(!cmd_needs_hosts(Some("iroh"), sub2), "iroh {sub2:?} is ledger-only");
+        for sub2 in [
+            Some("id"),
+            Some("peers"),
+            Some("hb-send"),
+            Some("exec"),
+            Some("trust"),
+            None,
+        ] {
+            assert!(
+                !cmd_needs_hosts(Some("iroh"), sub2),
+                "iroh {sub2:?} is ledger-only"
+            );
         }
         assert!(cmd_needs_hosts(Some("status"), None));
         assert!(cmd_needs_hosts(None, None), "bare `fleetd` prints status");
@@ -4626,8 +4769,14 @@ mod tests {
     fn callback_flag_leaves_the_task_words_in_order() {
         // CLI-002: `--callback` may sit anywhere in the tail; the task text
         // keeps its words and order, the url is returned separately.
-        let (rest, url) =
-            split_callback_flag(&argv(&["fix", "--callback", "http://127.0.0.1:9/cb", "the", "build"])).unwrap();
+        let (rest, url) = split_callback_flag(&argv(&[
+            "fix",
+            "--callback",
+            "http://127.0.0.1:9/cb",
+            "the",
+            "build",
+        ]))
+        .unwrap();
         assert_eq!(rest, ["fix", "the", "build"]);
         assert_eq!(url.as_deref(), Some("http://127.0.0.1:9/cb"));
         let (rest, url) = split_callback_flag(&argv(&["plain", "task"])).unwrap();
@@ -4638,7 +4787,9 @@ mod tests {
     #[test]
     fn callback_flag_without_url_twice_or_unusable_is_an_error() {
         // A dangling flag is a usage error, never a silent skip.
-        let e = split_callback_flag(&argv(&["fix", "--callback"])).unwrap_err().to_string();
+        let e = split_callback_flag(&argv(&["fix", "--callback"]))
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("needs a url"), "{e}");
         let e = split_callback_flag(&argv(&[
             "--callback",
@@ -4650,7 +4801,10 @@ mod tests {
         .to_string();
         assert!(e.contains("twice"), "{e}");
         for bad in ["ftp://127.0.0.1/x", "http://", "http://127.0.0.1:99999/"] {
-            assert!(split_callback_flag(&argv(&["fix", "--callback", bad])).is_err(), "{bad}");
+            assert!(
+                split_callback_flag(&argv(&["fix", "--callback", bad])).is_err(),
+                "{bad}"
+            );
         }
     }
 
@@ -4667,10 +4821,15 @@ mod tests {
         let file = secrets.join("fleet/github/token");
         std::fs::write(&file, "ghp_dummy_0123456789\n").unwrap();
         set_mode(&file, 0o600);
-        let saved: Vec<(String, Option<std::ffi::OsString>)> = ["FLEETD_CRED_BACKEND", "FLEETD_SECRETS_DIR", "FLEETD_DB", "GITHUB_TOKEN"]
-            .iter()
-            .map(|k| (k.to_string(), std::env::var_os(k)))
-            .collect();
+        let saved: Vec<(String, Option<std::ffi::OsString>)> = [
+            "FLEETD_CRED_BACKEND",
+            "FLEETD_SECRETS_DIR",
+            "FLEETD_DB",
+            "GITHUB_TOKEN",
+        ]
+        .iter()
+        .map(|k| (k.to_string(), std::env::var_os(k)))
+        .collect();
         std::env::set_var("FLEETD_CRED_BACKEND", "file");
         std::env::set_var("FLEETD_SECRETS_DIR", &secrets);
         std::env::set_var("FLEETD_DB", scratch.join("ledger.db"));
@@ -4689,14 +4848,23 @@ mod tests {
         // token_ref + a 0600 file: exported while the guard lives, restored after.
         {
             let _g = export_update_token(Some(&cfg)).unwrap();
-            assert_eq!(std::env::var("GITHUB_TOKEN").unwrap(), "ghp_dummy_0123456789");
+            assert_eq!(
+                std::env::var("GITHUB_TOKEN").unwrap(),
+                "ghp_dummy_0123456789"
+            );
         }
-        assert!(std::env::var_os("GITHUB_TOKEN").is_none(), "restored to the previous (unset) value");
+        assert!(
+            std::env::var_os("GITHUB_TOKEN").is_none(),
+            "restored to the previous (unset) value"
+        );
         // A previous value is put back, not dropped.
         std::env::set_var("GITHUB_TOKEN", "ghp_previous");
         {
             let _g = export_update_token(Some(&cfg)).unwrap();
-            assert_eq!(std::env::var("GITHUB_TOKEN").unwrap(), "ghp_dummy_0123456789");
+            assert_eq!(
+                std::env::var("GITHUB_TOKEN").unwrap(),
+                "ghp_dummy_0123456789"
+            );
         }
         assert_eq!(std::env::var("GITHUB_TOKEN").unwrap(), "ghp_previous");
         // World-readable file: refused before anything is exported. The
@@ -4713,7 +4881,9 @@ mod tests {
         // The ledger rows carry the reference and the fingerprint, not the value.
         let c = ledger::open().unwrap();
         let mut st = c
-            .prepare("SELECT kind, COALESCE(note,'') FROM events WHERE kind LIKE 'cred.%' ORDER BY ts")
+            .prepare(
+                "SELECT kind, COALESCE(note,'') FROM events WHERE kind LIKE 'cred.%' ORDER BY ts",
+            )
             .unwrap();
         let rows: Vec<(String, String)> = st
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -4722,8 +4892,16 @@ mod tests {
             .collect();
         assert!(rows.len() >= 2, "{rows:?}");
         assert!(rows.iter().all(|(k, _)| k == "cred.resolved"), "{rows:?}");
-        assert!(rows.iter().all(|(_, n)| n.contains("ref=fleet/github/token") && n.contains("face=update")), "{rows:?}");
-        assert!(rows.iter().all(|(_, n)| !n.contains("ghp_dummy") && !n.contains("ghp_previous")), "{rows:?}");
+        assert!(
+            rows.iter()
+                .all(|(_, n)| n.contains("ref=fleet/github/token") && n.contains("face=update")),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .all(|(_, n)| !n.contains("ghp_dummy") && !n.contains("ghp_previous")),
+            "{rows:?}"
+        );
 
         for (k, v) in saved {
             match v {

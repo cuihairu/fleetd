@@ -68,8 +68,7 @@ const WIN_PS: &str = r#"$c = (Get-CimInstance Win32_Processor | Measure-Object -
 
 /// Parse a sampler's `LOAD cpu=… mem=… disk=…` line into a fresh sample.
 fn from_load_line(text: &str) -> Result<LoadSample> {
-    let (cpu, mem, disk) =
-        parse_load_line(text).context("sampler printed no LOAD line")?;
+    let (cpu, mem, disk) = parse_load_line(text).context("sampler printed no LOAD line")?;
     Ok(LoadSample {
         cpu_pct: cpu,
         mem_pct: mem,
@@ -116,9 +115,17 @@ pub fn sample_remote(host: &Host) -> Result<LoadSample> {
         anyhow::ensure!(ok.status.success(), "scp sampler to {} failed", host.ssh);
         let out = Command::new("ssh")
             .args([
-                "-o", "ConnectTimeout=8", "-o", "BatchMode=yes", &host.ssh,
-                "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                "-File", &remote,
+                "-o",
+                "ConnectTimeout=8",
+                "-o",
+                "BatchMode=yes",
+                &host.ssh,
+                "powershell",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                &remote,
             ])
             .output()
             .context("ssh windows sampler")?;
@@ -126,7 +133,11 @@ pub fn sample_remote(host: &Host) -> Result<LoadSample> {
     }
     let out = Command::new("ssh")
         .args([
-            "-o", "ConnectTimeout=8", "-o", "BatchMode=yes", &host.ssh,
+            "-o",
+            "ConnectTimeout=8",
+            "-o",
+            "BatchMode=yes",
+            &host.ssh,
             LINUX_REMOTE_SH,
         ])
         .output()
@@ -161,13 +172,18 @@ pub fn record_and_gate(
     loadsample::record(c, host, sample, verdict.state)?;
     eprintln!(
         "LOAD {} cpu={:.1} mem={:.1} disk={:.1} gate={} ({})",
-        host, sample.cpu_pct, sample.mem_pct, sample.disk_pct,
+        host,
+        sample.cpu_pct,
+        sample.mem_pct,
+        sample.disk_pct,
         verdict.state.as_str().to_uppercase(),
         verdict.reason
     );
     // Transition events: the fall and the recovery speak, staying broken
     // stays quiet (same dedup philosophy as the infra watch).
-    let changed = prev.map(|p| p != verdict.state).unwrap_or(verdict.state != GateState::Open);
+    let changed = prev
+        .map(|p| p != verdict.state)
+        .unwrap_or(verdict.state != GateState::Open);
     if changed {
         let kind = match verdict.state {
             GateState::Slow => "load_slow",
@@ -202,7 +218,9 @@ fn pause_interactive_seats(host: &str) {
         return; // remote pause rides the next sample round's event chain
     }
     let Ok(c) = ledger::open() else { return };
-    let Ok(mut st) = c.prepare("SELECT seat FROM seats") else { return };
+    let Ok(mut st) = c.prepare("SELECT seat FROM seats") else {
+        return;
+    };
     let seats: Vec<String> = st
         .query_map([], |r| r.get::<_, String>(0))
         .into_iter()
@@ -272,7 +290,9 @@ pub fn face_sample(gcfg: &LoadGateConfig) -> Result<()> {
     let gate = record_and_gate(&c, "local", &sample, gcfg)?;
     println!(
         "LOAD cpu={:.1} mem={:.1} disk={:.1} gate={}",
-        sample.cpu_pct, sample.mem_pct, sample.disk_pct,
+        sample.cpu_pct,
+        sample.mem_pct,
+        sample.disk_pct,
         gate.as_str().to_uppercase()
     );
     Ok(())
@@ -291,7 +311,10 @@ pub fn face_sample_remote(cfg: &fleetd_core::config::FleetConfig, name: &str) ->
     let gate = record_and_gate(&c, &host.name, &sample, &gcfg)?;
     println!(
         "LOAD {} cpu={:.1} mem={:.1} disk={:.1} gate={}",
-        host.name, sample.cpu_pct, sample.mem_pct, sample.disk_pct,
+        host.name,
+        sample.cpu_pct,
+        sample.mem_pct,
+        sample.disk_pct,
         gate.as_str().to_uppercase()
     );
     Ok(())
@@ -329,10 +352,7 @@ pub fn apply_overrides(gcfg: &mut LoadGateConfig, args: &[String]) {
 /// remote ship every 5th round (300 s — merged cadence with the resources
 /// probe). Called from the serve loop every 60 s; the `load-sample` cron
 /// job runs the same flow when serve is down.
-pub fn load_tick(
-    cfg: &fleetd_core::config::FleetConfig,
-    round: u64,
-) -> Result<()> {
+pub fn load_tick(cfg: &fleetd_core::config::FleetConfig, round: u64) -> Result<()> {
     let c = ledger::open()?;
     let gcfg = cfg.loadguard.gate_config();
     let sample = sample_local()?;
@@ -411,7 +431,8 @@ pub fn dispatch_gates(
         // "busy" uses the queue's seat names; hosts are machine names. On
         // this fleet all seats execute on the flagship, so any in-flight
         // job relaxes the LOCAL machine; remote hosts keep exact matching.
-        let relaxed = (any_busy || busy) && any_busy
+        let relaxed = (any_busy || busy)
+            && any_busy
             && (relaxed_hosts.contains(&h.name)
                 || relaxed_hosts.contains("local")
                 || relaxed_hosts.is_empty());
@@ -433,8 +454,7 @@ mod tests {
     #[test]
     fn load_line_parser_matches_both_sampler_dialects() {
         // go through the same core parser the remote faces use
-        let (cpu, mem, disk) =
-            parse_load_line("LOAD cpu=12.3 mem=61.2 disk=43.0\n").unwrap();
+        let (cpu, mem, disk) = parse_load_line("LOAD cpu=12.3 mem=61.2 disk=43.0\n").unwrap();
         assert_eq!((cpu, mem, disk), (12.3, 61.2, 43.0));
     }
 
@@ -475,6 +495,7 @@ mod tests {
             cleanup_hours: 0,
             jump: String::new(),
             iroh_id: None,
+            repo: Vec::new(),
         };
         let hosts = vec![host("a"), host("b")];
         let (gated, caps) = dispatch_gates(&c, &hosts).unwrap();
@@ -485,14 +506,24 @@ mod tests {
         loadsample::record(
             &c,
             "a",
-            &LoadSample { cpu_pct: 86.0, mem_pct: 10.0, disk_pct: 10.0, sampled_at: now },
+            &LoadSample {
+                cpu_pct: 86.0,
+                mem_pct: 10.0,
+                disk_pct: 10.0,
+                sampled_at: now,
+            },
             GateState::Slow,
         )
         .unwrap();
         loadsample::record(
             &c,
             "b",
-            &LoadSample { cpu_pct: 10.0, mem_pct: 10.0, disk_pct: 95.0, sampled_at: now },
+            &LoadSample {
+                cpu_pct: 10.0,
+                mem_pct: 10.0,
+                disk_pct: 95.0,
+                sampled_at: now,
+            },
             GateState::Frozen,
         )
         .unwrap();

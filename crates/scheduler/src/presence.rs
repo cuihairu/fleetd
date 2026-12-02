@@ -19,17 +19,35 @@ use store::ledger;
 
 /// Local tmux session names (one per seat) — `tmux ls`, best effort.
 pub fn tmux_seats() -> Vec<String> {
+    tmux_seats_checked().unwrap_or_default()
+}
+
+/// The same snapshot, but honest about tmux being unavailable
+/// (DEAD-SEAT-001): a `tmux ls` failure must never read as "every seat
+/// gone" — the dead-seat sweep skips the round entirely on Err instead of
+/// requeueing everything the flagship ever hosted.
+pub fn tmux_seats_checked() -> anyhow::Result<Vec<String>> {
     let out = std::process::Command::new("tmux")
         .args(["ls", "-F", "#{session_name}"])
-        .output();
-    match out {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .map(|l| l.trim().to_string())
-            .filter(|l| !l.is_empty())
-            .collect(),
-        _ => Vec::new(),
+        .output()
+        .map_err(|e| anyhow::anyhow!("tmux ls: {e}"))?;
+    if !out.status.success() {
+        // tmux exits 1 for "no server running" — that really means zero
+        // sessions, not a broken tmux.
+        if String::from_utf8_lossy(&out.stderr).contains("no server running") {
+            return Ok(Vec::new());
+        }
+        anyhow::bail!(
+            "tmux ls failed ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
     }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect())
 }
 
 /// Capture the last 12 pane lines for a seat (None when the pane is gone).
