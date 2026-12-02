@@ -66,3 +66,27 @@ real	0m8.021s
 user	0m3.203s
 sys	0m1.123s
 rc=0
+
+=== follow-up 2026-12-03: ps1 face live, ship reachable (carried item closed) ===
+binary: fleetd 0.1.0+geea662d (built 2026-12-03, contains 90f0d47)
+
+$ fleetd resources probe imac
+imac: tools=11 devices=0
+elapsed=2.75s
+
+$ FLEETD_PROBE_SCRIPT_TIMEOUT_SECS=1 fleetd resources probe imac
+fleetd probe: imac: powershell fleetd-probe.ps1 timed out after 1s, killed
+imac: tools=0 devices=0
+elapsed=1.67s
+(deadline fires in the production entry on the real ps1 file channel; probe writes no profile cache, nothing to restore)
+
+$ ssh imac powershell Get-ChildItem $env:TEMP -Filter fleetd-*   (after the timed-out run)
+-> empty listing: the cleanup step ran after the kill, no script file left on the ship
+
+$ fleetd resources probe local
+fleetd probe: local: adb ... shell getprop timed out after 15s, killed
+local: tools=10 devices=1
+elapsed=16.91s
+
+$ fleetd resources profile local --fresh
+full profile (compilers=15 runtimes=11 tools=6 pkgmgrs=6) in 10.48s
