@@ -33,6 +33,44 @@ pub struct Host {
     /// exec face admits nobody claiming its name.
     #[serde(default)]
     pub iroh_id: Option<String>,
+    /// Repos this host carries checkouts for (REPO-BIND-001). A seat
+    /// launches in `<workdir>/<repo>`; a host not bound to the job's repo
+    /// has no such checkout, so dispatch refuses the job instead of
+    /// spawning the agent in a foreign or missing directory. Accepts a
+    /// single string or a list. Empty = unbound: the host takes any repo
+    /// (binding is opt-in; legacy configs keep flowing untouched).
+    #[serde(default, deserialize_with = "string_or_vec")]
+    pub repo: Vec<String>,
+}
+
+/// fleet.toml ergonomics for `[[hosts]]`: `repo = "fleetd"` (the common
+/// one-checkout host) and `repo = ["fleetd", "kode"]` (multi-repo hosts)
+/// both parse into the same Vec<String>.
+fn string_or_vec<'de, D>(d: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct StringOrVec;
+    impl<'de> serde::de::Visitor<'de> for StringOrVec {
+        type Value = Vec<String>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a repo name or a list of repo names")
+        }
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Vec<String>, E> {
+            Ok(vec![v.to_string()])
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Vec<String>, A::Error> {
+            let mut out = Vec::new();
+            while let Some(s) = seq.next_element::<String>()? {
+                out.push(s);
+            }
+            Ok(out)
+        }
+    }
+    d.deserialize_any(StringOrVec)
 }
 
 fn default_max_concurrent() -> usize {
@@ -64,6 +102,13 @@ impl Host {
             "windows" => r"C:\Users\cui".to_string(),
             _ => "~".to_string(),
         }
+    }
+
+    /// REPO-BIND-001: is this host bound to the job's repo? An unbound
+    /// (empty) host accepts anything — binding is opt-in, legacy configs
+    /// keep flowing.
+    pub fn accepts_repo(&self, repo: &str) -> bool {
+        self.repo.is_empty() || self.repo.iter().any(|r| r == repo)
     }
 }
 
@@ -527,7 +572,37 @@ mod tests {
             cleanup_hours: 0,
             jump: String::new(),
             iroh_id: None,
+            repo: Vec::new(),
         }
+    }
+
+    #[test]
+    fn repo_binding_parses_string_list_and_absent() {
+        // Single string (the common one-checkout host).
+        let c: FleetConfig = toml::from_str(
+            "[[hosts]]\nname = 'a'\nssh = 'local'\nrepo = 'fleetd'\n",
+        )
+        .unwrap();
+        assert_eq!(c.hosts[0].repo, vec!["fleetd".to_string()]);
+        // List (multi-repo hosts).
+        let c: FleetConfig = toml::from_str(
+            "[[hosts]]\nname = 'b'\nssh = 'local'\nrepo = ['fleetd', 'kode']\n",
+        )
+        .unwrap();
+        assert_eq!(
+            c.hosts[0].repo,
+            vec!["fleetd".to_string(), "kode".to_string()]
+        );
+        // Absent = unbound: takes any repo.
+        let c: FleetConfig =
+            toml::from_str("[[hosts]]\nname = 'c'\nssh = 'local'\n").unwrap();
+        assert!(c.hosts[0].repo.is_empty());
+        assert!(c.hosts[0].accepts_repo("anything"));
+        // accepts_repo: bound hosts admit their own and refuse others.
+        let mut h = host("d", 1, "linux");
+        h.repo = vec!["fleetd".to_string()];
+        assert!(h.accepts_repo("fleetd"));
+        assert!(!h.accepts_repo("kode"));
     }
 
     fn cfg(hosts: Vec<Host>) -> FleetConfig {

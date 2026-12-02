@@ -115,6 +115,50 @@ pub fn parse_requires(text: &str) -> Vec<String> {
     out
 }
 
+/// The repo a task book declares for itself (REPO-BIND-001). Two shapes:
+/// the `[fleetd-job] id=… repo=x …` header the flagship injects at
+/// dispatch, and a plain `repo: x` line in a hand-written brief. Dispatch
+/// cross-checks this declaration against the repo it was given and
+/// refuses on mismatch (bidirectional validation: the injected header is
+/// the source side, this parse is the verify side) — a book naming one
+/// repo while dispatch targets another would run the seat in a foreign
+/// checkout. Returns the LAST declaration (same last-wins rule as gate
+/// headers); None = the book declares no repo.
+pub fn parse_repo_decl(text: &str) -> Option<String> {
+    let mut found = None;
+    for raw in text.lines() {
+        let line = raw
+            .trim()
+            .trim_start_matches('-')
+            .trim_start_matches('*')
+            .trim();
+        // Injected header: tokens of "[fleetd-job] id=… repo=x …".
+        if line.starts_with("[fleetd-job]") {
+            for tok in line.split_whitespace() {
+                if let Some(v) = tok.strip_prefix("repo=") {
+                    let v = v.trim_matches('`');
+                    if !v.is_empty() {
+                        found = Some(v.to_string());
+                    }
+                }
+            }
+            continue;
+        }
+        // Brief line: "repo: x" / "repo：x" / "[repo: x]".
+        let open = line.strip_prefix('[').unwrap_or(line);
+        let rest = open.strip_suffix(']').unwrap_or(open);
+        let Some(value) = rest.strip_prefix("repo:").or_else(|| rest.strip_prefix("repo："))
+        else {
+            continue;
+        };
+        let value = value.trim().trim_matches('`');
+        if !value.is_empty() {
+            found = Some(value.to_string());
+        }
+    }
+    found
+}
+
 /// Which required caps are missing from an available set (RES-CAPS-001):
 /// the gap a dispatch checks before handing a job to a machine. Returns
 /// an empty vector when every requirement is covered.
@@ -240,6 +284,38 @@ mod tests {
         assert!(reclaim_due(now - 300, now, 300));
         // 0 = never heartbeated; treat as fresh, not ancient.
         assert!(!reclaim_due(0, now, 300));
+    }
+
+    #[test]
+    fn repo_decl_reads_header_and_brief_lines() {
+        // Injected flagship header shape.
+        let header = "[fleetd-job] id=j123 repo=fleetd (dispatched by flagship serve)\n\
+                      [fleetd-job] completion: fleetd queue done j123 <seat>\n\
+                      body";
+        assert_eq!(parse_repo_decl(header).as_deref(), Some("fleetd"));
+        // Hand-written brief shape, list marker and backticks tolerated.
+        assert_eq!(
+            parse_repo_decl("# t\n- repo: `kode`\nbody").as_deref(),
+            Some("kode")
+        );
+        // Bracketed shape like the requires header.
+        assert_eq!(parse_repo_decl("[repo: seep]\nbody").as_deref(), Some("seep"));
+        // Full-width colon variant.
+        assert_eq!(parse_repo_decl("repo：meshlet").as_deref(), Some("meshlet"));
+        // No declaration at all.
+        assert_eq!(parse_repo_decl("# t\nacceptance: self-check\n"), None);
+        // Unknown bracketed headers are not declarations.
+        assert_eq!(parse_repo_decl("[requires: cargo]\n[fleetd-job] completion: x"), None);
+        // Last declaration wins.
+        assert_eq!(
+            parse_repo_decl("repo: a\nrepo: b").as_deref(),
+            Some("b")
+        );
+        // The id= token is not a repo token.
+        assert_eq!(
+            parse_repo_decl("[fleetd-job] id=j1 repo=x").as_deref(),
+            Some("x")
+        );
     }
 
     #[test]

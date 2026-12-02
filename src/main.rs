@@ -902,6 +902,17 @@ fn dispatch(
         .with_context(|| format!("read task file {task_file}"))?;
     let _payload = fleetd_core::job::JobPayload::from_task_text(&payload_text, Some(repo))
         .map_err(|why| anyhow::anyhow!("dispatch refused (job payload invalid): {why}"))?;
+    // REPO-BIND-001 (bidirectional): the injected `[fleetd-job] repo=` header
+    // is the source side of the repo declaration; this parse is the verify
+    // side. A book naming one repo while dispatch targets another would run
+    // the seat in a foreign checkout — refuse before any seat is contacted.
+    if let Some(declared) = fleetd_core::queue::parse_repo_decl(&payload_text) {
+        if declared != repo {
+            anyhow::bail!(
+                "dispatch refused (repo mismatch): task book declares repo='{declared}', dispatch targets repo='{repo}'"
+            );
+        }
+    }
     // Gate check: a disabled seat must never receive dispatches (2026-11-26
     // falcon incident). The gate lives in the ledger keyed by seat name;
     // host name and seat name are the same identifier in this deployment.
@@ -977,7 +988,20 @@ fn dispatch_via_machines(
         // fleet.toml declarations.
         let mut machines = fleetd_core::machine::build_machines_with_caps(cfg, false, host_caps);
         machines.retain(|m| !gated.iter().any(|g| g == m.id()));
-        anyhow::ensure!(!machines.is_empty(), "no machines left after gate filter");
+        // REPO-BIND-001: a host bound to other repos never takes this job —
+        // the seat would launch in <workdir>/<repo>, a checkout it does not
+        // carry. Unbound hosts (empty repo=) keep taking anything.
+        machines.retain(|m| {
+            cfg.hosts
+                .iter()
+                .find(|h| h.name == m.id())
+                .map(|h| h.accepts_repo(repo))
+                .unwrap_or(true)
+        });
+        anyhow::ensure!(
+            !machines.is_empty(),
+            "no machine bound to repo '{repo}' — declare [[hosts]] repo = \"{repo}\" in fleet.toml (REPO-BIND-001)"
+        );
         let pool = fleetd_core::machine::Pool::new(machines);
         let job = fleetd_core::machine::Job {
             id: format!("j{}", now()),
@@ -1074,11 +1098,22 @@ fn dispatch_via_machines(
 /// directly. Kept verbatim as the fallback so the CLI face never regresses
 /// when the machine plane is unavailable (no runtime, route failure).
 fn dispatch_legacy(cfg: &FleetConfig, task_file: &str, repo: &str, gated: &[String]) -> Result<()> {
+    // REPO-BIND-001: refuse loudly when no host carries this repo's
+    // checkout, instead of letting pick() report a misleading capacity
+    // error.
+    anyhow::ensure!(
+        cfg.hosts.iter().any(|h| h.accepts_repo(repo)),
+        "repo '{repo}' is not bound to any host — declare [[hosts]] repo = \"{repo}\" in fleet.toml (REPO-BIND-001)"
+    );
     let mut running = Vec::new();
     for h in &cfg.hosts {
         // skip unreachable hosts entirely; they never get picked
         // skip gated (disabled) seats too — absolute, not advisory
         if gated.iter().any(|g| g == &h.name) {
+            continue;
+        }
+        // skip hosts bound to other repos (REPO-BIND-001)
+        if !h.accepts_repo(repo) {
             continue;
         }
         if let Ok(n) = count_claude(h) {
@@ -4507,6 +4542,25 @@ mod tests {
 
     fn argv(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test]
+    fn injected_job_header_declares_repo_for_the_bidirectional_check() {
+        // REPO-BIND-001: queue_tick injects this header and dispatch()
+        // verifies the repo it declares against the repo it targets. If
+        // the header format drifts (repo= token renamed or dropped), the
+        // verify side silently sees "no declaration" and the check dies —
+        // pin the exact shape both sides agree on.
+        let header = format!(
+            "[fleetd-job] id={} repo={} (dispatched by flagship serve)\n\
+             [fleetd-job] completion: fleetd queue done {} <seat>\n\
+             [fleetd-job] liveness: fleetd queue heartbeat {} <seat>\n",
+            "j123", "fleetd", "j123", "j123"
+        );
+        assert_eq!(
+            fleetd_core::queue::parse_repo_decl(&header).as_deref(),
+            Some("fleetd")
+        );
     }
 
     #[test]

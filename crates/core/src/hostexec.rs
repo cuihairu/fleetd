@@ -251,6 +251,7 @@ pub fn local_host() -> Host {
         cleanup_hours: 0,
         jump: String::new(),
         iroh_id: None,
+        repo: Vec::new(),
     }
 }
 
@@ -806,6 +807,7 @@ mod tests {
             cleanup_hours: 0,
             jump: String::new(),
             iroh_id: None,
+            repo: Vec::new(),
         }
     }
 
