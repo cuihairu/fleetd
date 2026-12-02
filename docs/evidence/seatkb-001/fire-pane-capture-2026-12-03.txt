@@ -1,0 +1,41 @@
+# kbverify-has 经验库
+
+## 项目
+(no README — fill in)
+
+## 关键命令
+(探测不到清单文件 — 手工补)
+
+## 坑 TOP5
+(空 — 每次任务收官沉淀一条，现象→修法一行)
+
+## 决策
+(空 — 已拍板决策编号清单，详见 decisions/)
+
+## 当前状态
+(无近期事件)
+
+<!-- KB.md stays ≤100 lines: it is injected into every new session -->
+
+执行 /tmp/seatkb-verify/task.md (dispatch 2026-12-03)# kbverify-has 经验库
+
+## 项目
+(no README — fill in)
+
+## 关键命令
+(探测不到清单文件 — 手工补)
+
+## 坑 TOP5
+(空 — 每次任务收官沉淀一条，现象→修法一行)
+
+## 决策
+(空 — 已拍板决策编号清单，详见 decisions/)
+
+## 当前状态
+(无近期事件)
+
+<!-- KB.md stays ≤100 lines: it is injected into every new session -->
+
+
+执行 /tmp/seatkb-verify/task.md (dispatch 2026-12-03)
+
