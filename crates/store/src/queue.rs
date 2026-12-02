@@ -623,6 +623,48 @@ pub fn reclaim_stale(c: &rusqlite::Connection) -> Result<(Vec<String>, Vec<Strin
             requeued.push(id);
         }
     }
+    // REVIEW-STALE-001: a parked verdict nobody passed within 24h is a
+    // lost review, not a pending one. Requeue it (attempt+1, same
+    // dead-letter cap) so the job gets another run and its dedup key
+    // unblocks (review blocks re-submits — a stuck review would freeze
+    // its recurring source too). Legacy rows predate the review_at stamp
+    // and fall back to claimed_at.
+    let stale_review: Vec<(String, i64)> = {
+        let mut st = c.prepare(
+            "SELECT id, attempt FROM task_queue
+             WHERE status='review'
+               AND COALESCE(review_at, claimed_at, created_at) < ?1",
+        )?;
+        let out = st
+            .query_map([now - q::REVIEW_STALE_SECS], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<std::result::Result<Vec<(String, i64)>, _>>()?;
+        out
+    };
+    for (id, attempt) in stale_review {
+        let next = attempt + 1;
+        if q::dead_letter(next) {
+            c.execute(
+                "UPDATE task_queue SET status='failed', attempt=?1,
+                     completed_at=?2, note='dead letter: review-stale reclaim'
+                 WHERE id=?3",
+                rusqlite::params![next, now_secs(), id],
+            )?;
+            bump_writes();
+            dead.push(id);
+        } else {
+            c.execute(
+                "UPDATE task_queue SET status='queued', attempt=?1,
+                     claimed_by=NULL, claimed_at=NULL, heartbeat_at=NULL,
+                     review_at=NULL, note='review-stale reclaim'
+                 WHERE id=?2",
+                rusqlite::params![next, id],
+            )?;
+            bump_writes();
+            requeued.push(id);
+        }
+    }
     Ok((requeued, dead))
 }
 
@@ -664,10 +706,14 @@ pub fn request_done(
             Ok(DoneOutcome::DirectDone)
         }
         GateDecision::EnterReview => {
+            // review_at feeds the stale-review reclaim sweep
+            // (REVIEW-STALE-001); legacy rows have NULL and fall back to
+            // claimed_at there.
             c.execute(
-                "UPDATE task_queue SET status='review', evidence_path=?1
-                 WHERE id=?2",
-                rusqlite::params![evidence, id],
+                "UPDATE task_queue SET status='review', evidence_path=?1,
+                     review_at=?2
+                 WHERE id=?3",
+                rusqlite::params![evidence, now_secs(), id],
             )?;
             bump_writes();
             Ok(DoneOutcome::Review)
@@ -1137,6 +1183,92 @@ mod tests {
         let row = get_row(&c, &id).unwrap();
         assert_eq!(row.status, "failed");
         assert!(row.note.unwrap().contains("dead letter"));
+    }
+
+    #[test]
+    fn stale_review_requeues_with_attempt_plus_one() {
+        let c = mem_db();
+        let path = mk_task("# t\nacceptance: adversarial\n");
+        let id = submit(&c, path.to_str().unwrap(), "r", 3, true).unwrap();
+        claim_next(&c, "serve").unwrap();
+        request_done(&c, &id, "serve", "/ev").unwrap();
+        assert_eq!(get_row(&c, &id).unwrap().status, "review");
+        // A verdict one hour old is pending, not lost: untouched.
+        c.execute(
+            "UPDATE task_queue SET review_at=?1 WHERE id=?2",
+            rusqlite::params![now_secs() - 3600, id],
+        )
+        .unwrap();
+        let (requeued, dead) = reclaim_stale(&c).unwrap();
+        assert!(requeued.is_empty() && dead.is_empty());
+        // 25h old: the review is lost. Requeue with attempt+1 and clear
+        // the in-flight stamps so the job claims and dedups again.
+        c.execute(
+            "UPDATE task_queue SET review_at=?1 WHERE id=?2",
+            rusqlite::params![now_secs() - 25 * 3600, id],
+        )
+        .unwrap();
+        let (requeued, dead) = reclaim_stale(&c).unwrap();
+        assert_eq!(requeued, vec![id.clone()]);
+        assert!(dead.is_empty());
+        let row = get_row(&c, &id).unwrap();
+        assert_eq!(row.status, "queued");
+        assert_eq!(row.attempt, 1);
+        assert_eq!(row.note.as_deref(), Some("review-stale reclaim"));
+        let review_at: Option<i64> = c
+            .query_row("SELECT review_at FROM task_queue WHERE id=?1", [&id], |r| r.get(0))
+            .unwrap();
+        assert!(review_at.is_none(), "requeue clears the review stamp");
+        assert_eq!(
+            c.query_row("SELECT COUNT(*) FROM task_queue WHERE status='review'", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn legacy_review_without_stamp_falls_back_to_claim_age() {
+        let c = mem_db();
+        let path = mk_task("# t\n");
+        // A pre-v16 row: review_at NULL, claimed_at long past.
+        c.execute(
+            "INSERT INTO task_queue (id, repo, task_file, priority, preemptible,
+                 status, claimed_by, claimed_at, attempt, created_at, note)
+             VALUES ('legacy-rv', 'r', ?1, 3, 1, 'review', 'serve', ?2, 0, ?2, 'old')",
+            rusqlite::params![path.to_str().unwrap(), now_secs() - 30 * 3600],
+        )
+        .unwrap();
+        let (requeued, _) = reclaim_stale(&c).unwrap();
+        assert_eq!(requeued, vec!["legacy-rv".to_string()]);
+        let row = get_row(&c, "legacy-rv").unwrap();
+        assert_eq!(row.status, "queued");
+        assert_eq!(row.attempt, 1);
+        assert_eq!(row.note.as_deref(), Some("review-stale reclaim"));
+    }
+
+    #[test]
+    fn stale_review_dead_letters_at_attempt_cap() {
+        let c = mem_db();
+        let path = mk_task("# t\nacceptance: adversarial\n");
+        let id = submit(&c, path.to_str().unwrap(), "r", 3, true).unwrap();
+        claim_next(&c, "serve").unwrap();
+        request_done(&c, &id, "serve", "/ev").unwrap();
+        // One more stale reclaim would increment past MAX_ATTEMPTS.
+        c.execute(
+            "UPDATE task_queue SET attempt=2, review_at=?1 WHERE id=?2",
+            rusqlite::params![now_secs() - 25 * 3600, id],
+        )
+        .unwrap();
+        let (requeued, dead) = reclaim_stale(&c).unwrap();
+        assert!(requeued.is_empty());
+        assert_eq!(dead, vec![id.clone()]);
+        let row = get_row(&c, &id).unwrap();
+        assert_eq!(row.status, "failed");
+        assert!(row
+            .note
+            .unwrap()
+            .contains("dead letter: review-stale reclaim"));
     }
 
     #[test]

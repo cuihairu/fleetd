@@ -58,7 +58,7 @@ pub const META_SCHEMA_VERSION: &str = "schema_version";
 pub const META_SCHEMA_HISTORY: &str = "schema_history";
 
 /// Latest schema version this binary knows how to write and read.
-pub const SCHEMA_VERSION: i64 = 15;
+pub const SCHEMA_VERSION: i64 = 16;
 
 /// The ledger is newer than this binary — the refusal `migrate` gives an
 /// old build. Typed rather than a formatted string (MCP-SCHEMA-STALE) so a
@@ -449,6 +449,15 @@ fn m15_task_queue_repo_index(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// REVIEW-STALE-001 v16: when a job parks in `review`, stamp `review_at`.
+/// The reclaim sweep requeues verdicts nobody passed within 24h; without a
+/// stamp the sweep would have to guess review age from claim/heartbeat
+/// times. Legacy review rows keep NULL and fall back to claimed_at.
+fn m16_task_queue_review_at(c: &Connection) -> Result<()> {
+    add_column_if_missing(c, "task_queue", "review_at INTEGER")?;
+    Ok(())
+}
+
 /// JOB-PAYLOAD v9: the dispatches table carries the parsed env/data halves
 /// of the job payload trio as JSON (observability + machine consumption).
 /// NULL = the task book declared no trio (legacy shape).
@@ -567,6 +576,11 @@ static MIGRATIONS: &[Migration] = &[
         version: 15,
         description: "task_queue: (repo, status, priority, created_at) index for the repo-scoped claim face (CLAIM-REPO-001)",
         up: m15_task_queue_repo_index,
+    },
+    Migration {
+        version: 16,
+        description: "task_queue: review_at stamp so stale review verdicts reclaim (REVIEW-STALE-001)",
+        up: m16_task_queue_review_at,
     },
 ];
 

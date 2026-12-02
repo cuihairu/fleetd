@@ -13,6 +13,12 @@
 /// lesson, RELIABILITY R5's execution path).
 pub const RECLAIM_TIMEOUT_SECS: i64 = 45 * 60;
 
+/// A parked `review` verdict older than this requeues with attempt+1
+/// (REVIEW-STALE-001): a verdict nobody passed must not strand the job —
+/// review rows also block dedup (F1), so a lost review would otherwise
+/// freeze its recurring source forever.
+pub const REVIEW_STALE_SECS: i64 = 24 * 3600;
+
 /// Re-dispatch attempts before a job dead-letters (manual intervention).
 pub const MAX_ATTEMPTS: i64 = 3;
 
