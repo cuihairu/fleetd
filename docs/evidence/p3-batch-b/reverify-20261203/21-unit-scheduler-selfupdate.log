@@ -1,0 +1,159 @@
+    Blocking waiting for file lock on build directory
+warning: unused import: `AgentKind`
+ --> crates/core/src/dispatcher.rs:8:31
+  |
+8 | use crate::agent::{agent_for, AgentKind, Delivery};
+  |                               ^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `serde::Serialize`
+ --> crates/core/src/verdict.rs:5:5
+  |
+5 | use serde::Serialize;
+  |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Context`
+  --> crates/core/src/workdir.rs:10:14
+   |
+10 | use anyhow::{Context, Result};
+   |              ^^^^^^^
+
+warning: variable `timed_out` is assigned to, but never used
+   --> crates/core/src/hostexec.rs:345:9
+    |
+345 |     let mut timed_out = false;
+    |         ^^^^^^^^^^^^^
+    |
+    = note: consider using `_timed_out` instead
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `timed_out` is never read
+   --> crates/core/src/hostexec.rs:361:21
+    |
+361 |                     timed_out = true;
+    |                     ^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `attempt`
+  --> crates/core/src/singleinstance.rs:19:9
+   |
+19 |     for attempt in 0..2 {
+   |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_attempt`
+
+warning: `fleetd-core` (lib) generated 6 warnings (run `cargo fix --lib -p fleetd-core` to apply 4 suggestions)
+warning: unused import: `self`
+ --> crates/store/src/dispatch_io.rs:5:26
+  |
+5 | use fleetd_core::agent::{self, agent_for};
+  |                          ^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `task_text`
+ --> crates/store/src/dispatch_io.rs:6:60
+  |
+6 | use fleetd_core::dispatcher::{decide, execute, gates_pass, task_text, Decision};
+  |                                                            ^^^^^^^^^
+
+warning: unused variable: `s`
+   --> crates/store/src/queue.rs:912:14
+    |
+912 |         Some(s) => (
+    |              ^ help: if this is intentional, prefix it with an underscore: `_s`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `push_args` is never used
+  --> crates/store/src/notify.rs:30:4
+   |
+30 | fn push_args(host: &str, ts: i64) -> Vec<String> {
+   |    ^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `store` (lib) generated 4 warnings (run `cargo fix --lib -p store` to apply 3 suggestions)
+warning: unused import: `crate::presence`
+  --> crates/scheduler/src/attach.rs:16:5
+   |
+16 | use crate::presence;
+   |     ^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `Host`
+    --> crates/scheduler/src/iroh_face.rs:1486:48
+     |
+1486 |         use fleetd_core::config::{FleetConfig, Host};
+     |                                                ^^^^
+
+warning: unused import: `bail`
+  --> crates/scheduler/src/loadwatch.rs:14:14
+   |
+14 | use anyhow::{bail, Context, Result};
+   |              ^^^^
+
+warning: unused import: `bail`
+  --> crates/scheduler/src/scheduler.rs:12:14
+   |
+12 | use anyhow::{bail, Context, Result};
+   |              ^^^^
+
+warning: unused imports: `DateTime`, `Datelike`, and `Timelike`
+  --> crates/scheduler/src/scheduler.rs:13:14
+   |
+13 | use chrono::{DateTime, Datelike, Local, Timelike};
+   |              ^^^^^^^^  ^^^^^^^^         ^^^^^^^^
+
+warning: unused import: `Context`
+  --> crates/scheduler/src/watch.rs:20:14
+   |
+20 | use anyhow::{Context, Result};
+   |              ^^^^^^^
+
+warning: trait `PeerAddr` is more private than the item `handle_stream`
+   --> crates/scheduler/src/events.rs:354:1
+    |
+354 | / pub fn handle_stream<S: Read + Write + PeerAddr>(
+355 | |     stream: &mut S,
+356 | |     relay_token: Option<&str>,
+357 | | ) -> Result<()> {
+    | |_______________^ function `handle_stream` is reachable at visibility `pub`
+    |
+note: but trait `PeerAddr` is only usable at visibility `pub(crate)`
+   --> crates/scheduler/src/events.rs:257:1
+    |
+257 | pub(crate) trait PeerAddr {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^
+    = note: `#[warn(private_bounds)]` on by default
+
+warning: `scheduler` (lib test) generated 7 warnings (run `cargo fix --lib -p scheduler --tests` to apply 6 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.41s
+     Running unittests src/lib.rs (target/debug/build/scheduler/42672b0cdad02e50/out/scheduler-42672b0cdad02e50)
+
+running 20 tests
+test selfupdate::tests::guarded_rollback_only_rolls_back_after_the_backup ... ok
+test selfupdate::tests::swap_versions_keeps_unknown_when_a_probe_did_not_answer ... ok
+test selfupdate::tests::repo_of_reads_the_cargo_layout_three_levels_up ... ok
+test selfupdate::tests::hash_after_plus_g_reads_the_short_hash ... ok
+test selfupdate::tests::short_sha_keeps_seven_hex_chars_and_reads_anything_else_as_unknown ... ok
+test selfupdate::tests::tick_plan_reports_defers_or_updates ... ok
+test selfupdate::tests::swap_versions_reads_the_linux_swap_output ... ok
+test selfupdate::tests::remote_restart_prefers_the_unit_and_never_fails_on_pkill ... ok
+test selfupdate::tests::swap_line_names_pushed_and_both_remote_versions ... ok
+test selfupdate::tests::update_hosts_cover_the_fleet ... ok
+test selfupdate::tests::shape_follows_the_config_os_and_keeps_the_legacy_imac_name ... ok
+test selfupdate::tests::version_string_carries_hash_suffix ... ok
+test selfupdate::tests::update_hosts_prefer_the_config_and_fall_back_to_the_builtin_list ... ok
+test selfupdate::tests::on_disk_path_drops_the_deleted_marker_of_a_replaced_image ... ok
+test selfupdate::tests::windows_swap_script_probes_only_the_version_face ... ok
+test selfupdate::tests::remote_swap_script_probes_after_the_rename_and_never_aborts_on_the_bak ... ok
+test selfupdate::tests::bak_probe_runs_the_backup_with_its_env_and_never_aborts ... ok
+test selfupdate::tests::tree_dirty_in_reads_a_checkout_and_calls_unknown_dirty ... ok
+test selfupdate::tests::guard_allows_idle_or_absent_face ... ok
+test selfupdate::tests::origin_head_runs_git_in_the_checkout_not_in_the_cwd ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 149 filtered out; finished in 3.39s
+

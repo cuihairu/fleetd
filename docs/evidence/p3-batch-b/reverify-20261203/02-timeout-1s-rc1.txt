@@ -1,0 +1,2 @@
+fleetd probe: local: bash /tmp/fleetd-discover-local-0.sh timed out after 1s, killed
+Error: profile on local: the discover script did not answer (unreachable, failed or timed out); cache left untouched

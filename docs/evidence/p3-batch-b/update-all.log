@@ -167,3 +167,48 @@ fleetd.exe.new 16062606 2026/11/29 10:05:01
 1190|2026-12-01 07:45:28|update_applied|imac pushed 936e921, remote 108aca8 -> 936e921 restart=true
 1189|2026-12-01 07:45:20|update_applied|work-runner pushed 15fc388, remote 936e921 -> 15fc388 restart=true
 1188|2026-12-01 07:45:05|update_applied|local pushed 15fc388, remote 8a48f9d -> 15fc388 restart=true
+
+# run 4 — stale-redispatch re-verification, three ships live (2026-12-03T07:07+08:00)
+binary running the CLI: fleetd 0.1.0+ga495dbd (attempt 1) -> rebuilt by the run itself at 12e7d64
+purpose: fresh machine evidence for the 2026-12-03 redispatch of P3-BATCH-B; run 1 of this attempt
+(partial output, tmpfs quota) is kept as reverify-20261203/12-all-attempt1-local-build-race.txt
+
+## attempt 1 — poisoned by shared-checkout races, kept as the record
+- local: cargo build --release raced a sibling seat's in-flight rework of Cargo.toml
+  (pkgmgr crate not yet on HEAD) -> E0433 `cannot find module pkgmgr`, build failed,
+  "old binary still in place" (backup preserved, binary untouched).
+- work-runner still swapped to a495dbd in the same walk; the run died writing output
+  (EDQUOT on the tmpfs) at the work-runner line. imac untouched (exe 2026-12-02 04:08).
+- lesson: in the shared flagship checkout, `update --all`'s local build can compile a
+  sibling's half-landed WIP; wait for origin/main == HEAD and a compiling tree, and keep
+  run logs off the tmpfs.
+
+## attempt 2 — tree settled (origin/main == HEAD == 0ecde3f, cargo check --release green, 2m21s)
+update on local: pushed 12e7d64, remote a495dbd -> 12e7d64 (restarted)
+update on work-runner: pushed 12e7d64, remote a495dbd -> 12e7d64 (restarted)
+stop_window_ms=124
+Running
+bak fleetd 0.1.0+gf2d8922
+new fleetd 0.1.0+geea662d
+update on imac: pushed eea662d, remote f2d8922 -> eea662d (restarted)
+rc=0  (imac was reachable today, so the walk succeeded on all three ships instead of
+failing on it as the 12-01 task book predicted)
+
+## read-back after attempt 2
+local:  disk=12e7d64  serve MainPID=2541065 exe=12e7d64  .bak=a495dbd  unit active
+work-runner: file=12e7d64  .bak=a495dbd  user unit active MainPID=524467 exe=12e7d64  1 process  no .new left
+imac:   service Running  exe 2026-12-03 07:07:12 (24191488 B = eea662d artifact)  .bak=2026-12-02 exe, --version = gf2d8922 (= remote_before)
+
+## single-host run earlier in the same session (06:48)
+fleetd update --host work-runner            -> rc=1, guard bail: "serve has live work (running=21 queued=0); pass --restart to bounce anyway"
+fleetd update --host work-runner --restart  -> rc=0: "update on work-runner: pushed 2517562, remote 03d10f7 -> eea662d (restarted)"
+  ship read-back: .bak=03d10f7 (= remote_before), MainPID exe=eea662d (= remote_after), 1 process.
+  pushed printed 2517562 while the ship got eea662d: a sibling seat rebuilt target/release/fleetd
+  (36251664 B, g2517562) between the scp (35910056 B, eea662d) and the final version_of() read —
+  the shared-checkout binary is a moving target under concurrent seats; remote_before/remote_after
+  are read off the ship and stayed truthful. Same race class as attempt 1.
+
+## ledger update_applied (attempt 2)
+imac pushed eea662d, remote f2d8922 -> eea662d restart=true
+work-runner pushed 12e7d64, remote a495dbd -> 12e7d64 restart=true
+local pushed 12e7d64, remote a495dbd -> 12e7d64 restart=true

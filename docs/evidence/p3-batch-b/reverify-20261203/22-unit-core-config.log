@@ -1,0 +1,109 @@
+warning: unused import: `serde::Serialize`
+ --> crates/core/src/verdict.rs:5:5
+  |
+5 | use serde::Serialize;
+  |     ^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `Context`
+  --> crates/core/src/workdir.rs:10:14
+   |
+10 | use anyhow::{Context, Result};
+   |              ^^^^^^^
+
+warning: variable `timed_out` is assigned to, but never used
+   --> crates/core/src/hostexec.rs:345:9
+    |
+345 |     let mut timed_out = false;
+    |         ^^^^^^^^^^^^^
+    |
+    = note: consider using `_timed_out` instead
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `timed_out` is never read
+   --> crates/core/src/hostexec.rs:361:21
+    |
+361 |                     timed_out = true;
+    |                     ^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `c`
+   --> crates/core/src/loadgate.rs:347:13
+    |
+347 |         let c = cfg();
+    |             ^ help: if this is intentional, prefix it with an underscore: `_c`
+
+warning: unused variable: `c`
+   --> crates/core/src/loadgate.rs:360:13
+    |
+360 |         let c = cfg();
+    |             ^ help: if this is intentional, prefix it with an underscore: `_c`
+
+warning: unused variable: `c`
+   --> crates/core/src/loadgate.rs:369:13
+    |
+369 |         let c = cfg();
+    |             ^ help: if this is intentional, prefix it with an underscore: `_c`
+
+warning: unused variable: `c`
+   --> crates/core/src/loadgate.rs:376:13
+    |
+376 |         let c = cfg();
+    |             ^ help: if this is intentional, prefix it with an underscore: `_c`
+
+warning: unused variable: `c`
+   --> crates/core/src/loadgate.rs:390:13
+    |
+390 |         let c = cfg();
+    |             ^ help: if this is intentional, prefix it with an underscore: `_c`
+
+warning: unused variable: `i`
+   --> crates/core/src/presence.rs:525:13
+    |
+525 |         for i in 0..300 {
+    |             ^ help: if this is intentional, prefix it with an underscore: `_i`
+
+warning: unused variable: `attempt`
+  --> crates/core/src/singleinstance.rs:19:9
+   |
+19 |     for attempt in 0..2 {
+   |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_attempt`
+
+warning: `fleetd-core` (lib test) generated 11 warnings (run `cargo fix --lib -p fleetd-core --tests` to apply 9 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.43s
+     Running unittests src/lib.rs (target/debug/build/fleetd-core/fd3beb4bd930eb22/out/fleetd_core-fd3beb4bd930eb22)
+
+running 27 tests
+test config::tests::absent_host_is_ineligible_not_zero_load ... ok
+test config::tests::hosts_skipped_without_agent_are_the_local_entry_only_when_disabled ... ok
+test config::tests::agent_enabled_resolves_flag_env_file_in_that_order ... ok
+test config::tests::loadguard_section_overrides ... ok
+test config::tests::default_candidates_in_order_new_then_legacy ... ok
+test config::tests::broken_new_file_is_an_error_not_a_silent_fallback ... ok
+test config::tests::explicit_path_is_exact_no_fallback ... ok
+test config::tests::flagship_section_switches_the_control_plane_off_and_absent_keeps_it_on ... ok
+test config::tests::load_file_reads_one_file_and_names_a_missing_one ... ok
+test config::tests::explicit_scratch_wins ... ok
+test config::tests::none_when_full ... ok
+test config::tests::declared_workers_win_over_hosts ... ok
+test config::tests::migrated_file_wins_and_tolerates_the_topology_sections ... ok
+test config::tests::only_legacy_config_still_loads ... ok
+test config::tests::no_config_anywhere_names_both_candidates ... ok
+test config::tests::parse_bind_reads_host_port_and_refuses_the_rest ... ok
+test config::tests::loadguard_defaults_when_section_absent ... ok
+test config::tests::picks_least_loaded ... ok
+test config::tests::skips_at_capacity ... ok
+test config::tests::repo_binding_parses_string_list_and_absent ... ok
+test config::tests::tools_config_section_parses_per_agent_tables ... ok
+test config::tests::zero_running_picks_first ... ok
+test config::tests::topology_stub_first_is_skipped_for_the_legacy_config ... ok
+test config::tests::update_token_ref_is_optional_and_a_plain_string ... ok
+test config::tests::windows_default_scratch ... ok
+test config::tests::workers_derive_from_legacy_hosts ... ok
+test config::tests::update_section_overrides_the_ship_list_or_keeps_the_default ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 221 filtered out; finished in 0.01s
+

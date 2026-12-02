@@ -1,0 +1,7 @@
+update on local: pushed 12e7d64, remote a495dbd -> 12e7d64 (restarted)
+update on work-runner: pushed 12e7d64, remote a495dbd -> 12e7d64 (restarted)
+stop_window_ms=124
+Running
+bak fleetd 0.1.0+gf2d8922
+new fleetd 0.1.0+geea662d
+update on imac: pushed eea662d, remote f2d8922 -> eea662d (restarted)
