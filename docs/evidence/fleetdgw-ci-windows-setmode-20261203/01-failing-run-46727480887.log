@@ -1,0 +1,579 @@
+build	Test (windows runner, embedded python included)	﻿2026-12-01T19:38:14.0511785Z ##[group]Run cargo test -p fleetd -p tray 2>&1 | tee target/test.log
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:14.0512258Z cargo test -p fleetd -p tray 2>&1 | tee target/test.log
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:14.0524804Z shell: C:\Program Files\Git\bin\bash.EXE --noprofile --norc -e -o pipefail {0}
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:14.0525137Z env:
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:14.0525308Z   CARGO_HOME: C:\Users\runneradmin\.cargo
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:14.0525525Z   CARGO_INCREMENTAL: 0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:14.0525707Z   CARGO_TERM_COLOR: always
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:14.0525953Z   pythonLocation: C:\hostedtoolcache\windows\Python\3.14.10\x64
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:14.0526327Z   PKG_CONFIG_PATH: C:\hostedtoolcache\windows\Python\3.14.10\x64/lib/pkgconfig
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:14.0526683Z   Python_ROOT_DIR: C:\hostedtoolcache\windows\Python\3.14.10\x64
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:14.0527167Z   Python2_ROOT_DIR: C:\hostedtoolcache\windows\Python\3.14.10\x64
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:14.0527472Z   Python3_ROOT_DIR: C:\hostedtoolcache\windows\Python\3.14.10\x64
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:14.0527714Z ##[endgroup]
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:14.6175271Z    Compiling proc-macro2 v1.0.107
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:14.6186245Z    Compiling quote v1.0.47
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:14.6187784Z    Compiling unicode-ident v1.0.27
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:14.6210223Z    Compiling windows-link v0.2.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:14.7058064Z    Compiling serde_core v1.0.229
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:14.7221207Z    Compiling cfg-if v1.0.5
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:14.7658841Z    Compiling pin-project-lite v0.2.18
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:14.8375211Z    Compiling windows-sys v0.61.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:14.9317433Z    Compiling memchr v2.8.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:15.8583654Z    Compiling futures-core v0.3.34
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:15.9893010Z    Compiling once_cell v1.21.4
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:16.0874089Z    Compiling syn v3.0.10
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:16.1766799Z    Compiling syn v2.0.119
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:17.6726429Z    Compiling version_check v0.9.5
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:17.9694826Z    Compiling bytes v1.12.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:18.8211591Z    Compiling serde v1.0.229
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:19.1879642Z    Compiling futures-sink v0.3.34
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:19.2771006Z    Compiling itoa v1.0.19
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:19.4474969Z    Compiling slab v0.4.12
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:19.6191033Z    Compiling futures-io v0.3.34
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:19.7947183Z    Compiling futures-channel v0.3.34
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:20.0178260Z    Compiling futures-task v0.3.34
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:20.2087745Z    Compiling synstructure v0.14.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:20.9343503Z    Compiling find-msvc-tools v0.1.15
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:21.8555556Z    Compiling typenum v1.20.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:22.2047284Z    Compiling shlex v2.0.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:22.3925554Z    Compiling cc v1.11.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:22.4400497Z    Compiling serde_derive v1.0.229
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:23.0644328Z    Compiling futures-macro v0.3.34
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:23.9052103Z    Compiling socket2 v0.6.5
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:24.4201228Z    Compiling futures-util v0.3.34
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:24.5472674Z    Compiling mio v1.2.5
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:25.4240501Z    Compiling tokio-macros v2.7.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:25.8175932Z    Compiling log v0.4.35
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:26.0114702Z    Compiling cfg_aliases v0.2.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:26.0744689Z    Compiling zerofrom-derive v0.1.8
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:26.2132357Z    Compiling tokio v1.54.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:26.6950634Z    Compiling zeroize_derive v1.5.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:27.3264121Z    Compiling rand_core v0.10.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:27.4513869Z    Compiling zeroize v1.9.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:27.5504588Z    Compiling yoke-derive v0.8.4
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:27.6183518Z    Compiling zerofrom v0.1.8
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:27.6301691Z    Compiling stable_deref_trait v1.2.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:27.6938948Z    Compiling equivalent v1.0.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:27.7041267Z    Compiling zerovec-derive v0.11.7
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:27.7372025Z    Compiling displaydoc v0.2.7
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:28.6021324Z    Compiling tracing-attributes v0.1.31
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:29.0286126Z    Compiling yoke v0.8.4
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:29.1234795Z    Compiling tracing-core v0.1.36
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:29.3072286Z    Compiling zerovec v0.11.9
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:30.0547965Z    Compiling subtle v2.6.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:30.1161374Z    Compiling foldhash v0.2.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:30.1813759Z    Compiling cpufeatures v0.3.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:30.2423298Z    Compiling hashbrown v0.17.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:30.2897811Z    Compiling smallvec v1.16.5
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:30.3247025Z    Compiling tracing v0.1.44
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:30.4804357Z    Compiling tinystr v0.8.5
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:30.6235257Z    Compiling ring v0.17.14
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:30.6875243Z    Compiling generic-array v0.14.7
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:30.8805686Z    Compiling tokio-util v0.7.20
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:30.9345301Z    Compiling litemap v0.8.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:31.1162282Z    Compiling writeable v0.6.4
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:31.1516139Z    Compiling libc v0.2.191
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:31.3875609Z    Compiling utf_types v1.0.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:31.6404712Z    Compiling utf8_iter v1.1.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:31.6612021Z    Compiling icu_locale_core v2.4.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:32.7532488Z    Compiling potential_utf v0.1.6
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:32.8922096Z    Compiling zerotrie v0.2.5
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:33.2196150Z    Compiling http v1.5.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:33.2767057Z    Compiling icu_properties_data v2.4.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:33.4629425Z    Compiling getrandom v0.4.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:33.5027123Z    Compiling icu_normalizer_data v2.4.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:33.7047448Z    Compiling icu_provider v2.4.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:33.7049043Z    Compiling icu_collections v2.4.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:34.5629073Z    Compiling indexmap v2.14.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:34.7000546Z    Compiling rustls-pki-types v1.16.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:34.7003113Z    Compiling getrandom v0.2.17
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:34.8038250Z    Compiling windows-strings v0.5.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:35.1921937Z    Compiling windows-result v0.4.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:35.2384196Z    Compiling untrusted v0.9.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:35.3002750Z    Compiling percent-encoding v2.3.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:35.3224504Z    Compiling unicode-segmentation v1.13.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:35.6819507Z    Compiling convert_case v0.10.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:35.7501585Z    Compiling unicode-xid v0.2.6
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:35.7610742Z    Compiling rustls v0.23.46
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:35.8252713Z    Compiling thiserror v2.0.21
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:35.9373475Z    Compiling httparse v1.10.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:35.9903825Z    Compiling const-oid v0.10.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:36.2233557Z    Compiling derive_more-impl v2.1.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:36.2703440Z    Compiling icu_normalizer v2.4.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:36.3024806Z    Compiling icu_properties v2.4.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:37.0818279Z    Compiling rustls-webpki v0.103.17
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:38.2935950Z    Compiling crypto-common v0.1.7
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:38.3636689Z    Compiling http-body v1.1.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:38.5045365Z    Compiling thiserror-impl v2.0.21
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:38.5746848Z    Compiling atomic-waker v1.1.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:38.6883875Z    Compiling rustversion v1.0.23
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:39.0794618Z    Compiling idna_adapter v1.2.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:39.6161761Z    Compiling chacha20 v0.10.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:39.9379385Z    Compiling hybrid-array v0.4.15
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:40.0230754Z    Compiling try-lock v0.2.5
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:40.0930738Z    Compiling zmij v1.0.23
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:40.3626121Z    Compiling heck v0.5.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:40.4561227Z    Compiling derive_more v2.1.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:40.5434453Z    Compiling ipnet v2.12.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:40.5742379Z    Compiling fnv v1.0.7
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:40.6188172Z    Compiling tower-service v0.3.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:40.6189556Z    Compiling h2 v0.4.21
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:40.7100731Z    Compiling want v0.3.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:40.8545342Z    Compiling rand v0.10.4
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:41.2701225Z    Compiling idna v1.1.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:42.3649816Z    Compiling form_urlencoded v1.2.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:42.4420744Z    Compiling spez v0.1.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:42.5253157Z    Compiling n0-error-macros v1.0.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:42.8431495Z    Compiling bitflags v2.13.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:43.0859385Z    Compiling httpdate v1.0.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:43.3462616Z    Compiling base64 v0.23.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:43.5378624Z    Compiling base64ct v1.8.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:43.8396051Z    Compiling fastrand v2.5.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:43.8674581Z    Compiling autocfg v1.5.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:44.0813936Z    Compiling pem-rfc7468 v1.0.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:44.2990904Z    Compiling num-traits v0.2.19
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:44.5173316Z    Compiling n0-error v1.0.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:44.5174793Z    Compiling url v2.5.9
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:45.1997180Z    Compiling hyper v1.13.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:45.6775632Z    Compiling block-buffer v0.12.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:45.8036514Z    Compiling crypto-common v0.2.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:47.2480275Z    Compiling n0-future v0.3.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:47.4747206Z    Compiling pin-project-internal v1.2.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:47.5307244Z    Compiling windows-interface v0.59.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:47.7762801Z    Compiling windows-implement v0.60.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:48.3086276Z    Compiling spin v0.10.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:48.4043159Z    Compiling cordyceps v0.3.5
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:48.5150304Z    Compiling diatomic-waker v0.2.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:48.6597297Z    Compiling parking v2.2.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:48.6634979Z    Compiling semver v1.0.28
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:48.7816466Z    Compiling fixedbitset v0.5.9
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:48.7986417Z    Compiling pin-project v1.2.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:48.8731107Z    Compiling futures-lite v2.6.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:49.0062082Z    Compiling futures-buffered v0.2.14
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:49.0933563Z    Compiling rustc_version v0.4.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:49.3377259Z    Compiling windows-core v0.62.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:49.3946014Z    Compiling digest v0.11.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:49.4007551Z    Compiling hyper-util v0.1.21
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:49.6778451Z    Compiling der v0.8.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:49.7202161Z    Compiling inout v0.1.4
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:49.8464227Z    Compiling cpufeatures v0.2.17
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:49.9390477Z    Compiling serde_json v1.0.154
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:50.1317176Z    Compiling winnow v1.0.5
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:51.2663225Z    Compiling spki v0.8.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:51.4623823Z    Compiling toml_parser v1.1.7+spec-1.1.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:51.4778839Z    Compiling cipher v0.4.4
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:51.6849048Z    Compiling curve25519-dalek v5.1.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:51.7842079Z    Compiling tokio-rustls v0.26.6
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:51.9949114Z    Compiling http-body-util v0.1.5
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:52.0478794Z    Compiling universal-hash v0.5.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:52.1293427Z    Compiling futures-executor v0.3.34
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:52.1669825Z    Compiling noq-udp v1.5.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:52.2704303Z    Compiling sync_wrapper v1.0.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:52.3405461Z    Compiling opaque-debug v0.3.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:52.3847272Z    Compiling base16ct v1.0.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:52.4183411Z    Compiling tower-layer v0.3.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:52.4319637Z    Compiling toml_datetime v1.1.3+spec-1.1.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:52.4949982Z    Compiling widestring v1.2.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:52.5279635Z    Compiling portable-atomic v1.15.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:52.5716179Z    Compiling tower v0.5.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:52.6700171Z    Compiling toml_edit v0.25.21+spec-1.1.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:53.1020512Z    Compiling serdect v0.4.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:53.1499249Z    Compiling polyval v0.6.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:53.2386647Z    Compiling chrono v0.4.45
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:53.3539960Z    Compiling futures v0.3.34
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:53.9581293Z    Compiling pkcs8 v0.11.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:53.9832673Z    Compiling sha2 v0.11.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:54.4129533Z    Compiling signature v3.0.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:54.5223227Z    Compiling curve25519-dalek-derive v0.1.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:54.8622533Z    Compiling slotmap v1.1.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:54.9499295Z    Compiling windows-threading v0.2.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:55.0321114Z    Compiling ipconfig v0.3.4
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:55.0630050Z    Compiling data-encoding v2.11.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:55.1275728Z    Compiling windows_x86_64_msvc v0.48.5
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:55.1425827Z    Compiling zerocopy v0.8.63
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:55.2034473Z    Compiling tinyvec v1.13.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:55.3302268Z    Compiling rustc-hash v2.1.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:55.6170871Z    Compiling windows-future v0.3.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:55.6315405Z    Compiling ed25519 v3.0.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:55.9698172Z    Compiling proc-macro-crate v3.5.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:56.0883176Z    Compiling data-encoding-macro-internal v0.1.19
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:56.3934042Z    Compiling ghash v0.5.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:56.5254388Z    Compiling tower-http v0.6.11
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:56.9950583Z    Compiling hyper-rustls v0.27.10
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:57.0102347Z    Compiling aes v0.8.4
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:57.0273173Z    Compiling ctr v0.9.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:57.1687954Z    Compiling windows-numerics v0.3.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:57.3020363Z    Compiling windows-collections v0.3.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:57.3618305Z    Compiling rustls-platform-verifier v0.7.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:57.4402284Z    Compiling constant_time_eq v0.6.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:57.6440646Z    Compiling aead v0.5.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:57.7424216Z    Compiling windows-registry v0.6.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:57.7424813Z    Compiling ahash v0.8.12
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:57.7425224Z    Compiling netdev v0.47.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:57.9152091Z    Compiling n0-dns-resolver v0.1.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:58.1281913Z    Compiling windows v0.62.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:58.1600793Z    Compiling aes-gcm v0.10.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:58.2641517Z    Compiling data-encoding-macro v0.1.21
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:58.3206047Z    Compiling reqwest v0.13.5
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:58.3493677Z    Compiling ed25519-dalek v3.0.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:58.7123750Z    Compiling num_enum_derive v0.7.6
+build	Test (windows runner, embedded python included)	2026-12-01T19:38:59.8208785Z    Compiling simple-dns v0.13.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:03.0542465Z    Compiling strum_macros v0.28.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:04.1618729Z    Compiling iroh-metrics-derive v1.0.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:04.7656249Z    Compiling webpki-roots v1.0.12
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:04.8665106Z    Compiling lru v0.18.5
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:05.0166582Z    Compiling rand_pcg v0.10.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:05.1478162Z    Compiling noq v1.5.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:05.4168347Z    Compiling netwatch v0.20.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:05.4593327Z    Compiling iroh-dns v1.5.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:05.7337359Z    Compiling blake3 v1.8.8
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:05.7376558Z    Compiling enum-assoc v1.4.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:06.0547193Z    Compiling lru-slab v0.1.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:06.1483874Z    Compiling mac-addr v0.3.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:06.3284767Z    Compiling sorted-index-buffer v0.2.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:06.4539395Z    Compiling ryu v1.0.23
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:06.5098333Z    Compiling ref-cast v1.0.27
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:06.6362237Z    Compiling pkg-config v0.3.34
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:06.7666052Z    Compiling xml-rs v0.8.29
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:07.1767056Z    Compiling identity-hash v0.1.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:07.2741471Z    Compiling vcpkg v0.2.15
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:07.2869529Z    Compiling noq-proto v1.5.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:08.0017673Z    Compiling libsqlite3-sys v0.30.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:08.4289508Z    Compiling xmltree v0.10.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:08.5308323Z    Compiling iroh-metrics v1.0.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:08.6042932Z    Compiling wmi v0.18.4
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:10.6691681Z    Compiling strum v0.28.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:10.9309862Z    Compiling windows-targets v0.48.5
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:10.9566697Z    Compiling num_enum v0.7.6
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:11.0334915Z    Compiling n0-watcher v1.0.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:11.2959944Z    Compiling iroh-base v1.5.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:11.7918107Z    Compiling arc-swap v1.9.5
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:12.0008306Z    Compiling cobs v0.3.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:12.0824919Z    Compiling tokio-stream v0.1.19
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:12.1647832Z    Compiling iroh-relay v1.5.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:12.6355863Z    Compiling ref-cast-impl v1.0.27
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:12.6548632Z    Compiling postcard-derive v0.2.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:13.1140021Z    Compiling serde_derive_internals v0.30.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:13.1510114Z    Compiling simdutf8 v0.1.5
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:13.4295938Z    Compiling crc32fast v1.5.6
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:13.6524153Z    Compiling base64 v0.22.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:14.1283160Z    Compiling sha1_smol v1.0.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:14.1481071Z    Compiling anyhow v1.0.104
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:14.1923056Z    Compiling arrayvec v0.7.9
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:14.3499124Z    Compiling tokio-websockets v0.13.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:14.4749807Z    Compiling schemars_derive v1.2.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:15.1347935Z    Compiling postcard v1.2.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:18.9492550Z    Compiling windows-sys v0.48.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:19.1468547Z    Compiling hashbrown v0.14.5
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:19.7423338Z    Compiling igd-next v0.18.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:20.7241657Z    Compiling lru v0.19.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:20.9895105Z    Compiling toml_datetime v0.6.11
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:21.2626836Z    Compiling serde_spanned v0.6.9
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:21.3648108Z    Compiling iroh v1.5.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:21.6029704Z    Compiling serde_bytes v0.11.19
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:21.8205702Z    Compiling dyn-clone v1.0.20
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:21.8858929Z    Compiling simd-adler32 v0.3.10
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:21.9304972Z    Compiling winnow v0.7.15
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:22.0902888Z    Compiling seize v0.5.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:22.5185484Z    Compiling toml_write v0.1.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:22.6984603Z    Compiling cmov v0.5.4
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:22.7226124Z    Compiling target-lexicon v0.13.6
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:22.8828868Z    Compiling adler2 v2.0.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:22.9854299Z    Compiling option-ext v0.2.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:23.0474263Z    Compiling dirs-sys v0.4.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:23.1688359Z    Compiling miniz_oxide v0.9.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:23.2389657Z    Compiling ctutils v0.4.8
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:23.6977647Z    Compiling papaya v0.2.5
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:24.0247903Z    Compiling toml_edit v0.22.27
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:24.0874790Z    Compiling schemars v1.2.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:26.4342856Z    Compiling portmapper v0.20.2
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:26.6186355Z    Compiling hashlink v0.9.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:27.6614689Z    Compiling backon v1.6.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:28.1009900Z    Compiling fallible-iterator v0.3.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:28.5981355Z    Compiling windows_x86_64_msvc v0.52.6
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:28.9171664Z    Compiling fallible-streaming-iterator v0.1.9
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:28.9957706Z    Compiling flate2 v1.1.11
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:29.1010561Z    Compiling rusqlite v0.32.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:29.5209370Z    Compiling toml v0.8.23
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:30.0269737Z    Compiling dirs v5.0.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:30.0831362Z    Compiling async-trait v0.1.92
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:30.5163532Z    Compiling hmac-sha256 v1.1.15
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:30.7112315Z    Compiling pyo3-build-config v0.30.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:30.8685079Z    Compiling windows-targets v0.52.6
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:30.9331916Z    Compiling windows-sys v0.59.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:31.5633534Z    Compiling ident_case v1.0.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:31.6394218Z    Compiling strsim v0.11.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:31.7847497Z    Compiling pyo3-ffi v0.30.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:31.9565491Z    Compiling darling_core v0.24.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:32.5461393Z    Compiling pyo3-macros-backend v0.30.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:33.7817704Z    Compiling pyo3 v0.30.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:34.0052792Z    Compiling unicode-general-category v1.1.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:35.8379020Z    Compiling darling_macro v0.24.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:36.3108252Z    Compiling darling v0.24.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:36.3540303Z    Compiling rmcp v3.11.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:36.6250096Z    Compiling rmcp-macros v3.11.0
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:37.7151364Z    Compiling unicode-normalization v0.1.26
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:37.7553149Z    Compiling windows-service v0.8.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:38.3074560Z    Compiling uuid v1.29.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:38.8274140Z    Compiling scheduler v0.1.0 (D:\a\fleetd\fleetd\crates\scheduler)
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:38.9508660Z    Compiling pastey v0.2.3
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:39.1171270Z    Compiling tray v0.1.0 (D:\a\fleetd\fleetd\crates\tray)
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:39.7477922Z    Compiling fleetd v0.1.0 (D:\a\fleetd\fleetd)
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:40.1303013Z    Compiling service v0.1.0 (D:\a\fleetd\fleetd\crates\service)
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:40.1998143Z warning: unused `Result` that must be used
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:40.2017963Z   --> crates\service\src\scm_service.rs:34:5
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:40.2180420Z    |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:40.2275876Z 34 |     SERVE_ENTRY.set(serve);
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:40.2316015Z    |     ^^^^^^^^^^^^^^^^^^^^^^
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:40.2339745Z    |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:40.2415351Z    = note: this `Result` may be an `Err` variant, which should be handled
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:40.2417523Z    = note: `#[warn(unused_must_use)]` (part of `#[warn(unused)]`) on by default
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:40.2418759Z help: use `let _ = ...` to ignore the resulting value
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:40.2420457Z    |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:40.2421372Z 34 |     let _ = SERVE_ENTRY.set(serve);
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:40.2529869Z    |     +++++++
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:40.2611466Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:40.7138072Z warning: `service` (lib) generated 1 warning
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:41.1583278Z    Compiling pyo3-macros v0.30.1
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.1757313Z    Compiling fleetd-core v0.1.0 (D:\a\fleetd\fleetd\crates\core)
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.3642378Z warning: unused import: `AgentKind`
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.3642840Z  --> crates\core\src\dispatcher.rs:8:31
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.3643106Z   |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.3643777Z 8 | use crate::agent::{agent_for, AgentKind, Delivery};
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.3644143Z   |                               ^^^^^^^^^
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.3644399Z   |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.3644752Z   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.3645024Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.3645216Z warning: unused imports: `Context` and `Result`
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.3645599Z   --> crates\core\src\executor.rs:16:14
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.3645842Z    |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.3646119Z 16 | use anyhow::{Context, Result};
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.3646446Z    |              ^^^^^^^  ^^^^^^
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.3646619Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.3802284Z warning: unused import: `serde::Serialize`
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.3802922Z  --> crates\core\src\verdict.rs:5:5
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.3803310Z   |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.3803712Z 5 | use serde::Serialize;
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.3804147Z   |     ^^^^^^^^^^^^^^^^
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.3804379Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.3804627Z warning: unused import: `Context`
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.3805095Z   --> crates\core\src\workdir.rs:10:14
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.3805469Z    |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.3805882Z 10 | use anyhow::{Context, Result};
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.3806350Z    |              ^^^^^^^
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.3806586Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.8698248Z warning: variable `timed_out` is assigned to, but never used
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.8699003Z    --> crates\core\src\hostexec.rs:344:9
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.8699443Z     |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.8699923Z 344 |     let mut timed_out = false;
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.8700444Z     |         ^^^^^^^^^^^^^
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.8700824Z     |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.8701230Z     = note: consider using `_timed_out` instead
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.8701923Z     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.8702364Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.8702760Z warning: value assigned to `timed_out` is never read
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.8703473Z    --> crates\core\src\hostexec.rs:360:21
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.8703837Z     |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.8704172Z 360 |                     timed_out = true;
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.8704841Z     |                     ^^^^^^^^^^^^^^^^
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.8705083Z     |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.8705363Z     = help: maybe it is overwritten before being read?
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.8705815Z     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:53.8706073Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:54.1553799Z warning: unused variable: `attempt`
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:54.1554284Z   --> crates\core\src\singleinstance.rs:19:9
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:54.1554569Z    |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:54.1554800Z 19 |     for attempt in 0..2 {
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:54.1555268Z    |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_attempt`
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:54.1555912Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:54.5660583Z    Compiling store v0.1.0 (D:\a\fleetd\fleetd\crates\store)
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:54.5661556Z    Compiling vault v0.1.0 (D:\a\fleetd\fleetd\crates\vault)
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:54.7285600Z warning: unused import: `self`
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:54.7404258Z  --> crates\store\src\dispatch_io.rs:5:26
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:54.7462625Z   |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:54.7486301Z 5 | use fleetd_core::agent::{self, agent_for};
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:54.7551895Z   |                          ^^^^
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:54.7553228Z   |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:54.7554179Z   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:54.7555653Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:54.7618256Z warning: unused import: `task_text`
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:54.7741279Z  --> crates\store\src\dispatch_io.rs:6:60
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:54.7797678Z   |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:54.7826312Z 6 | use fleetd_core::dispatcher::{decide, execute, gates_pass, task_text, Decision};
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:54.7926411Z   |                                                            ^^^^^^^^^
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:54.7927791Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:55.2534373Z warning: unused variable: `s`
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:55.2534970Z    --> crates\store\src\queue.rs:740:14
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:55.2535319Z     |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:55.2535674Z 740 |         Some(s) => (
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:55.2536291Z     |              ^ help: if this is intentional, prefix it with an underscore: `_s`
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:55.2537169Z     |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:55.2537765Z     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:55.2538239Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:55.3268677Z warning: function `push_args` is never used
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:55.3349341Z   --> crates\store\src\notify.rs:30:4
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:55.3368815Z    |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:55.3548224Z 30 | fn push_args(host: &str, ts: i64) -> Vec<String> {
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:55.3586205Z    |    ^^^^^^^^^
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:55.3618871Z    |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:55.3620486Z    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:55.3621290Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:55.5966907Z    Compiling register v0.1.0 (D:\a\fleetd\fleetd\crates\register)
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:55.8563355Z    Compiling relay v0.1.0 (D:\a\fleetd\fleetd\crates\relay)
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:56.1451683Z    Compiling report v0.1.0 (D:\a\fleetd\fleetd\crates\report)
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:56.6630230Z    Compiling probe v0.1.0 (D:\a\fleetd\fleetd\crates\probe)
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:56.8116292Z warning: unused import: `crate::presence`
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:56.8117965Z   --> crates\scheduler\src\attach.rs:16:5
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:56.8129202Z    |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:56.8162090Z 16 | use crate::presence;
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:56.8445223Z    |     ^^^^^^^^^^^^^^^
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:56.8483980Z    |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:56.8769858Z    = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:56.8788565Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:56.8807517Z warning: unused import: `std::os::windows::io::FromRawHandle`
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:56.8858530Z     --> crates\scheduler\src\events.rs:1214:9
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:56.9099133Z      |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:56.9118305Z 1214 |     use std::os::windows::io::FromRawHandle;
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:56.9137813Z      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:56.9177920Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:56.9418936Z warning: unused imports: `GENERIC_READ` and `GENERIC_WRITE`
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:56.9436686Z     --> crates\scheduler\src\events.rs:1216:44
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:56.9438324Z      |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:56.9439561Z 1216 |         CloseHandle, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:56.9455859Z      |                                            ^^^^^^^^^^^^  ^^^^^^^^^^^^^
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:56.9495264Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:56.9741338Z warning: unused imports: `ReadFile` and `WriteFile`
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:56.9774591Z     --> crates\scheduler\src\events.rs:1221:9
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:56.9775135Z      |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:56.9814239Z 1221 |         ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE,
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.0072917Z      |         ^^^^^^^^  ^^^^^^^^^
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.0090172Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.0111578Z warning: unused import: `windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX`
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.0152105Z     --> crates\scheduler\src\events.rs:1342:9
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.0389701Z      |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.0429394Z 1342 |     use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.0448993Z      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.0489316Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.0699337Z warning: unused import: `bail`
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.0701226Z   --> crates\scheduler\src\loadwatch.rs:14:14
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.0702143Z    |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.0707557Z 14 | use anyhow::{bail, Context, Result};
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.0755724Z    |              ^^^^
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.0756838Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.0757617Z warning: unused import: `std::path::PathBuf`
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.0767608Z    --> crates\scheduler\src\pyhost.rs:183:9
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.1026199Z     |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.1086530Z 183 |     use std::path::PathBuf;
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.1091068Z     |         ^^^^^^^^^^^^^^^^^^
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.1346491Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.1365087Z warning: unused import: `bail`
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.1407354Z   --> crates\scheduler\src\scheduler.rs:12:14
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.1443394Z    |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.1685356Z 12 | use anyhow::{bail, Context, Result};
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.1763878Z    |              ^^^^
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.1862146Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.1866917Z warning: unused imports: `DateTime`, `Datelike`, `Local`, and `Timelike`
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.1870556Z   --> crates\scheduler\src\scheduler.rs:13:14
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.2019746Z    |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.2022216Z 13 | use chrono::{DateTime, Datelike, Local, Timelike};
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.2198035Z    |              ^^^^^^^^  ^^^^^^^^  ^^^^^  ^^^^^^^^
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.2357673Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.2400208Z warning: unused import: `Context`
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.2527425Z   --> crates\scheduler\src\watch.rs:20:14
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.2667198Z    |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.2686694Z 20 | use anyhow::{Context, Result};
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.2735031Z    |              ^^^^^^^
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.2855564Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.4833178Z warning: `fleetd-core` (lib) generated 7 warnings (run `cargo fix --lib -p fleetd-core` to apply 5 suggestions)
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.4836925Z    Compiling agent v0.1.0 (D:\a\fleetd\fleetd\crates\agent)
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.6214873Z warning: unused variable: `repo`
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.6291127Z    --> crates\agent\src\agent_loop.rs:168:34
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.6333606Z     |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.6519623Z 168 |             Some((id, task_text, repo)) => {
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.6521628Z     |                                  ^^^^ help: if this is intentional, prefix it with an underscore: `_repo`
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.6522622Z     |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.6524389Z     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.6532358Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.9076293Z warning: `store` (lib) generated 4 warnings (run `cargo fix --lib -p store` to apply 3 suggestions)
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:57.9151174Z warning: `agent` (lib) generated 1 warning (run `cargo fix --lib -p agent` to apply 1 suggestion)
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1402200Z warning: trait `PeerAddr` is more private than the item `handle_stream`
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1402937Z    --> crates\scheduler\src\events.rs:254:1
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1403316Z     |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1403766Z 254 | / pub fn handle_stream<S: Read + Write + PeerAddr>(
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1404343Z 255 | |     stream: &mut S,
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1404874Z 256 | |     relay_token: Option<&str>,
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1405403Z 257 | | ) -> Result<()> {
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1406127Z     | |_______________^ function `handle_stream` is reachable at visibility `pub`
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1406671Z     |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1409044Z note: but trait `PeerAddr` is only usable at visibility `pub(crate)`
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1409685Z    --> crates\scheduler\src\events.rs:157:1
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1410088Z     |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1410433Z 157 | pub(crate) trait PeerAddr {
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1410854Z     | ^^^^^^^^^^^^^^^^^^^^^^^^^
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1411311Z     = note: `#[warn(private_bounds)]` on by default
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1411615Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1579732Z warning: constant `SOL_SOCKET` is never used
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1580888Z   --> crates\scheduler\src\afunix_win.rs:18:7
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1581406Z    |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1581890Z 18 | const SOL_SOCKET: i32 = 0xFFFF;
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1582437Z    |       ^^^^^^^^^^
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1582863Z    |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1583794Z    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1584279Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1584638Z warning: constant `SO_RCVTIMEO` is never used
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1585234Z   --> crates\scheduler\src\afunix_win.rs:19:7
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1585694Z    |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1586140Z 19 | const SO_RCVTIMEO: i32 = 0x1006;
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1586646Z    |       ^^^^^^^^^^^
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1586967Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1587353Z warning: struct `PrefixStream` is never constructed
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1587991Z     --> crates\scheduler\src\events.rs:1053:8
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1612912Z      |
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1614134Z 1053 | struct PrefixStream<S> {
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1614938Z      |        ^^^^^^^^^^^^
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.1669447Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:39:58.7356499Z    Compiling mcp v0.1.0 (D:\a\fleetd\fleetd\crates\mcp)
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:03.0219462Z warning: `scheduler` (lib) generated 14 warnings (run `cargo fix --lib -p scheduler` to apply 10 suggestions)
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.4301628Z warning: unused import: `summary`
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.4302203Z   --> src\main.rs:15:26
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.4302567Z    |
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.4303159Z 15 | use report::{fleet_view, summary};
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.4303666Z    |                          ^^^^^^^
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.4304072Z    |
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.4304605Z    = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.4305073Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.4305278Z warning: unused import: `pyhost`
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.4305685Z   --> src\main.rs:18:45
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.4306003Z    |
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.4306483Z 18 | use scheduler::{events, headless, presence, pyhost};
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.4307050Z    |                                             ^^^^^^
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.4307320Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.4307571Z warning: unused import: `service as svc`
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.4308007Z   --> src\main.rs:29:5
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.4308315Z    |
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.4308632Z 29 | use service as svc;
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.4309044Z    |     ^^^^^^^^^^^^^^
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.4309275Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.6994433Z error[E0425]: cannot find function `set_mode` in this scope
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.6995136Z     --> src\main.rs:4531:9
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.6995468Z      |
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.6995851Z 4531 |         set_mode(&file, 0o600);
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.6996421Z      |         ^^^^^^^^ not found in this scope
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.6996742Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.6997069Z error[E0425]: cannot find function `set_mode` in this scope
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.6997575Z     --> src\main.rs:4565:9
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.6997901Z      |
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.6998248Z 4565 |         set_mode(&file, 0o644);
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.6998763Z      |         ^^^^^^^^ not found in this scope
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.6999058Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.6999365Z error[E0425]: cannot find function `set_mode` in this scope
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.6999858Z     --> src\main.rs:4569:9
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.7000203Z      |
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.7000553Z 4569 |         set_mode(&file, 0o600);
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.7001061Z      |         ^^^^^^^^ not found in this scope
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:04.7001719Z 
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:05.0310331Z For more information about this error, try `rustc --explain E0425`.
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:05.0468457Z warning: `fleetd` (bin "fleetd" test) generated 3 warnings
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:05.0469336Z error: could not compile `fleetd` (bin "fleetd" test) due to 3 previous errors; 3 warnings emitted
+build	Test (windows runner, embedded python included)	2026-12-01T19:40:05.0847358Z ##[error]Process completed with exit code 101.

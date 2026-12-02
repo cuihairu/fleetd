@@ -1,0 +1,8 @@
+2026-12-01T19:40:04.6994433Z error[E0425]: cannot find function `set_mode` in this scope
+2026-12-01T19:40:04.6995851Z 4531 |         set_mode(&file, 0o600);
+2026-12-01T19:40:04.6997069Z error[E0425]: cannot find function `set_mode` in this scope
+2026-12-01T19:40:04.6998248Z 4565 |         set_mode(&file, 0o644);
+2026-12-01T19:40:04.6999365Z error[E0425]: cannot find function `set_mode` in this scope
+2026-12-01T19:40:04.7000553Z 4569 |         set_mode(&file, 0o600);
+2026-12-01T19:40:05.0469336Z error: could not compile `fleetd` (bin "fleetd" test) due to 3 previous errors; 3 warnings emitted
+2026-12-01T19:40:05.0847358Z ##[error]Process completed with exit code 101.
