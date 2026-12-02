@@ -1125,6 +1125,41 @@ fn host_os(host: &str) -> String {
         .unwrap_or_else(|| "linux".into())
 }
 
+/// PM-001 runner: one command on one host. Same convention as
+/// mcp::tools::run_on — "local" is direct, others go over ssh (BatchMode,
+/// 8s connect). Windows hosts land in cmd.exe, so commands must be
+/// cmd-compatible or self-contained PowerShell (EncodedCommand payloads).
+fn run_pkgmgr_cmd(host: &str, cmd: &str) -> Result<String, String> {
+    let out = if host == "local" {
+        Command::new("bash").args(["-c", cmd]).output()
+    } else {
+        Command::new("ssh")
+            .args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", host])
+            .arg(cmd)
+            .output()
+    }
+    .map_err(|e| e.to_string())?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    if !out.status.success() {
+        return Err(text.chars().rev().take(300).collect::<String>().chars().rev().collect());
+    }
+    Ok(text)
+}
+
+fn truncate(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(n - 1).collect();
+        out.push('…');
+        out
+    }
+}
+
 /// TOOLS-CONFIG-001: push the agent's fleet.toml config onto the host
 /// right after a proven install. Section absent = silent skip (the
 /// install still succeeded); the summary masks credential-looking keys
@@ -3549,6 +3584,99 @@ fn main() -> Result<()> {
             _ => {
                 println!(
                     "usage: fleetd tools list | tools install <agent> [--host <alias>] | tools configure <claude|codex> [--host <alias>]"
+                );
+            }
+        },
+        // --- package-manager plane (PM-001): detect / source report /
+        // mirror switch with backup+restore. Reads and writes CONFIG only. ---
+        Some("pkgmgr") => match args.get(2).map(String::as_str) {
+            Some("detect") => {
+                let host = args
+                    .iter()
+                    .position(|a| a == "--host")
+                    .and_then(|i| args.get(i + 1))
+                    .map(String::as_str)
+                    .unwrap_or("local");
+                let os = host_os(host);
+                let fresh = args.iter().any(|a| a == "--fresh");
+                let mgrs = if fresh {
+                    pkgmgr::detect(&os, |cmd| run_pkgmgr_cmd(host, cmd)).map_err(anyhow::Error::msg)?
+                } else {
+                    // probe-face reuse: the discovery sweep already stores
+                    // pkg:* facts as resource rows; detection reads them
+                    // (zero remote traffic). Refresh with resources probe.
+                    let c = Connection::open(ledger::db_path())?;
+                    let rows = resources::query(&c, Some(resources::ResourceKind::Tool), Some(host))?;
+                    let pkg_rows: Vec<(String, String)> = rows
+                        .iter()
+                        .filter(|r| r.name.starts_with("pkg:"))
+                        .map(|r| (r.name.clone(), r.detail.clone()))
+                        .collect();
+                    pkgmgr::detect::from_rows(&os, &pkg_rows)
+                };
+                println!("{} (os={os}):", if fresh { "detected fresh" } else { "detected (probe cache)" });
+                for m in &mgrs {
+                    println!(
+                        "  {:<9} {:<24} {}",
+                        m.name,
+                        if m.present { &m.version } else { "not installed" },
+                        if m.present { "present" } else { "missing" }
+                    );
+                }
+            }
+            Some("sources") => {
+                let host = args
+                    .iter()
+                    .position(|a| a == "--host")
+                    .and_then(|i| args.get(i + 1))
+                    .map(String::as_str)
+                    .unwrap_or("local");
+                let os = host_os(host);
+                let record = args.iter().any(|a| a == "--record");
+                let reports = pkgmgr::detect_and_report(&os, |cmd| run_pkgmgr_cmd(host, cmd)).map_err(anyhow::Error::msg)?;
+                println!("pkg sources on {host} (os={os}):");
+                println!("  {:<9} {:<50} {:<8} {}", "mgr", "current_source", "mirror", "latency_ms");
+                for r in &reports {
+                    println!(
+                        "  {:<9} {:<50} {:<8} {}",
+                        r.mgr,
+                        truncate(&r.current_source, 50),
+                        if r.is_mirror { "yes" } else { "no" },
+                        match r.latency_ms {
+                            Some(ms) => ms.to_string(),
+                            None => "-".into(),
+                        }
+                    );
+                }
+                if record {
+                    let c = Connection::open(ledger::db_path())?;
+                    let n = pkgmgr::setsource::record(&c, host, &reports)?;
+                    println!("recorded {n} pkg_source rows into resources");
+                }
+            }
+            Some("set-source") => {
+                let host = args
+                    .iter()
+                    .position(|a| a == "--host")
+                    .and_then(|i| args.get(i + 1))
+                    .map(String::as_str)
+                    .unwrap_or("local");
+                let os = host_os(host);
+                let restore = args.iter().any(|a| a == "--restore");
+                let mgr = args.get(3).context(
+                    "usage: fleetd pkgmgr set-source <host> <mgr> <mirror> | set-source <host> <mgr> --restore",
+                )?;
+                let summary = if restore {
+                    pkgmgr::setsource::apply_restore(&os, mgr, |cmd| run_pkgmgr_cmd(host, cmd)).map_err(anyhow::Error::msg)?
+                } else {
+                    let mirror = args.get(4).context("mirror name required (e.g. npmmirror, tsinghua, rsproxy); use --restore to roll back")?;
+                    pkgmgr::setsource::apply_set_source(&os, mgr, mirror, |cmd| run_pkgmgr_cmd(host, cmd)).map_err(anyhow::Error::msg)?
+                };
+                println!("SET: {summary}");
+            }
+            _ => {
+                println!(
+                    "usage: fleetd pkgmgr detect [--host <alias>] [--fresh] | pkgmgr sources [--host <alias>] [--record] | pkgmgr set-source <host> <mgr> <mirror> | pkgmgr set-source <host> <mgr> --restore"
                 );
             }
         },

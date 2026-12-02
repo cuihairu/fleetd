@@ -25,6 +25,11 @@ pub enum ResourceKind {
     /// the PVE node with its VM/LXC counts. vm:pve is the only VM provider
     /// (user decision 2026-11-28: vagrant/openstack rejected).
     Vm,
+    /// A package-manager source report (PM-001, 2026-12-03): one row per
+    /// (host, manager); detail is the JSON of pkgmgr::PkgSource
+    /// {current_source, is_mirror, latency_ms}. Surfaced via /v1/resources
+    /// rows so any face (CLI list, board) reads it without new plumbing.
+    PkgSource,
 }
 
 impl ResourceKind {
@@ -34,6 +39,7 @@ impl ResourceKind {
             ResourceKind::Tool => "tool",
             ResourceKind::Device => "device",
             ResourceKind::Vm => "vm",
+            ResourceKind::PkgSource => "pkg_source",
         }
     }
     pub fn from_str(s: &str) -> Option<ResourceKind> {
@@ -42,6 +48,7 @@ impl ResourceKind {
             "tool" => Some(ResourceKind::Tool),
             "device" => Some(ResourceKind::Device),
             "vm" => Some(ResourceKind::Vm),
+            "pkg_source" => Some(ResourceKind::PkgSource),
             _ => None,
         }
     }

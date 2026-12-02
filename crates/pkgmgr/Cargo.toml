@@ -1,0 +1,14 @@
+[package]
+name = "pkgmgr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "fleetd package-manager plane: detect, source report, mirror switching (PM-001)"
+
+[dependencies]
+store = { path = "../store" }
+fleetd-core = { path = "../core" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true

@@ -270,37 +270,13 @@ pub fn configure_cmd(os: &str, path: &str, body: &str) -> String {
 }
 
 fn utf16le_base64(s: &str) -> String {
-    let mut bytes = Vec::with_capacity(s.len() * 2);
-    for u in s.encode_utf16() {
-        bytes.extend_from_slice(&u.to_le_bytes());
-    }
-    base64_encode(&bytes)
+    fleetd_core::b64::utf16le_base64(s)
 }
 
-/// Standard RFC 4648 base64 with padding. (No base64 crate in this
-/// crate's tree; the impl is pinned by the RFC test vectors below.)
+/// Standard RFC 4648 base64 with padding — shared impl in fleetd_core::b64
+/// (single implementation for tools config push and pkgmgr config writes).
 fn base64_encode(data: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(T[(n >> 18) as usize & 63] as char);
-        out.push(T[(n >> 12) as usize & 63] as char);
-        if chunk.len() > 1 {
-            out.push(T[(n >> 6) as usize & 63] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(T[n as usize & 63] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
+    fleetd_core::b64::base64(data)
 }
 
 /// Credential-looking key (TOOLS-CONFIG-001): anything whose name hints
