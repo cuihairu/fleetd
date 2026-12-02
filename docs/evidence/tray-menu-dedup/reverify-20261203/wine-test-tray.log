@@ -1,0 +1,23 @@
+# wine64 reverify at 2517562, 2026-12-03T06:49:20+08:00
+0078:err:winediag:nodrv_CreateWindow Application tried to create a window, but no driver could be loaded.
+0078:err:winediag:nodrv_CreateWindow L"The explorer process failed to start."
+0078:err:systray:initialize_systray Could not create tray window
+
+running 13 tests
+test board::tests::board_url_bare_root_no_params ... ok
+test board::tests::flagship_comes_from_env_then_conf_then_loopback ... ok
+test board::tests::dashboard_conf_override_parses_and_rejects_junk ... ok
+test menu::tests::board_row_is_the_flagship_board ... ok
+test menu::tests::menu_is_status_board_quit_only ... ok
+test tray::tests::board_lines_renders_all_sections ... ok
+test tray::tests::all_frames_present_and_distinct ... ok
+test tray::tests::board_lines_garbage_reads_as_disconnected ... ok
+test tray::tests::cadence_speeds_up_with_load_and_clamps ... ok
+test tray::tests::build_menu_renders_the_pure_plan ... ok
+test tray::tests::socket_path_follows_the_programdata_rule ... ok
+test tray::tests::frames_are_wood_colored ... ok
+test tray::tests::status_json_contract_is_pinned ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+exit=0

@@ -1,0 +1,13 @@
+   Compiling windows_x86_64_gnu v0.52.6
+   Compiling serde_core v1.0.229
+   Compiling serde_json v1.0.154
+   Compiling memchr v2.8.3
+   Compiling itoa v1.0.19
+   Compiling zmij v1.0.23
+   Compiling windows-targets v0.52.6
+   Compiling windows-sys v0.59.0
+   Compiling tray v0.1.0 (/home/cui/workspaces/fleetd/crates/tray)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.89s
+  Executable unittests src/lib.rs (target/x86_64-pc-windows-gnu/debug/build/tray/79605033b4909c52/out/fleetd_tray_lib-79605033b4909c52.exe)
+  Executable unittests src/main.rs (target/x86_64-pc-windows-gnu/debug/build/tray/d9e2fe2b37191d56/out/tray-d9e2fe2b37191d56.exe)
+build rc=0
