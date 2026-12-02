@@ -1,0 +1,52 @@
+# CONFIG-PATH-MIGRATE re-verification (2026-12-03)
+
+## 1. commits reachable from main (already pushed)
+f78629b docs: add config path migration evidence, log it in todo
+c27a052 config: move default paths out of ~/.hermes with a legacy fallback
+c27a052: ancestor of origin/main
+f78629b: ancestor of origin/main
+
+## 2. config files on disk
+-rw-rw-r-- 1 cui cui 3526 Dec  3 06:37 /home/cui/.fleetd/fleet.toml
+-rw-rw-r-- 1 cui cui 1764 Dec  1 14:01 /home/cui/.hermes/fleet.toml
+stub backup kept:
+-rw-rw-r-- 1 cui cui 150 Nov 26 16:54 /home/cui/.fleetd/fleet.toml.stub.bak
+
+## 3. fleetd host hosts (fresh, running binary fleetd 0.1.0+geea662d)
+[config] /home/cui/.fleetd/fleet.toml
+NAME           SSH          OS       WORKDIR                      SCRATCH
+coding         coding       linux    /home/cui/workspaces         /tmp/fleetd
+imac           imac         windows  C:\Users\cui\workspaces      C:\Users\cui\fleetd
+dev            dev          linux    /root/workspaces             /tmp/fleetd
+work-runner    work-runner  linux    /home/cui/workspaces         /tmp/fleetd
+cuihaitao      cuihaitao    windows  C:\Users\admin\workspaces    C:\Users\admin\.fleetd
+openclaw       openclaw     windows  C:\Users\cui\workspaces      C:\Users\cui\fleetd
+istoreos       istoreos     linux    /root/workspaces             /tmp/fleetd
+
+## 4. remote face
+[config] /home/cui/.fleetd/fleet.toml
+[host] exit 0 in 547ms
+iroh-path-migrate-recheck
+
+## 5. iroh pin still resolved
+openclaw         a07ceb03e98e0d828053b11d660fd0c1a8c4b05de2983ccd9d9c399ecb7f7c01 direct  
+
+## 6. serve journal (Dec 1 restart, new path taken)
+Dec 01 16:49:05 coding fleetd[1970806]: fleetd serve: config /home/cui/.fleetd/fleet.toml
+Dec 01 16:49:05 coding fleetd[1970806]: fleetd iroh face: 1 pinned peer(s) from config/env
+Dec 01 16:49:05 coding fleetd[1970806]: fleetd event endpoint: http://0.0.0.0:3790/v1/events
+
+## 7. unit tests (fresh)
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 221 filtered out; finished in 0.01s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 0.00s
+
+## 8. serve health now
+active
+/v1/status HTTP 200
+
+## 9. delta since migration day (informational)
+- ~/.fleetd/fleet.toml is now 3526 B (was 1915 B at migration): later rounds
+  appended [ship]/[fleet]/[loadguard]/[tools-config.*] sections. The legacy
+  file ~/.hermes/fleet.toml is unchanged at 1764 B and stands as fallback only.
+- Verdict: migration state intact; the new path is still the one read at every
+  face above, and the fallback ordering in code is unchanged.
