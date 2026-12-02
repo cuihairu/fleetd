@@ -1110,6 +1110,38 @@ fn dispatch_via_machines(
     })
 }
 
+/// The host's declared OS for tool faces (TOOLS-WINGET-001): fleet.toml
+/// `[[hosts]] os`; an unlisted host (or a config load failure) defaults to
+/// posix — the winget branch only arms for explicit windows hosts.
+fn host_os(host: &str) -> String {
+    FleetConfig::load(None)
+        .ok()
+        .and_then(|c| {
+            c.hosts
+                .iter()
+                .find(|h| h.name == host)
+                .map(|h| h.os.clone())
+        })
+        .unwrap_or_else(|| "linux".into())
+}
+
+/// TOOLS-CONFIG-001: push the agent's fleet.toml config onto the host
+/// right after a proven install. Section absent = silent skip (the
+/// install still succeeded); the summary masks credential-looking keys
+/// and never contains config values.
+fn auto_configure(host: &str, os: &str, tool: tools::Tool) {
+    let Ok(cfg) = FleetConfig::load(None) else {
+        return;
+    };
+    let Some(body) = tools::config_body(&cfg, tool) else {
+        return;
+    };
+    match tools::configure(host, tool, os, &body) {
+        Ok(s) => println!("CONFIG: {s}"),
+        Err(e) => eprintln!("CONFIG failed (install remains OK): {e}"),
+    }
+}
+
 /// Legacy dispatch: scan hosts, pick least claude processes, launch
 /// directly. Kept verbatim as the fallback so the CLI face never regresses
 /// when the machine plane is unavailable (no runtime, route failure).
@@ -3474,17 +3506,50 @@ fn main() -> Result<()> {
                     .and_then(|i| args.get(i + 1))
                     .map(String::as_str)
                     .unwrap_or("local");
+                let os = host_os(&host);
                 println!(
-                    "installing {} on {host} (official installer)...",
+                    "installing {} on {host} (official installer, os={os})...",
                     tool.name()
                 );
-                match tools::install(host, tool) {
-                    Ok(v) => println!("OK: {} now {v}", tool.name()),
+                match tools::install(host, tool, &os) {
+                    Ok(v) => {
+                        println!("OK: {} now {v}", tool.name());
+                        // TOOLS-CONFIG-001: auto-configure right after a
+                        // proven install — the section must exist in
+                        // fleet.toml, else this is a silent skip.
+                        auto_configure(&host, &os, tool);
+                    }
                     Err(e) => anyhow::bail!("install failed: {e}"),
                 }
             }
+            Some("configure") => {
+                let agent = args
+                    .get(3)
+                    .context("usage: fleetd tools configure <claude|codex> [--host <alias>]")?;
+                let tool = tools::Tool::from_str(agent)
+                    .context("unknown agent; supported: claude codex")?;
+                let host = args
+                    .iter()
+                    .position(|a| a == "--host")
+                    .and_then(|i| args.get(i + 1))
+                    .map(String::as_str)
+                    .unwrap_or("local");
+                let os = host_os(&host);
+                match tools::config_body(&FleetConfig::load(None)?, tool) {
+                    Some(body) => match tools::configure(host, tool, &os, &body) {
+                        Ok(s) => println!("CONFIG: {s}"),
+                        Err(e) => anyhow::bail!("configure failed: {e}"),
+                    },
+                    None => println!(
+                        "no [tools-config.{}] section in fleet.toml; nothing to configure",
+                        tool.name()
+                    ),
+                }
+            }
             _ => {
-                println!("usage: fleetd tools list | tools install <agent> [--host <alias>]");
+                println!(
+                    "usage: fleetd tools list | tools install <agent> [--host <alias>] | tools configure <claude|codex> [--host <alias>]"
+                );
             }
         },
         // --- headless run observability: tail the event stream ---

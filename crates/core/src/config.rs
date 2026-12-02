@@ -260,6 +260,26 @@ pub struct FleetConfig {
     /// like any other host.
     #[serde(default)]
     pub flagship: FlagshipCfg,
+    /// Optional `[tools-config]` section (TOOLS-CONFIG-001): per-agent
+    /// config the fleet pushes onto every host it manages (`tools
+    /// configure`, and auto-config right after a successful install).
+    #[serde(default, rename = "tools-config")]
+    pub tools_config: ToolsCfg,
+}
+
+/// TOOLS-CONFIG-001: operator-owned agent config tables. fleetd is the
+/// transport, not the author: the tables render verbatim into each
+/// agent's native file (claude → JSON at ~/.claude/settings.json, codex →
+/// TOML at ~/.codex/config.toml). Credential-looking keys are masked in
+/// any log or summary output — values never land in logs (mcp::tools).
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct ToolsCfg {
+    /// Renders to `~/.claude/settings.json` (JSON).
+    #[serde(default)]
+    pub claude: Option<toml::Table>,
+    /// Renders to `~/.codex/config.toml` (TOML verbatim).
+    #[serde(default)]
+    pub codex: Option<toml::Table>,
 }
 
 /// `[flagship]` section (CLI-002): the pure control plane switch. With
@@ -645,7 +665,34 @@ mod tests {
             loadguard: LoadGuardCfg::default(),
             update: UpdateCfg::default(),
             flagship: FlagshipCfg::default(),
+            tools_config: ToolsCfg::default(),
         }
+    }
+
+    #[test]
+    fn tools_config_section_parses_per_agent_tables() {
+        // Both agent tables, nested env table included.
+        let c: FleetConfig = toml::from_str(
+            "[tools-config.claude]\nmodel = 'opus'\n\n\
+             [tools-config.claude.env]\nCLAUDE_CODE_MAX_TOKENS = '8192'\n\n\
+             [tools-config.codex]\nmodel = 'gpt-5.2'\n",
+        )
+        .unwrap();
+        let claude = c.tools_config.claude.as_ref().unwrap();
+        assert_eq!(claude["model"].as_str(), Some("opus"));
+        assert_eq!(
+            claude["env"]["CLAUDE_CODE_MAX_TOKENS"].as_str(),
+            Some("8192")
+        );
+        assert_eq!(
+            c.tools_config.codex.as_ref().unwrap()["model"].as_str(),
+            Some("gpt-5.2")
+        );
+        // Absent section: defaults (both None) — old fleet.toml files keep
+        // parsing untouched.
+        let c: FleetConfig = toml::from_str("[[hosts]]\nname = 'a'\nssh = 'local'\n").unwrap();
+        assert!(c.tools_config.claude.is_none());
+        assert!(c.tools_config.codex.is_none());
     }
 
     #[test]

@@ -74,11 +74,13 @@ pub fn now_secs() -> i64 {
 #[cfg(unix)]
 pub fn adopt_via_socket(job_id: &str, machine: &str, seat: &str) -> Option<String> {
     use std::os::unix::net::UnixStream;
-    let payload = serde_json::json!({ "job_id": job_id, "machine": machine, "seat": seat })
-        .to_string();
+    let payload =
+        serde_json::json!({ "job_id": job_id, "machine": machine, "seat": seat }).to_string();
     let mut s = UnixStream::connect(flagship_socket_path()).ok()?;
-    s.set_read_timeout(Some(std::time::Duration::from_secs(3))).ok()?;
-    s.set_write_timeout(Some(std::time::Duration::from_secs(3))).ok()?;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(3)))
+        .ok()?;
+    s.set_write_timeout(Some(std::time::Duration::from_secs(3)))
+        .ok()?;
     let req = format!(
         "POST /v1/machines/adopt HTTP/1.1\r\nHost: fleetd\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
         payload.len()
@@ -422,9 +424,9 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
         Some("POST") if request_line.contains("/v1/hooks/github") => {
             let secret = std::env::var("FLEETD_WEBHOOK_SECRET").ok();
             let signature = head.lines().find_map(|l| {
-                l.split_once(':').filter(|(k, _)| {
-                    k.trim().eq_ignore_ascii_case("x-hub-signature-256")
-                }).map(|(_, v)| v.trim())
+                l.split_once(':')
+                    .filter(|(k, _)| k.trim().eq_ignore_ascii_case("x-hub-signature-256"))
+                    .map(|(_, v)| v.trim())
             });
             crate::webhook::handle(secret.as_deref(), signature, &body_bytes)
         }
@@ -505,7 +507,11 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
                 .next()
                 .unwrap_or("")
                 .trim_matches('/');
-            if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
+            if name.is_empty()
+                || !name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            {
                 (400, r#"{"error":"bad host name"}"#.to_string())
             } else {
                 match host_json(name) {
@@ -547,22 +553,26 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
                     Err(_) => (400, r#"{"error":"invalid json body"}"#.to_string()),
                     Ok(v) => {
                         let get = |k: &str| {
-                            v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string()
+                            v.get(k)
+                                .and_then(|x| x.as_str())
+                                .unwrap_or_default()
+                                .to_string()
                         };
                         let (job_id, machine, seat) = (get("job_id"), get("machine"), get("seat"));
                         if job_id.is_empty() || machine.is_empty() || seat.is_empty() {
-                            (400, r#"{"error":"job_id, machine and seat are required"}"#.to_string())
+                            (
+                                400,
+                                r#"{"error":"job_id, machine and seat are required"}"#.to_string(),
+                            )
                         } else {
-                            let running = fleetd_core::adopt::adopt(
-                                &job_id,
-                                &machine,
-                                &seat,
-                                now_secs(),
-                            );
+                            let running =
+                                fleetd_core::adopt::adopt(&job_id, &machine, &seat, now_secs());
                             poke_machine_running(&machine, 1);
                             (
                                 200,
-                                format!(r#"{{"ok":true,"machine":"{machine}","running":{running}}}"#),
+                                format!(
+                                    r#"{{"ok":true,"machine":"{machine}","running":{running}}}"#
+                                ),
                             )
                         }
                     }
@@ -586,8 +596,7 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
                                 (400, r#"{"error":"job_id or seat required"}"#.to_string())
                             }
                             (Some(id), _) => {
-                                let released =
-                                    fleetd_core::adopt::release_job(id) as usize;
+                                let released = fleetd_core::adopt::release_job(id) as usize;
                                 (200, format!(r#"{{"ok":true,"released":{released}}}"#))
                             }
                             (None, Some(s)) => {
@@ -762,20 +771,16 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
         // Queue pipeline face (FLEETD-DASHBOARD-002): status counts, the
         // active rows, per-repo/source/day completion stats and the dead
         // letters. Read-only JSON, same open read policy as /v1/dispatches.
-        Some("GET") if request_line.contains("/v1/queue") => {
-            match queue_json() {
-                Ok(j) => (200, j),
-                Err(e) => (500, format!(r#"{{"error":"{}"}}"#, e)),
-            }
-        }
+        Some("GET") if request_line.contains("/v1/queue") => match queue_json() {
+            Ok(j) => (200, j),
+            Err(e) => (500, format!(r#"{{"error":"{}"}}"#, e)),
+        },
         // Water-level face (FLEETD-DASHBOARD-002 / LOADGUARD-001): latest
         // sample + gate word per host. Read-only JSON.
-        Some("GET") if request_line.contains("/v1/load") => {
-            match load_json() {
-                Ok(j) => (200, j),
-                Err(e) => (500, format!(r#"{{"error":"{}"}}"#, e)),
-            }
-        }
+        Some("GET") if request_line.contains("/v1/load") => match load_json() {
+            Ok(j) => (200, j),
+            Err(e) => (500, format!(r#"{{"error":"{}"}}"#, e)),
+        },
         Some("GET") if request_line.contains("/v1/events") => {
             let limit = query_param(request_line, "limit")
                 .and_then(|v| v.parse::<u32>().ok())
@@ -1018,7 +1023,12 @@ fn queue_json() -> Result<String> {
     }
     let active: Vec<&store::queue::QueueRow> = rows
         .iter()
-        .filter(|r| matches!(r.status.as_str(), "queued" | "claimed" | "delivered" | "review"))
+        .filter(|r| {
+            matches!(
+                r.status.as_str(),
+                "queued" | "claimed" | "delivered" | "review"
+            )
+        })
         .collect();
     let dead: Vec<&store::queue::QueueRow> = rows
         .iter()
@@ -1094,13 +1104,16 @@ fn routes_json() -> Result<String> {
 /// The board's `fleet.toml` view: the default config file, or an empty host
 /// table on a ship that has none (nothing to route, nothing to show).
 fn board_config() -> fleetd_core::config::FleetConfig {
-    fleetd_core::config::FleetConfig::load(None).unwrap_or_else(|_| fleetd_core::config::FleetConfig {
-        hosts: Vec::new(),
-        workers: Vec::new(),
-        serve: Default::default(),
-        loadguard: Default::default(),
-        update: Default::default(),
-        flagship: Default::default(),
+    fleetd_core::config::FleetConfig::load(None).unwrap_or_else(|_| {
+        fleetd_core::config::FleetConfig {
+            hosts: Vec::new(),
+            workers: Vec::new(),
+            serve: Default::default(),
+            loadguard: Default::default(),
+            update: Default::default(),
+            flagship: Default::default(),
+            tools_config: Default::default(),
+        }
     })
 }
 
@@ -1164,8 +1177,12 @@ fn host_json(name: &str) -> Result<String> {
         .collect();
     let tasks: Vec<serde_json::Value> = store::queue::all_rows(&c)?
         .iter()
-        .filter(|r| matches!(r.status.as_str(), "queued" | "claimed" | "delivered" | "review")
-            && (r.repo == name || r.claimed_by.as_deref() == Some(name)))
+        .filter(|r| {
+            matches!(
+                r.status.as_str(),
+                "queued" | "claimed" | "delivered" | "review"
+            ) && (r.repo == name || r.claimed_by.as_deref() == Some(name))
+        })
         .map(|r| {
             serde_json::json!({
                 "id": r.id, "repo": r.repo, "status": r.status,
@@ -1174,16 +1191,19 @@ fn host_json(name: &str) -> Result<String> {
             })
         })
         .collect();
-    let machine = LIVE_MACHINES.get().and_then(|s| s.read().ok()).and_then(|v| {
-        v.iter()
-            .find(|m| m.id == name || m.channel == format!("ssh:{name}"))
-            .map(|m| {
-                serde_json::json!({
-                    "os": m.os, "slots": m.slots, "running": m.running,
-                    "queued": m.queued, "procs": m.procs, "tags": m.tags,
+    let machine = LIVE_MACHINES
+        .get()
+        .and_then(|s| s.read().ok())
+        .and_then(|v| {
+            v.iter()
+                .find(|m| m.id == name || m.channel == format!("ssh:{name}"))
+                .map(|m| {
+                    serde_json::json!({
+                        "os": m.os, "slots": m.slots, "running": m.running,
+                        "queued": m.queued, "procs": m.procs, "tags": m.tags,
+                    })
                 })
-            })
-    });
+        });
     Ok(serde_json::json!({
         "host": name,
         "via": via,
