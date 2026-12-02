@@ -344,16 +344,38 @@ pub fn submit(
 }
 
 /// Source-aware submit. When a row with the same dedup_key is already
-/// queued/claimed/delivered, nothing new is enqueued and the existing id
-/// comes back (SRCQUEUE-001 dedup rule — review/done/failed rows do NOT
-/// block a re-submit, so recurring sources can re-fire after a terminal
-/// state).
+/// queued/claimed/delivered/review, nothing new is enqueued and the existing
+/// id comes back (SRCQUEUE-001 dedup rule). review counts as in-flight: the
+/// verdict is still pending, and stale reviews are requeued by reclaim so a
+/// parked review cannot block a recurring source forever. done/failed rows
+/// do NOT block a re-submit, so recurring sources can re-fire after a
+/// terminal state.
+///
+/// The dedup SELECT and the INSERT are one atomic step (BEGIN IMMEDIATE
+/// takes the write lock up front): without it two concurrent submits with
+/// the same dedup_key could both see "no row" and both INSERT.
 pub fn submit_with(c: &rusqlite::Connection, opts: SubmitOpts<'_>) -> Result<String> {
+    c.execute_batch("BEGIN IMMEDIATE")?;
+    let out = submit_with_locked(c, opts);
+    match out {
+        Ok(id) => {
+            c.execute_batch("COMMIT")?;
+            Ok(id)
+        }
+        Err(e) => {
+            let _ = c.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
+}
+
+/// submit_with body, called with the write lock already held.
+fn submit_with_locked(c: &rusqlite::Connection, opts: SubmitOpts<'_>) -> Result<String> {
     if let Some(key) = opts.dedup_key {
         let existing: Option<String> = c
             .query_row(
                 "SELECT id FROM task_queue
-                 WHERE dedup_key=?1 AND status IN ('queued','claimed','delivered')
+                 WHERE dedup_key=?1 AND status IN ('queued','claimed','delivered','review')
                  LIMIT 1",
                 rusqlite::params![key],
                 |r| r.get(0),
@@ -1272,6 +1294,11 @@ mod tests {
         // Terminal state frees the key: a re-submit enqueues a new row.
         claim_next(&c, "serve").unwrap();
         request_done(&c, &id, "serve", "/ev").unwrap();
+        // No acceptance header = adversarial gate: the verdict parks in
+        // review, and review (like every in-flight state) blocks dedup.
+        assert_eq!(get_row(&c, &id).unwrap().status, "review");
+        // Pass the verdict: now terminal, the key frees.
+        review(&c, &id, true, Some("ok")).unwrap();
         let fresh = submit_with(
             &c,
             SubmitOpts {
@@ -1289,6 +1316,98 @@ mod tests {
         .unwrap();
         assert_ne!(fresh, id);
         assert_eq!(list(&c, None, 10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn review_blocks_dedup_until_a_verdict_lands() {
+        let c = mem_db();
+        let path = mk_task("# t\nacceptance: adversarial\n");
+        let opts = |dedup: &'static str| SubmitOpts {
+            task_file: path.to_str().unwrap(),
+            repo: "r",
+            priority: 3,
+            preemptible: true,
+            source: "todo",
+            kind: Some("todo-item"),
+            dedup_key: Some(dedup),
+            body: None,
+            note: None,
+        };
+        let id = submit_with(&c, opts("r|todo|rv")).unwrap();
+        claim_next(&c, "serve").unwrap();
+        request_done(&c, &id, "serve", "/ev").unwrap();
+        assert_eq!(get_row(&c, &id).unwrap().status, "review");
+        // review is in-flight: the pending verdict must not be duplicated.
+        let again = submit_with(&c, opts("r|todo|rv")).unwrap();
+        assert_eq!(again, id);
+        assert_eq!(list(&c, None, 10).unwrap().len(), 1);
+        // Verdict lands (done): the key frees for the next occurrence.
+        review(&c, &id, true, Some("ok")).unwrap();
+        let fresh = submit_with(&c, opts("r|todo|rv")).unwrap();
+        assert_ne!(fresh, id);
+        assert_eq!(list(&c, None, 10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn concurrent_submit_with_same_dedup_key_lands_one_row() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::{Arc, Barrier, mpsc};
+        static SEQ: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "fleetd-qtest-dedup-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("conc.db");
+        let path = mk_task("# t\n");
+        let tf = path.to_str().unwrap().to_string();
+        // Schema owner first, then one connection per thread.
+        {
+            let c = rusqlite::Connection::open(&db).unwrap();
+            c.execute_batch("PRAGMA busy_timeout=5000;").unwrap();
+            crate::ledger::migrate(&c).unwrap();
+        }
+        let barrier = Arc::new(Barrier::new(2));
+        let (tx, rx) = mpsc::channel();
+        for t in 0..2 {
+            let db = db.clone();
+            let tf = tf.clone();
+            let barrier = barrier.clone();
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let c = rusqlite::Connection::open(&db).unwrap();
+                c.execute_batch("PRAGMA busy_timeout=5000;").unwrap();
+                barrier.wait();
+                let id = submit_with(
+                    &c,
+                    SubmitOpts {
+                        task_file: &tf,
+                        repo: "r",
+                        priority: 3,
+                        preemptible: true,
+                        source: "todo",
+                        kind: Some("todo-item"),
+                        dedup_key: Some("r|todo|conc"),
+                        body: None,
+                        note: None,
+                    },
+                )
+                .unwrap();
+                tx.send(id).unwrap();
+                let _ = t;
+            });
+        }
+        drop(tx);
+        let a = rx.recv().unwrap();
+        let b = rx.recv().unwrap();
+        assert_eq!(a, b, "both threads must land on the same row");
+        let c = rusqlite::Connection::open(&db).unwrap();
+        let n: i64 = c
+            .query_row("SELECT COUNT(*) FROM task_queue", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1, "dedup must collapse concurrent submits to one row");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
