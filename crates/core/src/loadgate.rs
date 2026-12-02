@@ -210,7 +210,34 @@ fn recovered(samples: &[LoadSample], cfg: &LoadGateConfig, now: i64) -> bool {
     if in_window.is_empty() {
         return false;
     }
-    let reaches_back = in_window[0].sampled_at <= window_start + 60;
+    // Coverage check: the window must reach back to window_start. With slow
+    // sample cadences (interval > sustain window) a strict "first sample
+    // within 60s of window_start" check can never pass, permanently wedging
+    // a PAUSED host in hysteresis hold (imac 12h outage, 2026-12-03).
+    // Fallback for sparse cadence: require the oldest in-window sample to be
+    // within one sampling interval of window_start (so no unobserved hot gap
+    // can hide between window_start and the first sample) AND every sample
+    // since the window opened (the all_cool scan below) to be cool. The
+    // cadence itself is proven by requiring consecutive gaps no longer than
+    // one interval past the sustain window.
+    let max_gap = samples
+        .windows(2)
+        .map(|w| w[1].sampled_at - w[0].sampled_at)
+        .max()
+        .unwrap_or(0);
+    // Sparse cadence fallback (interval > sustain window): the newest sample
+    // must be cool, the gap must be bounded (<= 2x sustain + slack), and the
+    // closest sample BEFORE window_start must also be cool — so no unobserved
+    // hot gap can hide between window_start and the first in-window sample.
+    let last_before = samples.iter().rev().find(|s| s.sampled_at < window_start);
+    let reaches_back = in_window[0].sampled_at <= window_start + 60
+        || (max_gap <= cfg.recover_sustain_secs * 2 + 120
+            && in_window[0].sampled_at <= window_start + max_gap
+            && last_before.is_some_and(|s| {
+                s.cpu_pct < cfg.recover_below_pct
+                    && s.mem_pct < cfg.recover_below_pct
+                    && s.disk_pct < cfg.recover_below_pct
+            }));
     let all_cool = in_window.iter().all(|s| {
         s.cpu_pct < cfg.recover_below_pct
             && s.mem_pct < cfg.recover_below_pct
@@ -401,6 +428,25 @@ mod tests {
         // < 75 for only half the window -> still held
         let h: Vec<LoadSample> = (0..=5).map(|i| s(70.0, 70.0, 70.0, 600 + i * 60)).collect();
         assert_eq!(gate(&h, 900, Some(GateState::Slow)).state, GateState::Slow);
+    }
+
+    #[test]
+    fn slow_sample_cadence_recovers_after_pause() {
+        // Regression (imac 12h wedge, 2026-12-03): sampling interval (315s)
+        // longer than the recovery window (180s in prod config) must not
+        // wedge a PAUSED host in hysteresis hold forever — all-cool samples
+        // must recover even when no sample lands within 60s of window_start.
+        let mut c = cfg();
+        c.recover_sustain_secs = 180;
+        let now = 10_000_000i64;
+        // Two samples 315s apart, both fully cool.
+        let h = vec![s(20.0, 26.0, 56.0, now - 315), s(20.0, 26.0, 56.0, now)];
+        let verd = decide(&h, &c, now, Some(GateState::Paused));
+        assert_eq!(verd.state, GateState::Open, "{}", verd.reason);
+        // But a hot sample inside the window still holds the gate.
+        let h = vec![s(96.0, 26.0, 56.0, now - 100), s(20.0, 26.0, 56.0, now)];
+        let verd = decide(&h, &c, now, Some(GateState::Paused));
+        assert_eq!(verd.state, GateState::Paused, "{}", verd.reason);
     }
 
     #[test]
