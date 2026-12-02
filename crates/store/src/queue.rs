@@ -745,12 +745,17 @@ pub fn running_rows(c: &rusqlite::Connection) -> Result<Vec<QueueRow>> {
     Ok(out)
 }
 
-/// Active (claimed + delivered + review) job count — the capacity guard
-/// the serve loop checks before dispatching.
+/// Active (claimed + delivered) job count — the capacity guard the serve
+/// loop checks before dispatching. 'review' is parked (awaiting a verdict),
+/// not in-flight, and does not consume a slot.
 pub fn active_count(c: &rusqlite::Connection) -> Result<i64> {
+    // Only in-flight executions consume capacity. 'review' is a parked
+    // verdict, not a running worker: counting it made 33 parked review rows
+    // fill every slot (running >= slots), so queue_tick's drain loop never
+    // entered and 20 queued jobs sat unclaimed forever (2026-12-02).
     c.query_row(
         "SELECT COUNT(*) FROM task_queue
-         WHERE status IN ('claimed','delivered','review')",
+         WHERE status IN ('claimed','delivered')",
         [],
         |r| r.get(0),
     )
@@ -1314,6 +1319,22 @@ mod tests {
         let row = get_row(&c, &id).unwrap();
         assert_eq!(row.status, "skipped");
         assert!(row.completed_at.is_some());
+        assert_eq!(active_count(&c).unwrap(), 0);
+    }
+
+    #[test]
+    fn review_is_parked_and_excluded_from_active_count() {
+        let c = mem_db();
+        let path = mk_task("# t\nacceptance: adversarial\n");
+        let id = submit(&c, path.to_str().unwrap(), "r", 3, true).unwrap();
+        claim_next(&c, "serve").unwrap();
+        mark_delivered(&c, &id, "serve").unwrap();
+        assert_eq!(active_count(&c).unwrap(), 1);
+        // Entering review parks the verdict: the capacity slot must free up
+        // or parked review rows starve the queue (33 stale review rows filled
+        // every slot and left queued jobs unclaimed, 2026-12-02).
+        request_done(&c, &id, "serve", "/path/ev.md").unwrap();
+        assert_eq!(get_row(&c, &id).unwrap().status, "review");
         assert_eq!(active_count(&c).unwrap(), 0);
     }
 
