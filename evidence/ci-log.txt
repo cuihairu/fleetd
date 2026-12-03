@@ -1,0 +1,18 @@
+build	i18n gate (no CJK in comments)	﻿2026-12-03T01:36:48.2271433Z ##[group]Run python scripts/ci/check_no_cjk_comments.py
+build	i18n gate (no CJK in comments)	2026-12-03T01:36:48.2271699Z ^[[36;1mpython scripts/ci/check_no_cjk_comments.py^[[0m
+build	i18n gate (no CJK in comments)	2026-12-03T01:36:48.2797306Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+build	i18n gate (no CJK in comments)	2026-12-03T01:36:48.2797522Z env:
+build	i18n gate (no CJK in comments)	2026-12-03T01:36:48.2797647Z   CARGO_HOME: C:\Users\runneradmin\.cargo
+build	i18n gate (no CJK in comments)	2026-12-03T01:36:48.2797797Z   CARGO_INCREMENTAL: 0
+build	i18n gate (no CJK in comments)	2026-12-03T01:36:48.2797918Z   CARGO_TERM_COLOR: always
+build	i18n gate (no CJK in comments)	2026-12-03T01:36:48.2798086Z   pythonLocation: C:\hostedtoolcache\windows\Python\3.14.10\x64
+build	i18n gate (no CJK in comments)	2026-12-03T01:36:48.2798383Z   PKG_CONFIG_PATH: C:\hostedtoolcache\windows\Python\3.14.10\x64/lib/pkgconfig
+build	i18n gate (no CJK in comments)	2026-12-03T01:36:48.2798636Z   Python_ROOT_DIR: C:\hostedtoolcache\windows\Python\3.14.10\x64
+build	i18n gate (no CJK in comments)	2026-12-03T01:36:48.2798856Z   Python2_ROOT_DIR: C:\hostedtoolcache\windows\Python\3.14.10\x64
+build	i18n gate (no CJK in comments)	2026-12-03T01:36:48.2799074Z   Python3_ROOT_DIR: C:\hostedtoolcache\windows\Python\3.14.10\x64
+build	i18n gate (no CJK in comments)	2026-12-03T01:36:48.2799253Z ##[endgroup]
+build	i18n gate (no CJK in comments)	2026-12-03T01:36:49.5325362Z crates/mcp/src/mcp_server.rs:736: CJK in comment: /// pkgmgr set-source over MCP (SEAT-DISPATCH-MCP-001 缺面): same
+build	i18n gate (no CJK in comments)	2026-12-03T01:36:49.5326049Z crates/mcp/src/mcp_server.rs:1114: CJK in comment: /// pkgmgr set-source over MCP (SEAT-DISPATCH-MCP-001 缺面补齐): the same
+build	i18n gate (no CJK in comments)	2026-12-03T01:36:49.5326300Z 
+build	i18n gate (no CJK in comments)	2026-12-03T01:36:49.5326506Z i18n gate: 2 CJK comment occurrence(s) in 1 file(s) — comments must be English.
+build	i18n gate (no CJK in comments)	2026-12-03T01:36:49.6292480Z ##[error]Process completed with exit code 1.
