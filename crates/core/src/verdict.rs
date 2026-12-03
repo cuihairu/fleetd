@@ -22,6 +22,13 @@ pub struct SeatEvent {
     pub dirty: Option<i64>,
     #[serde(default = "default_kind")]
     pub kind: String,
+    /// DISPATCH-ATTEMPT-001: the dispatch row this turn belongs to. The
+    /// stream runner knows the row its fire/feed recorded and stamps it on
+    /// the stop event, so a late or replayed stop attributes to its own
+    /// attempt — never to whatever happens to be in flight now. Absent
+    /// (legacy tmux Stop hooks) = newest-in-flight, the old behavior.
+    #[serde(default)]
+    pub attempt: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1147,6 +1147,7 @@ mod tests {
                     blocked: None,
                     dirty: Some(dirty),
                     kind: "stop".into(),
+                    attempt: None,
                 };
                 ledger::ingest(&self.c, &ev).unwrap();
             }
@@ -1485,6 +1486,7 @@ mod tests {
                 blocked: None,
                 dirty: Some(0),
                 kind: "stop".into(),
+                attempt: None,
             };
             ledger::ingest(c, &ev).unwrap();
             let o = auto_tick(c, Some(id), &f.opts())

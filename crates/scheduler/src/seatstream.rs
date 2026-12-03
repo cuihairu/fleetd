@@ -295,9 +295,24 @@ pub fn run_one_turn(
     };
     // The stop event face: same payload the tmux Stop hook posts, judged
     // against the seat's workspace the same way.
-    let ev = stop_event(workdir);
+    let ev = stop_event(workdir, attempt_of(dir));
     let _verdict = report(&ev);
     Ok(outcome)
+}
+
+/// DISPATCH-ATTEMPT-001: the channel's one-word `attempt` file — the
+/// dispatch row the current turn belongs to, written whenever a row is
+/// recorded (fire / auto-feed). The runner stamps it on the stop event so
+/// a late or replayed stop attributes to its own attempt, never to
+/// whatever happens to be in flight now.
+fn set_attempt(dir: &Path, id: i64) -> Result<()> {
+    std::fs::write(dir.join("attempt"), id.to_string()).context("write attempt")
+}
+
+fn attempt_of(dir: &Path) -> Option<i64> {
+    std::fs::read_to_string(dir.join("attempt"))
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
 }
 
 fn sid_short(sid: &Option<String>) -> String {
@@ -310,7 +325,7 @@ fn sid_short(sid: &Option<String>) -> String {
 /// The `stop` SeatEvent JSON for a finished stream turn: git facts from the
 /// seat workspace, todo counts from the seat dir — byte-compatible with
 /// what the tmux Stop hook posts.
-fn stop_event(workdir: &Path) -> String {
+fn stop_event(workdir: &Path, attempt: Option<i64>) -> String {
     let seat = workdir
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -328,6 +343,7 @@ fn stop_event(workdir: &Path) -> String {
         "blocked": blocked,
         "dirty": dirty,
         "kind": "stop",
+        "attempt": attempt,
     })
     .to_string()
 }
@@ -519,16 +535,24 @@ fn spawn_runner(
     task_tag: &str,
     prompt: &str,
     dir: &Path,
-) -> Result<launch::Started> {
-    if let Some(c) = c {
-        store::ledger::record_dispatch(c, seat, task_tag, None)?;
-    }
+) -> Result<(Option<i64>, launch::Started)> {
+    // The dispatch row IS the attempt identity: recorded here (fire) and
+    // on the inbox feed below, stamped into the channel file so the
+    // runner's stop event carries it.
+    let id = match c {
+        Some(c) => {
+            let id = store::ledger::record_dispatch(c, seat, task_tag, None)?;
+            set_attempt(dir, id)?;
+            Some(id)
+        }
+        None => None,
+    };
     std::fs::write(dir.join("turn.md"), prompt).context("write turn.md")?;
     let self_exe = std::env::current_exe()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "fleetd".to_string());
     let workdir = seat_workdir(seat);
-    launch::start_split(
+    let started = launch::start_split(
         &self_exe,
         ["seat".to_string(), "stream-run".to_string(), seat.to_string()].as_slice(),
         &workdir,
@@ -536,7 +560,8 @@ fn spawn_runner(
         &dir.join("runner.log"),
         launch::DEFAULT_GRACE,
     )
-    .with_context(|| format!("spawn stream runner for {seat}"))
+    .with_context(|| format!("spawn stream runner for {seat}"))?;
+    Ok((id, started))
 }
 
 /// Fire a task at a stream seat: busy check, dispatch row, task file,
@@ -559,10 +584,11 @@ pub fn fire(c: &rusqlite::Connection, seat: &str, task: &str, callback: Option<&
         let r = crate::callback::register(seat, url, "seat fire", Some(task))?;
         println!("CALLBACK {seat} -> {} (fires on the turn's stop event)", r.url);
     }
-    let started = spawn_runner(Some(c), seat, task, &prompt, &dir)?;
+    let (id, started) = spawn_runner(Some(c), seat, task, &prompt, &dir)?;
     println!(
-        "{seat} | DELIVERED stream runner {} (dir {})",
+        "{seat} | DELIVERED stream runner {} (dispatch {} dir {})",
         started.describe(),
+        id.map(|i| i.to_string()).unwrap_or_else(|| "-".into()),
         dir.display()
     );
     Ok(())
@@ -586,7 +612,7 @@ pub fn send(seat: &str, text: &str) -> Result<String> {
             "{seat} | QUEUED (turn in flight; runs as the next resume turn)"
         ));
     }
-    let started = spawn_runner(None, seat, text, text, &dir)?;
+    let (_, started) = spawn_runner(None, seat, text, text, &dir)?;
     Ok(format!("{seat} | SENT (fresh turn, runner {})", started.describe()))
 }
 
@@ -652,7 +678,8 @@ fn feed_in_at(
         // 2026-12-04: the scratch loop went stalled -> completed ->
         // untracked, and a third todo item would have starved there).
         if let Some(c) = c {
-            store::ledger::record_dispatch(c, seat, "auto-feed", None)?;
+            let id = store::ledger::record_dispatch(c, seat, "auto-feed", None)?;
+            set_attempt(dir, id)?;
         }
         let mut f = std::fs::OpenOptions::new()
             .create(true)
@@ -1253,6 +1280,48 @@ mod tests {
         assert!(!dir.join("inbox.claimed").exists(), "claim cleaned up");
         assert!(take_prompt(&dir).is_none(), "exhausted channel ends the loop");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_stop_event_stamps_the_channel_attempt() {
+        let dir = temp("attempt");
+        std::fs::write(dir.join("attempt"), "42").unwrap();
+        assert_eq!(attempt_of(&dir), Some(42));
+        let workdir = temp("attempt-ws");
+        let raw = stop_event(&workdir, attempt_of(&dir));
+        let ev: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(ev["attempt"], 42, "{raw}");
+        // No attempt file (or junk in it) reads as absent: null on the wire.
+        let raw = stop_event(&workdir, None);
+        let ev: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert!(ev["attempt"].is_null(), "{raw}");
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&workdir).unwrap();
+    }
+
+    #[test]
+    fn the_runner_reports_its_attempt_on_the_real_path() {
+        let dir = temp("attempt-run");
+        let workdir = temp("attempt-run-ws");
+        std::fs::write(dir.join("attempt"), "7").unwrap();
+        let (report, events) = recorder();
+        let bin = fake_claude(&workdir, FIXTURE, 0);
+        run_one_turn(
+            &dir,
+            &workdir,
+            "prompt_marker do things",
+            None,
+            AgentKind::Claude,
+            &bin,
+            &report,
+        )
+        .unwrap();
+        let evs = events.lock().unwrap();
+        assert_eq!(evs.len(), 1, "one stop event");
+        let ev: serde_json::Value = serde_json::from_str(&evs[0]).unwrap();
+        assert_eq!(ev["attempt"], 7, "{}", evs[0]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&workdir).unwrap();
     }
 
     /// The full pipeline against a fake claude: fixture lines land in both

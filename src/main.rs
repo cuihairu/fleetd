@@ -542,6 +542,7 @@ fn iroh_cli(args: &[String], cfg: Option<&FleetConfig>) -> Result<()> {
                     blocked: None,
                     dirty: None,
                     kind: "heartbeat".into(),
+                    attempt: None,
                 },
                 liveness: false,
                 protocol: fleetd_core::iroh_proto::PROTOCOL,

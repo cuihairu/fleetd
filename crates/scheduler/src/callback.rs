@@ -169,7 +169,13 @@ pub fn deliver_with(
 /// The JSON body: the seat event, the verdict, the dispatch row it
 /// closed (when the seat has one) and the registration facts.
 pub fn payload(c: Option<&Connection>, r: &Registered, ev: &SeatEvent, verdict: Verdict) -> String {
-    let dispatch = c.and_then(|c| store::ledger::latest_dispatch(c, &ev.seat).ok().flatten());
+    // DISPATCH-ATTEMPT-001: an attempt-stamped event reports its own row —
+    // a late stop must not claim the seat's newest dispatch. Legacy events
+    // (no attempt) keep the newest-row face.
+    let dispatch = c.and_then(|c| match ev.attempt {
+        Some(id) => store::ledger::dispatch_by_id(c, id).ok().flatten(),
+        None => store::ledger::latest_dispatch(c, &ev.seat).ok().flatten(),
+    });
     serde_json::to_string(&serde_json::json!({
         "seat": ev.seat,
         "kind": ev.kind,
@@ -442,6 +448,7 @@ mod tests {
             blocked: None,
             dirty: Some(0),
             kind: kind.into(),
+            attempt: None,
         }
     }
 
@@ -706,5 +713,31 @@ mod tests {
         );
         assert!(parse_url("http://h").unwrap().path.is_empty());
         assert!(parse_url("gopher://h/1").is_err());
+    }
+
+    #[test]
+    fn payload_reports_the_attempt_row_not_the_newest() {
+        let c = Connection::open_in_memory().unwrap();
+        store::ledger::migrate(&c).unwrap();
+        let old = store::ledger::record_dispatch(&c, "kode", "old-tag", Some("aaa")).unwrap();
+        store::ledger::record_dispatch(&c, "kode", "new-tag", Some("aaa")).unwrap();
+        let r = Registered {
+            seat: "kode".into(),
+            url: "http://127.0.0.1:1/cb".into(),
+            source: "test".into(),
+            task: None,
+            registered_at: 0,
+        };
+        let mut ev = ev("stop");
+        ev.attempt = Some(old);
+        let v: serde_json::Value =
+            serde_json::from_str(&payload(Some(&c), &r, &ev, Verdict::Completed)).unwrap();
+        assert_eq!(v["dispatch"]["id"], old, "the attempt's own row rides");
+        assert_eq!(v["dispatch"]["tag"], "old-tag");
+        // Legacy event (no attempt): newest row, the old face.
+        ev.attempt = None;
+        let v: serde_json::Value =
+            serde_json::from_str(&payload(Some(&c), &r, &ev, Verdict::Completed)).unwrap();
+        assert_ne!(v["dispatch"]["id"], old, "newest row when unstamped");
     }
 }

@@ -934,6 +934,7 @@ mod tests {
                     blocked: None,
                     dirty: None,
                     kind: "heartbeat".into(),
+                    attempt: None,
                 },
                 liveness: false,
                 protocol: 0,

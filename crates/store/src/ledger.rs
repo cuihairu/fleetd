@@ -958,6 +958,52 @@ pub fn latest_dispatch(c: &Connection, seat: &str) -> Result<Option<DispatchSumm
     Ok(row)
 }
 
+/// One attempt's row (DISPATCH-ATTEMPT-001): seat-scoped and still open.
+/// A late or replayed stop whose attempt is already finished (or belongs
+/// to another seat) finds nothing here and closes nothing — the result
+/// lands exactly once, on its own row.
+pub fn attempt_inflight(
+    c: &Connection,
+    seat: &str,
+    id: i64,
+) -> Result<Option<(i64, String, Option<String>)>> {
+    let mut st = c.prepare(
+        "SELECT id, tag, baseline_head FROM dispatches
+         WHERE id=?1 AND seat=?2 AND finished_at IS NULL
+         ORDER BY id DESC LIMIT 1",
+    )?;
+    let row = st
+        .query_row(rusqlite::params![id, seat], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get(2)?))
+        })
+        .optional()?;
+    Ok(row)
+}
+
+/// One dispatch row by id, any state (DISPATCH-ATTEMPT-001): the callback
+/// payload reports the row the event's attempt actually closed — not the
+/// seat's newest row, which a late stop has no business claiming.
+pub fn dispatch_by_id(c: &Connection, id: i64) -> Result<Option<DispatchSummary>> {
+    let row = c
+        .query_row(
+            "SELECT id, tag, state, outcome, fired_at, finished_at FROM dispatches
+             WHERE id=?1",
+            rusqlite::params![id],
+            |r| {
+                Ok(DispatchSummary {
+                    id: r.get(0)?,
+                    tag: r.get(1)?,
+                    state: r.get(2)?,
+                    outcome: r.get(3)?,
+                    fired_at: r.get(4)?,
+                    finished_at: r.get(5)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(row)
+}
+
 /// Ingest the event, classify against the in-flight dispatch, close it out.
 /// Returns the verdict (also stored on the event row). Observational kinds
 /// (notification/compact) are recorded but leave the dispatch open.
@@ -972,7 +1018,13 @@ pub fn ingest(c: &Connection, ev: &SeatEvent) -> Result<Verdict> {
     let terminal = is_terminal_kind(&ev.kind);
     // Only classify when the event is terminal AND we have a baseline.
     let target: Option<(i64, String, Option<String>)> = if terminal {
-        inflight(c, &ev.seat)?
+        // Attempt-bound when the event carries its dispatch row (the
+        // stream runner stamps it); legacy hooks without one keep the
+        // newest-in-flight attribution.
+        match ev.attempt {
+            Some(id) => attempt_inflight(c, &ev.seat, id)?,
+            None => inflight(c, &ev.seat)?,
+        }
     } else {
         None
     };
@@ -1021,6 +1073,20 @@ fn close_dispatch(
     ev: &SeatEvent,
     ts: i64,
 ) -> Result<()> {
+    // Exactly-once close (DISPATCH-ATTEMPT-001): a second terminal event on
+    // the same attempt (Stop + SessionEnd, or a replay racing another
+    // ingest) must not run the gate twice — it finds the row closed and
+    // records only its event row.
+    let already: Option<Option<i64>> = c
+        .query_row(
+            "SELECT finished_at FROM dispatches WHERE id=?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if already.flatten().is_some() {
+        return Ok(());
+    }
     // GATE-SPEC-SNAPSHOT-001: the acceptance the row recorded at dispatch
     // is the gate's basis — never the task file as it exists at stop time
     // (a book edited after dispatch cannot downgrade its own gate). Inline
@@ -1210,7 +1276,7 @@ pub fn record_dispatch(
     seat: &str,
     tag: &str,
     baseline: Option<&str>,
-) -> Result<()> {
+) -> Result<i64> {
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -1245,7 +1311,7 @@ pub fn record_dispatch(
             data_spec
         ],
     )?;
-    Ok(())
+    Ok(c.last_insert_rowid())
 }
 
 /// Current short HEAD of a seat's workspace repo; None when the dir is
@@ -1786,6 +1852,7 @@ mod tests {
                 blocked: Some(0),
                 dirty: Some(0),
                 kind: "stop".into(),
+                attempt: None,
             },
         )
         .unwrap();
@@ -1816,6 +1883,7 @@ mod tests {
                 blocked: Some(0),
                 dirty: Some(0),
                 kind: "stop".into(),
+                attempt: None,
             },
         )
         .unwrap();
@@ -1834,6 +1902,101 @@ mod tests {
     }
 
     #[test]
+    fn a_stamped_stop_closes_its_own_attempt_row() {
+        let c = mem();
+        let old = record_dispatch(&c, "kode", "old-tag", Some("aaa")).unwrap();
+        let new = record_dispatch(&c, "kode", "new-tag", Some("aaa")).unwrap();
+        let v = ingest(
+            &c,
+            &SeatEvent {
+                seat: "kode".into(),
+                head: Some("bbb".into()),
+                open: Some(0),
+                blocked: Some(0),
+                dirty: Some(0),
+                kind: "stop".into(),
+                attempt: Some(old),
+            },
+        )
+        .unwrap();
+        assert_eq!(v, Verdict::Completed);
+        let (old_done, new_done): (Option<i64>, Option<i64>) = c
+            .query_row(
+                "SELECT
+                    (SELECT finished_at FROM dispatches WHERE id=?1),
+                    (SELECT finished_at FROM dispatches WHERE id=?2)",
+                rusqlite::params![old, new],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(old_done.is_some(), "the stamped attempt closed");
+        assert!(new_done.is_none(), "the other in-flight row stays open");
+    }
+
+    #[test]
+    fn a_late_stop_for_a_closed_attempt_closes_nothing() {
+        let c = mem();
+        let old = record_dispatch(&c, "kode", "old-tag", Some("aaa")).unwrap();
+        let new = record_dispatch(&c, "kode", "new-tag", Some("aaa")).unwrap();
+        // Close the old attempt the normal way; then its stop replays late.
+        let late = SeatEvent {
+            seat: "kode".into(),
+            head: Some("bbb".into()),
+            open: Some(0),
+            blocked: Some(0),
+            dirty: Some(0),
+            kind: "stop".into(),
+            attempt: Some(old),
+        };
+        ingest(&c, &late).unwrap();
+        let v = ingest(&c, &late).unwrap();
+        assert_eq!(
+            v,
+            Verdict::Untracked,
+            "the attempt is gone: nothing to judge against"
+        );
+        let new_done: Option<i64> = c
+            .query_row(
+                "SELECT finished_at FROM dispatches WHERE id=?1",
+                [new],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            new_done.is_none(),
+            "the late stop must not close the other row"
+        );
+    }
+
+    #[test]
+    fn a_replayed_stop_closes_exactly_once() {
+        let c = mem();
+        let id = record_dispatch(&c, "kode", "t1", Some("aaa")).unwrap();
+        let ev = SeatEvent {
+            seat: "kode".into(),
+            head: Some("bbb".into()),
+            open: Some(0),
+            blocked: Some(0),
+            dirty: Some(0),
+            kind: "stop".into(),
+            attempt: Some(id),
+        };
+        ingest(&c, &ev).unwrap();
+        ingest(&c, &ev).unwrap();
+        let (finished, reviews): (Option<i64>, i64) = c
+            .query_row(
+                "SELECT
+                    (SELECT finished_at FROM dispatches WHERE id=?1),
+                    (SELECT COUNT(*) FROM events WHERE kind='review_pending')",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(finished.is_some(), "the attempt closed");
+        assert_eq!(reviews, 1, "the gate ran once, not once per replay");
+    }
+
+    #[test]
     fn ingest_without_dispatch_is_untracked_but_recorded() {
         let c = mem();
         let v = ingest(
@@ -1845,6 +2008,7 @@ mod tests {
                 blocked: Some(0),
                 dirty: Some(0),
                 kind: "stop".into(),
+                attempt: None,
             },
         )
         .unwrap();
@@ -1871,6 +2035,7 @@ mod tests {
                 blocked: Some(0),
                 dirty: Some(0),
                 kind: "observational".into(),
+                attempt: None,
             },
         )
         .unwrap();
@@ -1897,6 +2062,7 @@ mod tests {
                 blocked: Some(0),
                 dirty: Some(0),
                 kind: "stop".into(),
+                attempt: None,
             },
         )
         .unwrap();
@@ -1927,6 +2093,7 @@ mod tests {
                 blocked: Some(0),
                 dirty: Some(0),
                 kind: "pane_died".into(),
+                attempt: None,
             },
         )
         .unwrap();
@@ -1962,6 +2129,7 @@ mod tests {
                 blocked: Some(0),
                 dirty: Some(0),
                 kind: "stop".into(),
+                attempt: None,
             },
         )
         .unwrap();
@@ -1976,6 +2144,7 @@ mod tests {
                 blocked: Some(0),
                 dirty: Some(2),
                 kind: "stop".into(),
+                attempt: None,
             },
         )
         .unwrap();
@@ -2430,6 +2599,7 @@ mod tests {
                 blocked: Some(0),
                 dirty: Some(0),
                 kind: "stop".into(),
+                attempt: None,
             },
         )
         .unwrap();
@@ -2527,6 +2697,7 @@ mod tests {
                 blocked: Some(0),
                 dirty: Some(0),
                 kind: "stop".into(),
+                attempt: None,
             },
         )
         .unwrap();
@@ -2577,6 +2748,7 @@ mod tests {
                 blocked: Some(0),
                 dirty: Some(0),
                 kind: "stop".into(),
+                attempt: None,
             },
         )
         .unwrap();
@@ -2679,6 +2851,7 @@ mod tests {
                 blocked: Some(0),
                 dirty: Some(0),
                 kind: "stop".into(),
+                attempt: None,
             },
         )
         .unwrap();
@@ -2764,6 +2937,7 @@ mod tests {
                 blocked: Some(0),
                 dirty: Some(2),
                 kind: "stop".into(),
+                attempt: None,
             },
         )
         .unwrap();
@@ -2781,6 +2955,7 @@ mod tests {
                 blocked: Some(0),
                 dirty: Some(0),
                 kind: "stop".into(),
+                attempt: None,
             },
         )
         .unwrap();
