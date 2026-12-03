@@ -1,0 +1,84 @@
+# Linux gnu distribution channel (DIST-SH-WINGET ①, 2026-12-04). The
+# rolling nightly release (tag `nightly`, owned by windows.yml's 21:07
+# slot) gains the linux tar.gz and its sha256 manifest. This workflow
+# NEVER deletes or recreates the release — it only uploads with --clobber
+# in its own later slot, so a botched linux run cannot take the windows
+# artifacts down with it. Version-tag releases stay out of reach here on
+# purpose (release red line: version numbers are the user's call; the
+# nightly is the delivery face).
+name: dist
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # 21:37 UTC daily (~05:37 CST) — after windows.yml's 21:07 slot
+    # recreates the nightly, so the attach lands on a fresh release.
+    - cron: "37 21 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: dist-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-gnu:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # nightly upload (schedule/dispatch runs only)
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # pyhost embeds CPython (pyo3) — same recipe as the windows job.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: i18n gate (no CJK in comments)
+        run: python3 scripts/ci/check_no_cjk_comments.py
+
+      - name: Build fleetd + tray (native gnu)
+        run: cargo build --release -p fleetd -p tray
+
+      # Real gate, same ruling as the windows job (c98bb82): a red test
+      # must fail the run, so the nightly never ships an untested binary.
+      - name: Test (linux runner)
+        id: test
+        run: cargo test -p fleetd 2>&1 | tee target/test.log
+
+      - name: Failed tests (annotations)
+        if: failure() && steps.test.outcome == 'failure'
+        run: |
+          grep -E "^test .* \.\.\. FAILED" target/test.log | sed 's/^/::error title=linux test failed::/' || true
+
+      - name: Package (tar.gz + sha256 manifest)
+        run: |
+          mkdir -p dist
+          cp target/release/fleetd target/release/tray dist/
+          tar -czf fleetd-linux-gnu.tar.gz -C dist fleetd tray
+          sha256sum fleetd-linux-gnu.tar.gz > SHA256SUMS-linux.txt
+
+      - name: Upload artifact (push runs stop here)
+        uses: actions/upload-artifact@v4
+        with:
+          name: fleetd-linux-gnu
+          path: |
+            fleetd-linux-gnu.tar.gz
+            SHA256SUMS-linux.txt
+
+      - name: Attach to the nightly (schedule/dispatch runs)
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The windows slot owns and recreates the release; create only
+          # as a fallback for the very first run, never delete here.
+          gh release view nightly >/dev/null 2>&1 || \
+            gh release create nightly \
+              --target "$GITHUB_SHA" \
+              --title "nightly (rolling)" \
+              --notes "Rolling daily build. Version scheme: 0.1.0+g<hash> (dev builds only, no formal release)." \
+              --prerelease
+          gh release upload nightly fleetd-linux-gnu.tar.gz SHA256SUMS-linux.txt --clobber
