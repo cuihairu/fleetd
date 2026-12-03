@@ -129,21 +129,26 @@ pub fn finish_task(c: &Connection, task_id: &str, state: &str) -> Result<()> {
 }
 
 /// The eta-driven reclaim sweep (the two-level model's push-back): every
-/// active row whose heartbeat is older than 2x its eta requeues the global
-/// job — unless the global row already left the claim (another reclaim got
-/// there first, or the seat finished without reporting). Expired rows are
-/// swept once they age past 24 h so the table stays a live view, not a log.
-/// Returns (requeued global task ids, expired seat rows).
+/// active row whose heartbeat is older than 2x its OWN eta requeues the
+/// global job — unless the global row already left the claim (another
+/// reclaim got there first, or the seat finished without reporting). The
+/// horizon is evaluated per row in SQL (`heartbeat_at < now - 2 *
+/// max(eta, 60)`), so a seat that advertised a short eta really is
+/// reclaimed tighter than the fixed 45-min backstop; the global backstop
+/// (`queue::RECLAIM_TIMEOUT_SECS`) stays the floor for claims whose
+/// mirror row is missing or long-eta. Expired rows are swept once they
+/// age past 24 h so the table stays a live view, not a log. Returns
+/// (requeued global task ids, expired seat rows).
 pub fn expire_stale(c: &Connection) -> Result<(Vec<String>, Vec<(String, String)>)> {
     let now = now_secs();
     let stale: Vec<(String, String, i64)> = {
         let mut st = c.prepare(
             "SELECT seat, task_id, eta_seconds FROM seat_queue
              WHERE state IN ('pending','running')
-               AND heartbeat_at < ?1",
+               AND heartbeat_at < ?1 - 2 * MAX(eta_seconds, 60)",
         )?;
         let out = st
-            .query_map([now - 2 * DEFAULT_ETA_SECS], |r| {
+            .query_map([now], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -322,6 +327,33 @@ mod tests {
             })
             .unwrap();
         assert!(note.contains("2x eta"), "{note}");
+    }
+
+    /// QUEUE-DOC-DRIFT-001: a seat that advertised a short eta is
+    /// reclaimed on its own horizon, not the 2x-default mark — 10 min of
+    /// silence on a 60 s eta (horizon 2 min) must already requeue, where
+    /// the old 2x-default SELECT prefilter let the row sit until the 1 h
+    /// mark and the fixed 45-min backstop won the wall-clock race.
+    #[test]
+    fn short_eta_reclaims_on_its_own_tighter_horizon() {
+        let c = db();
+        pull_pending(&c, "kode", "j1").unwrap();
+        report_progress(&c, "kode", "j1", 10, Some(60)).unwrap();
+        // 10 min silent: past 2x its declared eta, far inside 2x default.
+        let hb = now_secs() - 600;
+        c.execute(
+            "UPDATE seat_queue SET heartbeat_at=?1 WHERE task_id='j1'",
+            [hb],
+        )
+        .unwrap();
+        seed_task(&c, "j1", "kode", "claimed", hb);
+        let (requeued, expired) = expire_stale(&c).unwrap();
+        assert_eq!(
+            requeued,
+            vec!["j1".to_string()],
+            "short eta reclaims tighter than 2x default"
+        );
+        assert_eq!(expired.len(), 1);
     }
 
     #[test]

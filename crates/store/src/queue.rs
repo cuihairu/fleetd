@@ -1454,6 +1454,53 @@ mod tests {
         assert!(row.note.unwrap().contains("dead letter"));
     }
 
+    /// QUEUE-DOC-DRIFT-001: the two reclaim layers compose — the eta sweep
+    /// requeues a doubly-stale claim first, the backstop skips the row it
+    /// already requeued, so one tick means exactly one reclaim (attempt
+    /// bumped once, mirror settled, second call a no-op).
+    #[test]
+    fn reclaim_layers_compose_without_double_processing() {
+        let c = mem_db();
+        let path = mk_task("# t\n");
+        let id = submit(&c, path.to_str().unwrap(), "seat-x", 5, true).unwrap();
+        claim_next(&c, "seat-x").unwrap().unwrap();
+        // The seat pulled a mirror row, declared a 60 s eta, then went
+        // silent past both horizons (2x eta = 2 min, backstop = 45 min).
+        crate::seatqueue::pull_pending(&c, "seat-x", &id).unwrap();
+        crate::seatqueue::report_progress(&c, "seat-x", &id, 10, Some(60)).unwrap();
+        let old = now_secs() - 600;
+        c.execute(
+            "UPDATE seat_queue SET heartbeat_at=?1 WHERE task_id=?2",
+            rusqlite::params![old, id],
+        )
+        .unwrap();
+        c.execute(
+            "UPDATE task_queue SET heartbeat_at=?1 WHERE id=?2",
+            rusqlite::params![old, id],
+        )
+        .unwrap();
+
+        let (requeued, dead) = reclaim_stale(&c).unwrap();
+        assert_eq!(requeued, vec![id.clone()], "eta sweep requeues first");
+        assert!(dead.is_empty());
+        let row = get_row(&c, &id).unwrap();
+        assert_eq!(row.status, "queued");
+        assert_eq!(row.attempt, 1, "exactly one reclaim this tick");
+        let mirror: String = c
+            .query_row(
+                "SELECT state FROM seat_queue WHERE task_id=?1",
+                [&id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(mirror, "expired", "the sweep settles its own mirror");
+
+        // The next tick has nothing left to do — no further attempt bump.
+        let (requeued, dead) = reclaim_stale(&c).unwrap();
+        assert!(requeued.is_empty() && dead.is_empty());
+        assert_eq!(get_row(&c, &id).unwrap().attempt, 1);
+    }
+
     #[test]
     fn stale_review_requeues_with_attempt_plus_one() {
         let c = mem_db();

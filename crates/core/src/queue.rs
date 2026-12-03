@@ -10,7 +10,11 @@
 
 /// A claim older than this without a heartbeat is a dead seat: the job
 /// goes back to queued for automatic re-dispatch (the kode 2h-idle
-/// lesson, RELIABILITY R5's execution path).
+/// lesson, RELIABILITY R5's execution path). This is the global backstop
+/// floor of the two-level reclaim (QUEUE-DOC-DRIFT-001): the seat-ETA
+/// sweep reclaims tighter than this when the seat advertised a short eta
+/// (2x eta, per its own declaration); the watchdog's 5-min stale mark is
+/// announcement only and must stay below this horizon.
 pub const RECLAIM_TIMEOUT_SECS: i64 = 45 * 60;
 
 /// A parked `review` verdict older than this requeues with attempt+1

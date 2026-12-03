@@ -24,8 +24,11 @@ use crate::jobs;
 use store::queue::{self as task_queue, DoneOutcome};
 use store::watch;
 
-/// A seat heartbeat older than this is dead (same number the queue tick
-/// reclaims on — the watchdog announces what the reclaimer already fixes).
+/// A seat heartbeat older than this is dead to the watchdog. Announcement
+/// only — reclamation runs later on its own two horizons (the seat-ETA
+/// sweep at 2x the task's eta, then the fixed 45-min queue backstop), so
+/// this constant must stay well below both: the announcement may never
+/// trail the reclaim it precedes (QUEUE-DOC-DRIFT-001).
 const HEARTBEAT_STALE_SECS: i64 = 300;
 /// No-progress checks before STALL (3 × 15m = 45min).
 const STALL_AFTER_CHECKS: i64 = 3;
@@ -663,5 +666,21 @@ mod tests {
             )
             .unwrap();
         assert_eq!(n, 0, "unobservable repo fabricates no events");
+    }
+
+    /// QUEUE-DOC-DRIFT-001: the watchdog's dead-seat announcement must
+    /// always lead the reclaim horizons it precedes — 5 min sits well
+    /// below both the 45-min queue backstop and the default 2x-eta sweep,
+    /// so a seat is announced dead long before its work is taken back.
+    #[test]
+    fn announcement_leads_the_reclaim_horizons() {
+        assert!(
+            HEARTBEAT_STALE_SECS < fleetd_core::queue::RECLAIM_TIMEOUT_SECS,
+            "announcement must precede the queue backstop"
+        );
+        assert!(
+            HEARTBEAT_STALE_SECS < 2 * store::seatqueue::DEFAULT_ETA_SECS,
+            "announcement must precede the default eta horizon"
+        );
     }
 }

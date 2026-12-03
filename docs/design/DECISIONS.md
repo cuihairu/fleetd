@@ -34,7 +34,11 @@
 
 ## D-4 任务队列：submit 即持久，满载排队不失败（有效，QUEUE-001）
 - 排他 claim（原子条件 UPDATE）；done 仅认领者+过 D-3 才能标
-- heartbeat 断 5min → 回队 attempt+1；≥3 → 死信
+- 回收两层取先，宣告只报不收（QUEUE-DOC-DRIFT-001 核定）：席位 ETA 规则=镜像行心跳断
+  2×eta（每行自身 eta，下限 60s；默认 1800s→1h；短 eta 更紧）；全局兜底=claim 心跳断
+  45min（RECLAIM_TIMEOUT_SECS，无镜像行也兜住）；watchdog 心跳断 5min（HEARTBEAT_STALE_SECS）
+  只宣告席位死，不回收
+- 回队 attempt+1；≥3 → 死信
 - **补充（2026-11-29 用户令）**：每个任务自动注册定时进度检查
   （TASKWATCH-001，check-task-<id> cron，心跳/进展/验收三查）
 
@@ -59,7 +63,9 @@
 
 ## D-11 统一任务队列四源与持久化（SRCQUEUE-001，有效 2026-11-30）
 - 一切排队走 task_queue；四源：user(CLI 默认 pri 1)/todo(pri 3, 派发时复核失效行落 skipped)/ci(主干红 2 分支红 3, 每仓 10 分钟限 1 条)/security(confirmed pri 0 不可抢占, suspected pri 2 带备注, 未知字段整单拒绝)
-- 去重：同 dedup_key 且 queued/claimed/delivered 在途 → 返回已有 id；review/终态释放 key
+- 去重：同 dedup_key 且 queued/claimed/delivered/review 在途 → 返回已有 id（review 也占
+  key：复审期重源进场会造重复工作，丢 review 由 REVIEW-STALE 24h 重驱不放大重源）；
+  终态 done/failed/dead/skipped 释放 key
 - 老化：每等 2h 有效优先级升半级(floor 语义, 只影响排序不减到负)，饿单最终插队
 - 正文内联 task_brief 列，submit 即写，dispatch 读库不读外部文件(外部文件仅来源备注)；NULL 回退读文件兼容存量
 - 双层持久化：300s 或 50 写 dump 全表快照(bgsave 临时文件+原子 rename)；serve 启动探主库损坏(查表 b-tree 非 COUNT)自动恢复，深损把库改名 .corrupt-<ts> 旁置重建
