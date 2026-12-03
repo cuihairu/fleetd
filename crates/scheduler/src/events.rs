@@ -415,11 +415,71 @@ fn store_agent_bundle_for(
 /// Generic over Read+Write: HTTP parsing only reads and writes, so the
 /// UnixListener and socket faces reuse the same path (2026-11-27 UNIX
 /// socket default face split).
+/// The board's seat stream face (SEAT-CHANNEL-STREAM slice 3): GET
+/// /v1/seats/<seat>/stream answers `text/event-stream`, replays the last
+/// tail lines of the channel transcript, then follows it — one `data:`
+/// event per transcript line, an SSE comment ping keeping idle proxies
+/// honest. Bounded at 30 minutes so a forgotten tab cannot hold a thread
+/// forever; EventSource reconnects on close and replays the tail. A seat
+/// without a stream channel gets one honest line instead of an empty
+/// stream (an EventSource would just spin retrying a seat that will never
+/// produce one).
+fn seat_stream_sse<S: Read + Write + PeerAddr>(stream: &mut S, seat: &str) -> Result<()> {
+    // Seat names are identifiers, never paths — one strict charset check
+    // before the name touches any file system path.
+    if seat.is_empty() || !seat.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        stream.write_all(
+            b"HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 23\r\n\r\n{\"error\":\"bad seat\"}\n",
+        )?;
+        return Ok(());
+    }
+    let transcript = crate::seatstream::channel_dir(seat).join("transcript.txt");
+    stream.write_all(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n",
+    )?;
+    let mut emit = |s: &mut S, line: &str| -> std::io::Result<()> {
+        write!(s, "data: {line}\n\n")?;
+        s.flush()
+    };
+    if !transcript.is_file() {
+        let executor = store::ledger::open()
+            .and_then(|c| store::ledger::executor_of(&c, seat))
+            .unwrap_or_else(|_| "tmux".to_string());
+        let note = if executor == "stream" {
+            "no turns yet - the channel opens on the first `fleetd seat fire`".to_string()
+        } else {
+            format!(
+                "seat {seat} runs on the {executor} executor - no stream channel (read-only board: attach via tmux)"
+            )
+        };
+        let _ = emit(stream, &note);
+        return Ok(());
+    }
+    let tail = crate::seatstream::tail_file(&transcript, 200);
+    for line in tail.lines() {
+        let _ = emit(stream, line);
+    }
+    let mut offset = std::fs::metadata(&transcript).map(|m| m.len()).unwrap_or(0);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30 * 60);
+    while std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        for line in crate::seatstream::new_lines_since(&transcript, &mut offset) {
+            if emit(stream, &line).is_err() {
+                return Ok(()); // client hung up
+            }
+        }
+        if emit(stream, ": ping").is_err() {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
 pub fn handle_stream<S: Read + Write + PeerAddr>(
     stream: &mut S,
     relay_token: Option<&str>,
-) -> Result<()> {
-    let mut buf = Vec::with_capacity(8192);
+) -> Result<()> {    let mut buf = Vec::with_capacity(8192);
     let mut tmp = [0u8; 4096];
     let header_end;
     loop {
@@ -476,6 +536,19 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
     });
     let token_ok = relay_token.is_none() || auth_header_ok;
     let heartbeat_tokened = relay_token.is_some() && auth_header_ok;
+
+    // SEAT-CHANNEL-STREAM slice 3: the board's seat stream face. SSE — the
+    // channel transcript increments as `data:` events (the human digest the
+    // CLI attach tail reads). Handled before the tuple match below: this
+    // face streams until the client hangs up (or the bound expires,
+    // EventSource then reconnects), so it never returns a (status, payload).
+    let req_path = request_line.split_whitespace().nth(1).unwrap_or("");
+    if let Some(seat) = req_path
+        .strip_prefix("/v1/seats/")
+        .and_then(|r| r.strip_suffix("/stream"))
+    {
+        return seat_stream_sse(stream, seat);
+    }
 
     // The oplog full-text face (/v1/oplog/<id>.log) answers text/plain —
     // everything else stays JSON (board HTML below keeps its sentinel).

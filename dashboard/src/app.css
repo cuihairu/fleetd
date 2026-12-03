@@ -117,6 +117,23 @@ tr:hover td { background: #1a212b; }
 .kv { display: grid; grid-template-columns: 140px 1fr; gap: 4px 12px; font-size: 13px; }
 .kv b { color: var(--dim); font-weight: 400; }
 
+/* Seat stream (SEAT-CHANNEL-STREAM slice 3): the attach face. Terminal-like
+   scrollback, one transcript line per row, auto-scrolled by the component. */
+pre.stream {
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  max-height: 62vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin: 0 0 8px;
+}
+.badge.via.ok { color: var(--ok, #4caf50); border-color: var(--ok, #4caf50); }
+
 /* Phone: single column, big touch targets, host-picker on top. */
 @media (max-width: 480px) {
   main { padding: 10px; gap: 10px; }

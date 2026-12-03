@@ -609,6 +609,44 @@ pub fn stop(seat: &str, hard: bool) -> Result<String> {
     Ok(format!("{seat} | STOPPED {line} (gate handled by caller)"))
 }
 
+/// Complete lines appended to `path` since `*offset` (SEAT-CHANNEL-STREAM
+/// slice 3, the SSE increment face): advances `*offset` past the last
+/// newline seen; a trailing partial line waits for its newline. A
+/// truncated/rewritten file resets the offset so the stream re-reads from
+/// the top instead of silently skipping. Byte offsets, lossy at line
+/// boundaries only — a mid-character cut can never strand the offset.
+pub fn new_lines_since(path: &Path, offset: &mut u64) -> Vec<String> {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Vec::new();
+    };
+    let len = meta.len();
+    if len < *offset {
+        *offset = 0;
+    }
+    if len == *offset {
+        return Vec::new();
+    }
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    if f.seek(SeekFrom::Start(*offset)).is_err() {
+        return Vec::new();
+    }
+    let mut bytes = Vec::new();
+    if f.read_to_end(&mut bytes).is_err() {
+        return Vec::new();
+    }
+    let Some(pos) = bytes.iter().rposition(|b| *b == b'\n') else {
+        return Vec::new();
+    };
+    *offset += (pos + 1) as u64;
+    String::from_utf8_lossy(&bytes[..=pos])
+        .lines()
+        .map(|l| l.trim_end_matches('\r').to_string())
+        .collect()
+}
+
 /// Human attach face: the transcript tail, optionally following. Returns
 /// Err when the seat has no channel yet.
 pub fn attach(seat: &str, lines: usize, follow: bool, stop: &dyn Fn() -> bool) -> Result<String> {
@@ -661,7 +699,9 @@ pub fn attach_under(
     }
 }
 
-fn tail_file(path: &Path, lines: usize) -> String {
+/// Last `lines` lines of one file, newline-terminated (the attach and SSE
+/// faces share the tail).
+pub fn tail_file(path: &Path, lines: usize) -> String {
     let core_lines = fleetd_core::presence::tail_lines(path).unwrap_or_default();
     let start = core_lines.len().saturating_sub(lines);
     core_lines[start..].join("\n") + "\n"
@@ -851,6 +891,48 @@ mod tests {
             )
             .unwrap();
         assert_eq!(n, 1, "the inbox turn needs a baseline row");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sse_increment_reads_only_complete_new_lines() {
+        let dir = temp("sseinc");
+        let p = dir.join("transcript.txt");
+        let mut off = 0u64;
+        assert!(new_lines_since(&p, &mut off).is_empty(), "missing file");
+        std::fs::write(&p, "one\ntwo\npar").unwrap();
+        let v = new_lines_since(&p, &mut off);
+        assert_eq!(v, vec!["one", "two"], "the partial line waits");
+        assert!(off < std::fs::metadata(&p).unwrap().len());
+        {
+            use std::io::Write as _;
+            let mut f = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
+            f.write_all(b"tial\nthree\n").unwrap();
+        }
+        let v = new_lines_since(&p, &mut off);
+        assert_eq!(v, vec!["partial", "three"]);
+        assert_eq!(
+            off as usize,
+            std::fs::metadata(&p).unwrap().len() as usize,
+            "offset rides the file end"
+        );
+        assert!(new_lines_since(&p, &mut off).is_empty(), "quiet at eof");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sse_increment_rereads_after_truncation() {
+        let dir = temp("ssetrunc");
+        let p = dir.join("transcript.txt");
+        std::fs::write(&p, "a\nb\n").unwrap();
+        let mut off = 0u64;
+        assert_eq!(new_lines_since(&p, &mut off), vec!["a", "b"]);
+        std::fs::write(&p, "x\n").unwrap();
+        assert_eq!(
+            new_lines_since(&p, &mut off),
+            vec!["x"],
+            "a shorter file resets the offset"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

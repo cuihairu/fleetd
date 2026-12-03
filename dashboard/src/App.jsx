@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { get, ago, hm, STALE_SECS, parseParams, setParams } from './api.js';
 
 const REFRESH_MS = 30000;
@@ -104,7 +104,7 @@ function TaskTable({ rows }) {
   );
 }
 
-function TasksView() {
+function TasksView({ onWatch }) {
   const { data: queue } = usePoll(() => get('/v1/queue'));
   const { data: summary } = usePoll(() => get('/v1/fleet/summary'));
   const { data: loads } = usePoll(() => get('/v1/load'));
@@ -144,7 +144,7 @@ function TasksView() {
         <h2>Seats · {summary?.seats?.length ?? 0}</h2>
         <div className="grid">
           {(summary?.seats || []).map((s) => (
-            <div className="card" key={s.seat}>
+            <div className="card" key={s.seat} onClick={() => onWatch?.(s.seat)} style={{ cursor: 'pointer' }} title="watch the seat stream">
               <h3>{s.seat}<span className={`badge ${s.status}`}>{s.status}</span></h3>
               <div className="barlbl"><span>{s.current_tag || 'idle'}</span><span>{ago(s.updated_at)}</span></div>
             </div>
@@ -222,12 +222,12 @@ function HealthBanner({ alerts, seats }) {
   );
 }
 
-function HealthGrid({ seats, selfHost }) {
+function HealthGrid({ seats, selfHost, onWatch }) {
   if (!seats?.length) return <div style={{ color: 'var(--dim)' }}>no seats known yet</div>;
   return (
     <div className="grid">
       {seats.map((s) => (
-        <div className={`card lv-${s.level}`} key={s.seat}>
+        <div className={`card lv-${s.level}`} key={s.seat} onClick={() => onWatch?.(s.seat)} style={{ cursor: 'pointer' }} title="watch the seat stream">
           <h3>
             <span className={`badge lv ${s.level}`}>{s.level}</span>
             <span>{s.seat}</span>
@@ -252,7 +252,7 @@ function HealthGrid({ seats, selfHost }) {
   );
 }
 
-function HealthView() {
+function HealthView({ onWatch }) {
   const { data, error } = usePoll(() => get('/v1/health'));
   return (
     <>
@@ -260,7 +260,49 @@ function HealthView() {
       {error && <div style={{ color: 'var(--bad)' }}>{error}</div>}
       <section className="panel">
         <h2>Seats · {(data?.seats || []).length} · on {data?.self_host || '-'}</h2>
-        <HealthGrid seats={data?.seats} selfHost={data?.self_host} />
+        <HealthGrid seats={data?.seats} selfHost={data?.self_host} onWatch={onWatch} />
+      </section>
+    </>
+  );
+}
+
+// Seat stream view (SEAT-CHANNEL-STREAM slice 3): the board's attach face.
+// One SSE connection per seat — the server replays the transcript tail and
+// then pushes every new line as it lands; reconnects are EventSource's own
+// job. Read-only on purpose: the intervention face stays `fleetd seat send`
+// (and `seat fire`), the board only watches.
+function SeatStreamView({ seat, onBack }) {
+  const [lines, setLines] = useState([]);
+  const [live, setLive] = useState(false);
+  const boxRef = useRef(null);
+  const { data: summary } = usePoll(() => get('/v1/fleet/summary'));
+  const me = (summary?.seats || []).find((s) => s.seat === seat);
+  useEffect(() => {
+    setLines([]);
+    setLive(false);
+    const es = new EventSource(`/v1/seats/${encodeURIComponent(seat)}/stream`);
+    es.onopen = () => setLive(true);
+    es.onmessage = (e) => setLines((prev) => [...prev.slice(-800), e.data]);
+    return () => es.close();
+  }, [seat]);
+  useEffect(() => {
+    const box = boxRef.current;
+    if (box) box.scrollTop = box.scrollHeight;
+  }, [lines]);
+  return (
+    <>
+      <button className="back" onClick={onBack}>← all tasks</button>
+      <section className="panel">
+        <h2>
+          seat {seat}
+          {me && <span className={`badge ${me.status}`}>{me.status}</span>}
+          <span className={`badge via ${live ? 'ok' : ''}`}>{live ? 'live' : 'connecting…'}</span>
+        </h2>
+        <pre className="stream" ref={boxRef}>{lines.join('\n')}</pre>
+        <p className="barlbl">
+          <span>sse /v1/seats/{seat}/stream · tail 200 then follow</span>
+          <span>intervene from the cli: fleetd seat send {seat} "..."</span>
+        </p>
       </section>
     </>
   );
@@ -268,8 +310,9 @@ function HealthView() {
 
 export default function App() {
   const initial = useMemo(() => parseParams(window.location.search), []);
-  const [view, setView] = useState(initial.view === 'host' ? 'host' : initial.view === 'health' ? 'health' : 'tasks');
+  const [view, setView] = useState(initial.view === 'host' ? 'host' : initial.view === 'health' ? 'health' : initial.view === 'seat' && initial.seat ? 'seat' : 'tasks');
   const [host, setHost] = useState(initial.host);
+  const [seat, setSeat] = useState(initial.seat);
   // Phone landing: single-column host mode by default (design DASH-3a §3).
   useEffect(() => {
     if (!initial.view && window.innerWidth <= 480) setView('host');
@@ -277,12 +320,17 @@ export default function App() {
 
   const switchView = (v) => {
     setView(v);
-    setParams(v, v === 'host' ? host : '');
+    setParams(v, v === 'host' ? host : '', v === 'seat' ? seat : '');
   };
   const pick = (h) => {
     setHost(h);
     setView('host');
     setParams('host', h);
+  };
+  const watch = (s) => {
+    setSeat(s);
+    setView('seat');
+    setParams('seat', '', s);
   };
   return (
     <>
@@ -296,7 +344,7 @@ export default function App() {
         <div className="meta">auto-refresh 30s · {hm(Date.now() / 1000)}</div>
       </header>
       <main>
-        {view === 'tasks' ? <TasksView /> : view === 'health' ? <HealthView /> : host ? <HostView host={host} onBack={() => switchView('tasks')} /> : <HostOverview onPick={pick} />}
+        {view === 'tasks' ? <TasksView onWatch={watch} /> : view === 'health' ? <HealthView onWatch={watch} /> : view === 'seat' && seat ? <SeatStreamView seat={seat} onBack={() => switchView('tasks')} /> : host ? <HostView host={host} onBack={() => switchView('tasks')} /> : <HostOverview onPick={pick} />}
       </main>
     </>
   );

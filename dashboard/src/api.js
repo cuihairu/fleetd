@@ -30,13 +30,14 @@ export const STALE_SECS = 600;
 export function parseParams(search) {
   const q = new URLSearchParams(search);
   // Keep the raw param: absent view lets the phone landing pick host mode.
-  return { view: q.get('view') || '', host: q.get('host') || '' };
+  return { view: q.get('view') || '', host: q.get('host') || '', seat: q.get('seat') || '' };
 }
 
-export function setParams(view, host) {
+export function setParams(view, host, seat) {
   const q = new URLSearchParams();
   if (view && view !== 'tasks') q.set('view', view);
   if (host) q.set('host', host);
+  if (seat) q.set('seat', seat);
   const s = q.toString();
   history.replaceState(null, '', s ? `/?${s}` : '/');
 }
