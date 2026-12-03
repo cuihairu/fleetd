@@ -170,11 +170,10 @@ pub fn run_one_turn(
     claude_bin: &Path,
     report: &dyn Fn(&str) -> String,
 ) -> Result<TurnOutcome> {
-    let mut argv = core_stream::spawn_argv(prompt, resume);
-    let prompt_idx = argv.len() - 1;
-    argv[prompt_idx] = format!(
+    let argv = core_stream::spawn_argv(resume);
+    let prompt_full = format!(
         "{}\n(fleetd stream seat turn, {})",
-        argv[prompt_idx],
+        prompt,
         chrono::Utc::now().format("%Y-%m-%d")
     );
     let err_file = std::fs::File::create(dir.join("stderr.log"))
@@ -182,11 +181,19 @@ pub fn run_one_turn(
     let mut child = Command::new(claude_bin)
         .args(&argv)
         .current_dir(workdir)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::from(err_file))
         .spawn()
         .with_context(|| format!("spawn claude turn in {}", workdir.display()))?;
+    // The prompt is stdin (never argv — a leading-dash prompt reads as an
+    // option flag; caught live 2026-12-04). The pipe buffer holds a turn
+    // book, so the write cannot deadlock; dropping closes stdin and claude
+    // proceeds.
+    if let Some(mut sin) = child.stdin.take() {
+        use std::io::Write;
+        let _ = sin.write_all(prompt_full.as_bytes());
+    }
     let mut stream = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -736,14 +743,15 @@ mod tests {
         }, arc)
     }
 
-    /// A fake claude: prints the given fixture body then exits. The prompt
-    /// rides as the last argv element; the fake proves it arrived.
+    /// A fake claude: prints the given fixture body then exits. Argv lands
+    /// as `prompt_seen=` lines (the --resume proof); stdin lands as one
+    /// `stdin_seen=` line (the prompt transport proof).
     fn fake_claude(dir: &Path, body: &str, exit: i32) -> PathBuf {
         let bin = dir.join("fake-claude");
         std::fs::write(
             &bin,
             format!(
-                "#!/bin/sh\nprintf 'prompt_seen=%s\\n' \"$@\"\nprintf '%s\\n' '{body}'\nexit {exit}\n"
+                "#!/bin/sh\nprintf 'prompt_seen=%s\\n' \"$@\"\nprintf 'stdin_seen=%s\\n' \"$(cat)\"\nprintf '%s\\n' '{body}'\nexit {exit}\n"
             ),
         )
         .unwrap();
@@ -905,6 +913,10 @@ mod tests {
         // and the channel ended exhausted.
         let t = std::fs::read_to_string(dir.join("transcript.txt")).unwrap();
         assert_eq!(t.matches("--- turn ").count(), 2, "{t}");
+        // The prompts rode stdin, one per turn.
+        let stream = std::fs::read_to_string(dir.join("stream.jsonl")).unwrap();
+        assert!(stream.contains("stdin_seen=first"), "{stream}");
+        assert!(stream.contains("stdin_seen=second"), "{stream}");
         assert_eq!(
             std::fs::read_to_string(dir.join("session-id"))
                 .unwrap()

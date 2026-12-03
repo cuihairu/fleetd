@@ -23,8 +23,12 @@ use crate::presence;
 /// pins the flags — `--verbose` plus `--include-partial-messages` for the
 /// full event stream, bypassPermissions to match the tmux seats' contract.
 /// `resume` continues the seat's prior session (the --resume power-cycle
-/// face); prompt rides as the ONE final argument.
-pub fn spawn_argv(prompt: &str, resume: Option<&str>) -> Vec<String> {
+/// face). The prompt rides on STDIN, not argv (the headless protocol reads
+/// stdin when no positional is given): a prompt is untrusted text and must
+/// never be an argv element — a KB sheet or task book starting with `-`
+/// reads as an option flag (caught live 2026-12-04: "unknown option '- ...
+/// feed-rig-a'" killed the turn before claude started).
+pub fn spawn_argv(resume: Option<&str>) -> Vec<String> {
     let mut v = vec![
         "-p".to_string(),
         "--output-format".to_string(),
@@ -39,7 +43,6 @@ pub fn spawn_argv(prompt: &str, resume: Option<&str>) -> Vec<String> {
         v.push("--resume".to_string());
         v.push(sid.to_string());
     }
-    v.push(prompt.to_string());
     v
 }
 
@@ -282,7 +285,7 @@ mod tests {
 
     #[test]
     fn spawn_argv_is_the_pinned_headless_contract() {
-        let v = spawn_argv("do the thing", None);
+        let v = spawn_argv(None);
         assert_eq!(
             v,
             vec![
@@ -294,17 +297,24 @@ mod tests {
                 "--dangerously-skip-permissions",
                 "--permission-mode",
                 "bypassPermissions",
-                "do the thing",
             ]
         );
     }
 
     #[test]
-    fn resume_argv_carries_the_session_id_before_the_prompt() {
-        let v = spawn_argv("next", Some("abc-123"));
+    fn resume_argv_carries_the_session_id_last() {
+        let v = spawn_argv(Some("abc-123"));
         let resume_at = v.iter().position(|a| a == "--resume").unwrap();
         assert_eq!(v[resume_at + 1], "abc-123");
-        assert_eq!(v.last().unwrap(), "next");
+        assert_eq!(v.last().unwrap(), "abc-123");
+    }
+
+    #[test]
+    fn dash_leading_prompt_is_never_an_argv_element() {
+        // The live-caused shape: a prompt beginning with "- ..." must not
+        // exist in argv at all (it rides stdin).
+        let argv = spawn_argv(None).join(" ");
+        assert!(!argv.contains("do the thing"));
     }
 
     const NOW: f64 = 1_800_000_000.0;
