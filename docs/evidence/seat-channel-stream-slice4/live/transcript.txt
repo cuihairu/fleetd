@@ -1,0 +1,10 @@
+--- turn 1 (2026-12-04 03:47:39) resume=fresh ---
+» 执行 work the todo (dispatch 2026-12-04)
+▷ mark next todo item
+◆ marked an item done
+■ result success
+--- turn 2 (2026-12-04 03:47:39) resume=thrd-rig-1 ---
+» 继续 todo.md 的下一单(自动续派令):若 git status 有未提交面=上单未收口,先按门禁收口(测试+提交+推送+勾行)再开新单;完成一单立即取下一单,全程不问不等;被阻塞的单标 blocked 并取下一个未阻塞单;完成=commit+push 落地远端。
+▷ mark next todo item
+◆ marked an item done
+■ result success

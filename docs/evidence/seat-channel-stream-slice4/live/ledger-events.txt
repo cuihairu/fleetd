@@ -1,0 +1,4 @@
+1|1796327259|codex-rig|c81a738|1|0|stop|completed|
+2|1796327259|codex-rig|c81a738|||review_pending||dispatch 1 awaits adversarial review
+3|1796327259|codex-rig|257f27b|0|0|stop|completed|
+4|1796327259|codex-rig|257f27b|||review_pending||dispatch 2 awaits adversarial review

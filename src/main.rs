@@ -4426,7 +4426,14 @@ fn run_cli(cli: &cli::Cli) -> Result<()> {
                     name,
                     workdir,
                     stream,
-                } => seat_bootstrap(&c, name, workdir.as_deref(), *stream)?,
+                    agent,
+                } => seat_bootstrap(
+                    &c,
+                    name,
+                    workdir.as_deref(),
+                    *stream,
+                    agent.as_deref(),
+                )?,
                 cli::SeatCmd::Fire {
                     name,
                     task,
@@ -4609,7 +4616,13 @@ fn seat_gate_check(c: &Connection, name: &str) -> Result<()> {
 /// The SEAT-CHANNEL-STREAM variant (`--stream`) skips tmux entirely: no
 /// session, no pane — turns are `claude -p --output-format stream-json`
 /// processes fleetd spawns and reads (SEAT-CHANNEL-STREAM ①).
-fn seat_bootstrap(c: &Connection, name: &str, workdir: Option<&str>, stream: bool) -> Result<()> {
+fn seat_bootstrap(
+    c: &Connection,
+    name: &str,
+    workdir: Option<&str>,
+    stream: bool,
+    agent: Option<&str>,
+) -> Result<()> {
     let workdir = workdir.unwrap_or("/home/cui/workspaces");
     let seat_dir = format!("{workdir}/{name}");
     std::fs::create_dir_all(&seat_dir).with_context(|| format!("create seat dir {seat_dir}"))?;
@@ -4618,17 +4631,29 @@ fn seat_bootstrap(c: &Connection, name: &str, workdir: Option<&str>, stream: boo
     if ledger::is_disabled(c, name)? {
         anyhow::bail!("{name} is GATED — fleetd seat enable {name} first");
     }
+    let kind = match agent.map(|a| a.to_ascii_lowercase()).as_deref() {
+        None | Some("claude") => scheduler::seatstream::AgentKind::Claude,
+        Some("codex") => scheduler::seatstream::AgentKind::Codex,
+        Some(other) => anyhow::bail!("unknown agent '{other}' (claude | codex)"),
+    };
+    if agent.is_some() && !stream {
+        anyhow::bail!("--agent only applies to --stream seats (tmux seats run claude by definition)");
+    }
     if stream {
-        // Stream channel: workspace + channel dir + fleetd MCP registration
-        // (best effort — a missing claude only means no queue tools in the
-        // seat's turns, never a broken bootstrap). No tmux anywhere.
+        // Stream channel: workspace + channel dir + agent kind + fleetd MCP
+        // registration (best effort — a missing agent binary only means no
+        // queue tools in the seat's turns, never a broken bootstrap). No
+        // tmux anywhere.
         let ch = scheduler::seatstream::channel_dir(name);
         std::fs::create_dir_all(&ch).with_context(|| format!("create channel dir {}", ch.display()))?;
-        if let Some(claude) = fleetd_core::launch::locate("claude") {
-            let _ = std::process::Command::new(claude)
-                .current_dir(&seat_dir)
-                .args(["mcp", "add", "fleetd", "--", &self_exe, "mcp"])
-                .output();
+        scheduler::seatstream::set_agent_kind(&ch, kind)?;
+        if let Some(agent_bin) = fleetd_core::launch::locate(kind.binary()) {
+            if kind == scheduler::seatstream::AgentKind::Claude {
+                let _ = std::process::Command::new(agent_bin)
+                    .current_dir(&seat_dir)
+                    .args(["mcp", "add", "fleetd", "--", &self_exe, "mcp"])
+                    .output();
+            }
         }
         let now = chrono::Utc::now().timestamp();
         c.execute(
@@ -4637,7 +4662,8 @@ fn seat_bootstrap(c: &Connection, name: &str, workdir: Option<&str>, stream: boo
             rusqlite::params![name, seat_dir, now],
         )?;
         println!(
-            "{name} | BOOTSTRAPPED channel=stream dir={seat_dir} ch={} (turns: fleetd seat fire {name} \"<task>\")",
+            "{name} | BOOTSTRAPPED channel=stream agent={} dir={seat_dir} ch={} (turns: fleetd seat fire {name} \"<task>\")",
+            kind.binary(),
             ch.display()
         );
         return Ok(());

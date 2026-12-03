@@ -101,6 +101,11 @@ pub enum SeatCmd {
         /// Windows-node face). Registered as executor=stream.
         #[arg(long)]
         stream: bool,
+        /// SEAT-CHANNEL-STREAM ④: the agent driving the seat's turns
+        /// (claude default; codex rides the same channel via `codex exec
+        /// --json`). Stream seats only.
+        #[arg(long)]
+        agent: Option<String>,
     },
     /// Paste a task file into a live seat and press Enter
     Fire {

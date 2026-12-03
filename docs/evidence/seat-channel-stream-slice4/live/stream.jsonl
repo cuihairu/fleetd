@@ -1,0 +1,8 @@
+{"type":"thread.started","thread_id":"thrd-rig-1"}
+{"type":"item.completed","item":{"id":"i0","type":"command_execution","command":"mark next todo item","status":"success"}}
+{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"marked an item done"}}
+{"type":"turn.completed","usage":{"input_tokens":9,"output_tokens":4}}
+{"type":"thread.started","thread_id":"thrd-rig-1"}
+{"type":"item.completed","item":{"id":"i0","type":"command_execution","command":"mark next todo item","status":"success"}}
+{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"marked an item done"}}
+{"type":"turn.completed","usage":{"input_tokens":9,"output_tokens":4}}

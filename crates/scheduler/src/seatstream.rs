@@ -41,6 +41,60 @@ pub fn channel_dir_under(home: &Path, seat: &str) -> PathBuf {
     home.join("seats").join(seat)
 }
 
+/// Which agent binary drives a seat's turns (SEAT-CHANNEL-STREAM ④: codex
+/// seats ride the same channel, events and faces as claude seats). Stored
+/// as a channel-local one-word file so a kind change never touches the
+/// ledger schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentKind {
+    Claude,
+    Codex,
+}
+
+impl AgentKind {
+    /// The PATH name of the agent binary.
+    pub fn binary(self) -> &'static str {
+        match self {
+            AgentKind::Claude => "claude",
+            AgentKind::Codex => "codex",
+        }
+    }
+
+    /// The stream-parse face for one line of the agent's event output.
+    pub fn line_fact(
+        self,
+        line: &str,
+    ) -> Result<Option<fleetd_core::seatstream::LineFact>, serde_json::Error> {
+        match self {
+            AgentKind::Claude => fleetd_core::seatstream::line_fact(line),
+            AgentKind::Codex => fleetd_core::seatstream::codex_line_fact(line),
+        }
+    }
+
+    /// The spawn face: one turn's argv (the prompt rides stdin for both).
+    pub fn spawn_argv(self, resume: Option<&str>) -> Vec<String> {
+        match self {
+            AgentKind::Claude => fleetd_core::seatstream::spawn_argv(resume),
+            AgentKind::Codex => fleetd_core::seatstream::codex_spawn_argv(resume),
+        }
+    }
+}
+
+/// Read a channel's agent kind; claude unless the file says `codex` (a
+/// missing file = a pre-existing claude channel, no migration).
+pub fn agent_kind(dir: &Path) -> AgentKind {
+    match std::fs::read_to_string(dir.join("agent")) {
+        Ok(s) if s.trim().eq_ignore_ascii_case("codex") => AgentKind::Codex,
+        _ => AgentKind::Claude,
+    }
+}
+
+/// Persist a channel's agent kind (the `seat bootstrap --agent` face).
+pub fn set_agent_kind(dir: &Path, kind: AgentKind) -> Result<()> {
+    std::fs::write(dir.join("agent"), format!("{}\n", kind.binary()))
+        .with_context(|| format!("write {}", dir.join("agent").display()))
+}
+
 /// Runner heartbeat persisted each phase change (atomic rename: the
 /// reconciler may read concurrently).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -134,11 +188,12 @@ pub fn busy(dir: &Path) -> bool {
 /// line carried one.
 fn record_line(
     line: &str,
+    kind: AgentKind,
     stream: &mut std::fs::File,
     transcript: &mut std::fs::File,
 ) -> Option<String> {
     let _ = writeln!(stream, "{line}");
-    let fact = match core_stream::line_fact(line) {
+    let fact = match kind.line_fact(line) {
         Ok(f) => f,
         Err(_) => return None,
     };
@@ -167,10 +222,11 @@ pub fn run_one_turn(
     workdir: &Path,
     prompt: &str,
     resume: Option<&str>,
-    claude_bin: &Path,
+    kind: AgentKind,
+    agent_bin: &Path,
     report: &dyn Fn(&str) -> String,
 ) -> Result<TurnOutcome> {
-    let argv = core_stream::spawn_argv(resume);
+    let argv = kind.spawn_argv(resume);
     let prompt_full = format!(
         "{}\n(fleetd stream seat turn, {})",
         prompt,
@@ -178,14 +234,14 @@ pub fn run_one_turn(
     );
     let err_file = std::fs::File::create(dir.join("stderr.log"))
         .with_context(|| format!("create {}", dir.join("stderr.log").display()))?;
-    let mut child = Command::new(claude_bin)
+    let mut child = Command::new(agent_bin)
         .args(&argv)
         .current_dir(workdir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::from(err_file))
         .spawn()
-        .with_context(|| format!("spawn claude turn in {}", workdir.display()))?;
+        .with_context(|| format!("spawn {} turn in {}", kind.binary(), workdir.display()))?;
     // The prompt is stdin (never argv — a leading-dash prompt reads as an
     // option flag; caught live 2026-12-04). The pipe buffer holds a turn
     // book, so the write cannot deadlock; dropping closes stdin and claude
@@ -209,11 +265,11 @@ pub fn run_one_turn(
     if let Some(out) = child.stdout.take() {
         for line in BufReader::new(out).lines() {
             let Ok(line) = line else { break };
-            let sid = record_line(&line, &mut stream, &mut transcript);
+            let sid = record_line(&line, kind, &mut stream, &mut transcript);
             if sid.is_some() {
                 session_id = sid;
             }
-            if let Ok(Some(f)) = core_stream::line_fact(&line) {
+            if let Ok(Some(f)) = kind.line_fact(&line) {
                 if f.is_result {
                     result = Some((
                         f.subtype.unwrap_or_else(|| "unknown".into()),
@@ -224,7 +280,7 @@ pub fn run_one_turn(
             }
         }
     }
-    let status = child.wait().context("wait for the claude turn")?;
+    let status = child.wait().context("wait for the agent turn")?;
     let exit_code = status.code().unwrap_or(-1);
     let (subtype, cost, dur) = match result {
         Some((s, c, d)) => (Some(s), c, d),
@@ -307,7 +363,8 @@ pub fn run_turns_in(
     dir: &Path,
     workdir: &Path,
     report: &dyn Fn(&str) -> String,
-    claude_bin: &Path,
+    agent_bin: &Path,
+    kind: AgentKind,
 ) -> Result<()> {
     let mut turn_no: u64 = state_read(dir).map(|s| s.turn).unwrap_or(0);
     loop {
@@ -336,7 +393,7 @@ pub fn run_turns_in(
             let _ = writeln!(t, "» {}", prompt.replace(['\r', '\n'], " "));
         }
         let outcome =
-            run_one_turn(dir, workdir, &prompt, resume.as_deref(), claude_bin, report);
+            run_one_turn(dir, workdir, &prompt, resume.as_deref(), kind, agent_bin, report);
         let outcome = match outcome {
             Ok(o) => o,
             Err(e) => {
@@ -381,13 +438,19 @@ pub fn run_turns_in(
 /// The runner's CLI entry (`fleetd seat stream-run <seat>`): resolves the
 /// channel dir and workspace from the ledger, reports through the real
 /// ledger ingest (verdict + gate + callbacks + auto-continue, the exact
-/// path a tmux Stop hook's POST takes), and locates claude on PATH.
+/// path a tmux Stop hook's POST takes), and locates the seat's agent
+/// binary (claude by default; `agent` file says codex → codex) on PATH.
 pub fn run_turns_with(seat: &str) -> Result<()> {
     let dir = channel_dir(seat);
     let workdir = seat_workdir(seat);
-    let claude = launch::locate("claude")
-        .with_context(|| "claude not found on PATH or in ~/.local/bin (stream seat needs it)")?;
-    run_turns_in(&dir, &workdir, &ledger_report, &claude)
+    let kind = agent_kind(&dir);
+    let bin = launch::locate(kind.binary()).with_context(|| {
+        format!(
+            "{} not found on PATH or in ~/.local/bin (stream seat needs it)",
+            kind.binary()
+        )
+    })?;
+    run_turns_in(&dir, &workdir, &ledger_report, &bin, kind)
 }
 
 /// The runner's stop-event face: the real ledger ingest.
@@ -840,6 +903,104 @@ mod tests {
     }
 
     #[test]
+    fn agent_kind_reads_the_channel_file() {
+        let dir = temp("agentkind");
+        // Missing file: a pre-existing channel stays claude (no migration).
+        assert_eq!(agent_kind(&dir), AgentKind::Claude);
+        set_agent_kind(&dir, AgentKind::Codex).unwrap();
+        assert_eq!(agent_kind(&dir), AgentKind::Codex);
+        std::fs::write(dir.join("agent"), "claude\n").unwrap();
+        assert_eq!(agent_kind(&dir), AgentKind::Claude);
+        // Garbage never promotes a seat to codex.
+        std::fs::write(dir.join("agent"), "cortex\n").unwrap();
+        assert_eq!(agent_kind(&dir), AgentKind::Claude);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const CODEX_FIXTURE: &str = concat!(
+        r#"{"type":"thread.started","thread_id":"thrd-42"}"#,
+        "\n",
+        r#"{"type":"item.completed","item":{"id":"i0","type":"agent_message","text":"codex at work"}}"#,
+        "\n",
+        r#"{"type":"item.completed","item":{"id":"i1","type":"command_execution","command":"cargo build","status":"success"}}"#,
+        "\n",
+        r#"{"type":"item.completed","item":{"id":"i2","type":"reasoning","text":"hidden thinking"}}"#,
+        "\n",
+        r#"{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}"#,
+        "\n",
+    );
+
+    #[test]
+    fn a_codex_seat_streams_the_codex_contract() {
+        let dir = temp("codex-turn");
+        let workdir = temp("codex-ws");
+        std::fs::create_dir_all(&workdir).unwrap();
+        let (report, events) = recorder();
+        let bin = fake_claude(&workdir, CODEX_FIXTURE, 0);
+        let outcome = run_one_turn(
+            &dir,
+            &workdir,
+            "codex_marker do things",
+            None,
+            AgentKind::Codex,
+            &bin,
+            &report,
+        )
+        .unwrap();
+        // Session id from thread.started (not claude's init).
+        assert_eq!(outcome.session_id.as_deref(), Some("thrd-42"));
+        // turn.completed is the terminal result.
+        assert_eq!(outcome.result_subtype.as_deref(), Some("success"));
+        assert_eq!(outcome.exit_code, 0);
+        // Human transcript: the codex digest, reasoning items suppressed.
+        let t = std::fs::read_to_string(dir.join("transcript.txt")).unwrap();
+        assert!(t.contains("◆ codex at work"), "{t}");
+        assert!(t.contains("▷ cargo build"), "{t}");
+        assert!(t.contains("■ result success"), "{t}");
+        assert!(!t.contains("hidden thinking"), "reasoning leaked: {t}");
+        assert!(!t.contains("\"type\":\"item"), "raw JSON leaked: {t}");
+        // The raw stream keeps everything, byte-faithful.
+        let stream = std::fs::read_to_string(dir.join("stream.jsonl")).unwrap();
+        assert!(stream.contains("thread.started"), "{stream}");
+        assert!(stream.contains("reasoning"), "{stream}");
+        // One stop event, tmux-hook shape — the codex seat rides the same
+        // verdict/gate/feed path.
+        assert_eq!(events.lock().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&workdir);
+    }
+
+    #[test]
+    fn a_codex_resume_turn_uses_the_resume_subcommand() {
+        let dir = temp("codex-resume");
+        let workdir = temp("codex-resume-ws");
+        std::fs::create_dir_all(&workdir).unwrap();
+        let (report, _events) = recorder();
+        // The fake echoes argv, so the resume face lands in the raw stream.
+        let bin = fake_claude(&workdir, CODEX_FIXTURE, 0);
+        run_one_turn(
+            &dir,
+            &workdir,
+            "next",
+            Some("thrd-42"),
+            AgentKind::Codex,
+            &bin,
+            &report,
+        )
+        .unwrap();
+        let stream = std::fs::read_to_string(dir.join("stream.jsonl")).unwrap();
+        assert!(
+            stream.contains("prompt_seen=resume"),
+            "codex resume subcommand: {stream}"
+        );
+        assert!(stream.contains("prompt_seen=thrd-42"), "{stream}");
+        assert!(stream.contains("prompt_seen=-"), "stdin placeholder: {stream}");
+        assert!(stream.contains("stdin_seen=next"), "prompt on stdin: {stream}");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&workdir);
+    }
+
+    #[test]
     fn feed_to_a_busy_seat_lands_in_the_inbox_append_only() {
         let dir = temp("feedbusy");
         // This test process is alive, so the state reads busy — exactly the
@@ -967,6 +1128,7 @@ mod tests {
             &workdir,
             "prompt_marker do things",
             None,
+            AgentKind::Claude,
             &bin,
             &report,
         )
@@ -1013,7 +1175,7 @@ mod tests {
             r#"{"type":"system","subtype":"init","session_id":"x"}"#,
             3,
         );
-        let outcome = run_one_turn(&dir, &workdir, "go", None, &bin, &report).unwrap();
+        let outcome = run_one_turn(&dir, &workdir, "go", None, AgentKind::Claude, &bin, &report).unwrap();
         assert_eq!(outcome.exit_code, 3);
         assert_eq!(outcome.result_subtype, None);
         assert_eq!(outcome.session_id.as_deref(), Some("x"));
@@ -1033,7 +1195,7 @@ mod tests {
         std::fs::write(dir.join("turn.md"), "first\n").unwrap();
         std::fs::write(dir.join("inbox"), "second\n").unwrap();
         let bin = fake_claude(&workdir, FIXTURE, 0);
-        run_turns_in(&dir, &workdir, &report, &bin).unwrap();
+        run_turns_in(&dir, &workdir, &report, &bin, AgentKind::Claude).unwrap();
         // Both turns ran, session-id persisted for the next fire's --resume,
         // and the channel ended exhausted.
         let t = std::fs::read_to_string(dir.join("transcript.txt")).unwrap();
@@ -1068,12 +1230,12 @@ mod tests {
         let (report, _events) = recorder();
         std::fs::write(dir.join("turn.md"), "first\n").unwrap();
         let bin = fake_claude(&workdir, FIXTURE, 0);
-        run_turns_in(&dir, &workdir, &report, &bin).unwrap();
+        run_turns_in(&dir, &workdir, &report, &bin, AgentKind::Claude).unwrap();
         // The first turn was fresh (no --resume on argv 1..n).
         let stream = std::fs::read_to_string(dir.join("stream.jsonl")).unwrap();
         assert!(!stream.contains("prompt_seen=--resume"), "first turn must be fresh");
         std::fs::write(dir.join("inbox"), "follow-up\n").unwrap();
-        run_turns_in(&dir, &workdir, &report, &bin).unwrap();
+        run_turns_in(&dir, &workdir, &report, &bin, AgentKind::Claude).unwrap();
         let stream = std::fs::read_to_string(dir.join("stream.jsonl")).unwrap();
         // The fake echoes each argv element as `prompt_seen=<arg>`: the
         // second turn carries exactly one --resume flag with the recorded
@@ -1097,7 +1259,7 @@ mod tests {
         let (report, _events) = recorder();
         std::fs::write(dir.join("turn.md"), "go\n").unwrap();
         let ghost = workdir.join("no-such-claude-binary");
-        let err = run_turns_in(&dir, &workdir, &report, &ghost)
+        let err = run_turns_in(&dir, &workdir, &report, &ghost, AgentKind::Claude)
             .unwrap_err()
             .to_string();
         assert!(err.contains("turn failed"), "{err}");

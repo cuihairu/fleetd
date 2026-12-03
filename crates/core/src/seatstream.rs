@@ -46,6 +46,103 @@ pub fn spawn_argv(resume: Option<&str>) -> Vec<String> {
     v
 }
 
+/// The codex seat agent's argv for one turn (SEAT-CHANNEL-STREAM ④:
+/// codex seats ride the same channel via `codex exec --json`). The prompt
+/// rides stdin (`-` = read stdin; the same never-in-argv rule as claude).
+/// `resume` continues the seat's thread (`codex exec resume <id> -` —
+/// clap takes parent options before the subcommand). Full bypass mirrors
+/// the claude seats' bypassPermissions contract.
+pub fn codex_spawn_argv(resume: Option<&str>) -> Vec<String> {
+    let mut v = vec![
+        "exec".to_string(),
+        "--json".to_string(),
+        "--dangerously-bypass-approvals-and-sandbox".to_string(),
+    ];
+    if let Some(sid) = resume {
+        v.push("resume".to_string());
+        v.push(sid.to_string());
+    }
+    v.push("-".to_string());
+    v
+}
+
+/// Facts extracted from one codex `--json` event line, mapped onto the
+/// same LineFact the claude parser produces (2026-12-04 live probe,
+/// codex-cli 0.173.0 against the bifrost gateway):
+///   {"type":"thread.started","thread_id":"…"}
+///   {"type":"item.completed","item":{"type":"agent_message","text":…}}
+///   {"type":"item.completed","item":{"type":"command_execution","command":…}}
+///   {"type":"turn.completed","usage":{…}}
+///   {"type":"turn.failed","error":{"message":"…"}}
+///   {"type":"error","message":"…"}   (top-level, mid-turn)
+pub fn codex_line_fact(line: &str) -> Result<Option<LineFact>, serde_json::Error> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let v: serde_json::Value = serde_json::from_str(trimmed)?;
+    let mut f = match v.get("type").and_then(|t| t.as_str()) {
+        Some("thread.started") => LineFact {
+            kind: "system".into(),
+            session_id: v.get("thread_id").and_then(|s| s.as_str()).map(String::from),
+            ..Default::default()
+        },
+        Some("item.completed") => {
+            let item = v.get("item").unwrap_or(&serde_json::Value::Null);
+            let item_ty = item.get("type").and_then(|t| t.as_str());
+            // Dispatch on the item type: reasoning (and any future shape)
+            // stays untracked; only agent_message, command_execution and
+            // error items reach the transcript digest.
+            match item_ty {
+                Some("agent_message") => LineFact {
+                    kind: "assistant".into(),
+                    text: item
+                        .get("text")
+                        .and_then(|t| t.as_str())
+                        .map(|t| t.trim().to_string())
+                        .filter(|t| !t.is_empty()),
+                    ..Default::default()
+                },
+                Some("command_execution") => LineFact {
+                    kind: "assistant".into(),
+                    tool: item.get("command").and_then(|c| c.as_str()).map(String::from),
+                    ..Default::default()
+                },
+                Some("error") => LineFact {
+                    kind: "assistant".into(),
+                    text: item
+                        .get("message")
+                        .and_then(|t| t.as_str())
+                        .map(|t| t.trim().to_string())
+                        .filter(|t| !t.is_empty()),
+                    ..Default::default()
+                },
+                _ => LineFact {
+                    kind: "other".into(),
+                    ..Default::default()
+                },
+            }
+        }
+        Some("turn.completed") => LineFact {
+            kind: "result".into(),
+            is_result: true,
+            subtype: Some("success".into()),
+            ..Default::default()
+        },
+        Some("turn.failed") => LineFact {
+            kind: "result".into(),
+            is_result: true,
+            subtype: Some("error".into()),
+            ..Default::default()
+        },
+        _ => LineFact {
+            kind: "other".into(),
+            ..Default::default()
+        },
+    };
+    Ok(Some(f))
+}
+
 /// Facts extracted from one stream-json line, leniently: broken JSON or
 /// unknown shapes yield `None` (the transcript classifier skips them the
 /// same way). `raw` is never echoed back — only the human digest rides.
@@ -281,6 +378,113 @@ mod tests {
         let f = line_fact(r#"{"type":"user","message":{}}"#).unwrap().unwrap();
         assert_eq!(f.kind, "user");
         assert_eq!(render_fact(&f), None);
+    }
+
+    // codex event shapes captured live 2026-12-04 (codex-cli 0.173.0,
+    // bifrost gateway): thread.started, item.completed, turn.failed.
+    const CODEX_THREAD: &str = r#"{"type":"thread.started","thread_id":"0a1b2c3d-4e5f-6070-8090-a0b0c0d0e0f0"}"#;
+    const CODEX_MSG: &str = r#"{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"probe-ok"}}"#;
+    const CODEX_CMD: &str = r#"{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"cargo test --workspace","aggregated_output":"…","exit_code":0,"status":"success"}}"#;
+    const CODEX_TURN_OK: &str = r#"{"type":"turn.completed","usage":{"input_tokens":120,"cached_input_tokens":0,"output_tokens":31}}"#;
+    const CODEX_TURN_FAIL: &str = r#"{"type":"turn.failed","error":{"message":"Missing environment variable: `BIFROST_API_KEY`"}}"#;
+    const CODEX_ERR: &str = r#"{"type":"error","message":"stream disconnected"}"#;
+
+    #[test]
+    fn codex_thread_started_carries_the_session_id() {
+        let f = codex_line_fact(CODEX_THREAD).unwrap().unwrap();
+        assert_eq!(f.kind, "system");
+        assert_eq!(
+            f.session_id.as_deref(),
+            Some("0a1b2c3d-4e5f-6070-8090-a0b0c0d0e0f0")
+        );
+        assert!(!f.is_result);
+        assert_eq!(render_fact(&f), None, "thread.started renders nothing");
+    }
+
+    #[test]
+    fn codex_agent_message_renders_text() {
+        let f = codex_line_fact(CODEX_MSG).unwrap().unwrap();
+        assert_eq!(f.kind, "assistant");
+        assert_eq!(f.text.as_deref(), Some("probe-ok"));
+        assert_eq!(render_fact(&f).as_deref(), Some("◆ probe-ok"));
+    }
+
+    #[test]
+    fn codex_command_execution_renders_the_command() {
+        let f = codex_line_fact(CODEX_CMD).unwrap().unwrap();
+        assert_eq!(f.kind, "assistant");
+        assert_eq!(f.tool.as_deref(), Some("cargo test --workspace"));
+        assert_eq!(
+            render_fact(&f).as_deref(),
+            Some("▷ cargo test --workspace")
+        );
+    }
+
+    #[test]
+    fn codex_turn_completed_is_a_success_result() {
+        let f = codex_line_fact(CODEX_TURN_OK).unwrap().unwrap();
+        assert!(f.is_result);
+        assert_eq!(f.subtype.as_deref(), Some("success"));
+        assert_eq!(render_fact(&f).as_deref(), Some("■ result success"));
+    }
+
+    #[test]
+    fn codex_turn_failed_is_an_error_result() {
+        let f = codex_line_fact(CODEX_TURN_FAIL).unwrap().unwrap();
+        assert!(f.is_result);
+        assert_eq!(f.subtype.as_deref(), Some("error"));
+        assert_eq!(render_fact(&f).as_deref(), Some("■ result error"));
+    }
+
+    #[test]
+    fn codex_reasoning_items_parse_but_render_nothing() {
+        // item.completed with no text/command → untracked (renders nothing),
+        // so reasoning/other shapes never pollute the transcript digest.
+        let f = codex_line_fact(
+            r#"{"type":"item.completed","item":{"id":"item_2","type":"reasoning","text":"thinking…"}}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(render_fact(&f), None);
+        let f2 = codex_line_fact(CODEX_ERR).unwrap().unwrap();
+        assert_eq!(render_fact(&f2), None, "top-level error renders nothing");
+    }
+
+    #[test]
+    fn codex_broken_lines_error_like_the_claude_face() {
+        assert!(matches!(codex_line_fact(""), Ok(None)));
+        assert!(codex_line_fact("{broken").is_err());
+    }
+
+    #[test]
+    fn codex_spawn_argv_is_the_exec_json_contract() {
+        assert_eq!(
+            codex_spawn_argv(None),
+            vec![
+                "exec",
+                "--json",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "-",
+            ]
+        );
+    }
+
+    #[test]
+    fn codex_resume_takes_parent_options_before_the_subcommand() {
+        // clap order: `codex exec <OPTIONS> resume <sid> -` — options must
+        // precede the resume subcommand or the parse fails.
+        let v = codex_spawn_argv(Some("0a1b-thread"));
+        assert_eq!(v[0], "exec");
+        assert_eq!(v[1], "--json");
+        let resume_at = v.iter().position(|a| a == "resume").unwrap();
+        assert_eq!(v[resume_at + 1], "0a1b-thread");
+        assert_eq!(v.last().unwrap(), "-", "prompt rides stdin via -");
+    }
+
+    #[test]
+    fn codex_prompt_is_never_an_argv_element() {
+        let argv = codex_spawn_argv(None).join(" ");
+        assert!(!argv.contains("do the thing"));
     }
 
     #[test]
