@@ -48,6 +48,17 @@
 - [x] QUEUE-DOC-DRIFT-001 [P2] (299bba6) 核定并对齐回收和去重口径。D-4 写心跳断 5 分钟回收，代码全局超时兜底为 45 分钟；D-11 写进 `review` 释放 dedup key，查询仍将 `review` 算作在途。验收=决策文档、实现与回归测试使用同一规则，说明全局回收与席位 ETA 规则的关系。依据 [D-4](docs/design/DECISIONS.md#L35)、[D-11](docs/design/DECISIONS.md#L60)、[回收常量](crates/core/src/queue.rs#L11)、[去重查询](crates/store/src/queue.rs#L377)。
 - [x] TEST-REVIEWER-ISOLATION-001 [P2] (759c9d5) 隔离 reviewer 的默认链测试。现有用例硬编码进入 `/home/cui/workspaces/kode` 并运行其测试，仓库不存在时用例也无法验证预期。验收=使用临时仓库或受控测试 runner 验证空链回退，任意工作目录均可运行，完整 workspace 测试无需跳过该用例。依据 [路径解析](crates/core/src/reviewer.rs#L67)、[测试用例](crates/core/src/reviewer.rs#L210)。
 
+## 2026-12-04 对抗审查续查（基线 7a93ff7）
+
+> 本轮核对账本快照与恢复、自更新健康检查、React 看板。隔离 HOME 下 `cargo test --locked -p store queue_snapshot` 5 条通过。快照字段缺失和跨账本覆盖用本机已有的 abfd0e7 CLI 在临时账本复现，并核对 7a93ff7 同一路径。恢复、自更新和看板的其余结论来自代码审查。
+
+- [ ] QUEUE-SNAPSHOT-SCHEMA-001 [P1] 恢复后的队列表须符合已记录的 schema 版本，并保留待审时间。临时账本实测，源行有 `review_at`，快照表无该列。浅层恢复先 DROP 再按旧 DDL 建表，保留原 schema 版本，重启后迁移不会补 v16 的 `review_at`，队列回收和送审会遇到缺列；深层重建能创建该列，但恢复时仍丢时间。DROP、建表和回填也未放进同一事务。验收=浅层和深层恢复后可执行回收和送审，带时间的待审单保持原审查年龄，旧快照按兼容规则恢复，模拟写回失败时保留原账本或上次完整恢复结果。依据 [快照字段](crates/store/src/queue_snapshot.rs#L33)、[恢复流程](crates/store/src/queue_snapshot.rs#L266)、[v16 迁移](crates/store/src/ledger.rs#L472)。
+- [ ] QUEUE-SNAPSHOT-SCOPE-001 [P1] 将快照绑定源账本，隔离不同 `FLEETD_DB`。同一临时 HOME 下，实测 alpha 和 beta 两个账本都发布到 `~/.fleetd/queue-snapshot.db`，beta 覆盖 alpha。恢复只检查快照含队列表，可能把另一账本的任务恢复到当前账本。验收=同一 HOME 下两个账本可分别备份与恢复，显式提供错账本的快照会拒绝并保留当前数据，默认路径的旧快照有明确迁移规则。依据 [快照路径](crates/store/src/queue_snapshot.rs#L25)、[恢复入口](crates/store/src/queue_snapshot.rs#L187)、[快照读取](crates/store/src/queue_snapshot.rs#L238)。
+- [ ] QUEUE-SNAPSHOT-CADENCE-001 [P2] 修正生产快照的 50 写触发。定时作业每次启动新的 `fleetd queue snapshot-tick` 进程，读取本进程的写计数，看不到 CLI 或常驻调度器写入，现有注入计数的单测未覆盖这一路径。验收=5 分钟内通过独立进程累计写入 50 次后，下一次定时检查发布快照；低于阈值仍按时间周期触发，进程重启后计数仍可正确比较。依据 [作业注册](src/main.rs#L5324)、[CLI 入口](src/main.rs#L2405)、[计数读取](crates/store/src/queue_snapshot.rs#L141)。
+- [ ] SELFUPDATE-HEALTH-SCHEMA-001 [P1] 自更新健康检查须核对运行版本和台账可写状态。`update --drain --restart` 只要求 systemd active 和 `/v1/load` 返回 200；降级只读的 serve 仍能读 load，启动却跳过 cron 和队列循环，所以可能报告更新健康而舰队停止调度。验收=正常候选通过；旧实例仍在回答或候选以 `schema.mode=read_only` 启动时健康检查失败，回滚后的健康判定也使用同样条件。依据 [更新探针](crates/scheduler/src/selfupdate.rs#L497)、[状态字段](crates/scheduler/src/events.rs#L1218)、[只读启动](src/main.rs#L5314)。
+- [ ] DASHBOARD-HOST-NAV-001 [P2] 修复 Tasks 页机器卡片下钻及主机切换后的数据归属。Tasks 页点卡片仅替换查询参数，React 的视图状态未切换；主机轮询 effect 只依赖间隔，若组件复用，切换 host 后仍会轮询旧主机。验收=点击后立即打开主机详情，切换主机后标题、轮询请求和指标属于同一台，延迟到达的旧响应无法覆盖新主机数据。依据 [轮询](dashboard/src/App.jsx#L17)、[卡片入口](dashboard/src/App.jsx#L123)、[选机状态](dashboard/src/App.jsx#L321)。
+- [ ] DASHBOARD-STREAM-RESUME-001 [P2] 修复席位流初次接入、重连和断线状态（补入 SEAT-CHANNEL-STREAM 的看板验收）。服务端先重放尾部再取文件长度作为跟读偏移，两步之间追加的行会被跳过；重连会再重放尾部，浏览器把重复行追加进历史且断线后仍显示 live。验收=在尾部重放期间追加日志时无丢行，断线恢复后无重复行，连接状态与实际一致，游标无法续读时显示缺口。依据 [SSE 服务端](crates/scheduler/src/events.rs#L419)、[订阅状态](dashboard/src/App.jsx#L274)。
+
 ## 执行面（EXECUTOR-001 任务书 + D2/D5/D6）
 
 - [x] EXECUTOR-001 [P2] 席位环境类型登记 + libtmux：seats 表加 executor 列（tmux/container/native/vm，默认 tmux），dispatch 按 executor 路由（非 tmux 先占位明确报错），/v1/fleet 加列；libtmux-rs（pin 0.1.2）进 fleetd-core，新代码用 typed API，tmux_run 14 处调用点渐进迁移不翻：验收=单测 + `fleetd fleet` 显示 executor 列（2026-12-03 核验即勾=各半已随既有交付落地：executor 列=schema v2（ledger.rs:257，默认 tmux）；路由=events.rs executor_map+machine 行防御过滤；/v1/fleet 与 `fleetd fleet` 均显 executor 列（实测输出在列）；libtmux typed API 转生产=单B 25916c3；LIBTMUX-MIGRATE 的 14 处渐进迁移仍开（P3 单独行））
