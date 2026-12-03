@@ -35,29 +35,45 @@ const TAIL_BYTES: u64 = 1024;
 /// Find `binary` the way a shell would (`command -v`), then where the
 /// user-level installers put it: `PATH` first, `~/.local/bin/<binary>`
 /// second — the systemd and non-interactive-ssh PATH often lack it.
+/// HOME-less environments (a Windows ssh session carries USERPROFILE,
+/// not HOME) fall back to the platform home dir.
 pub fn locate(binary: &str) -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")
+        .or_else(|| dirs::home_dir().map(|p| p.into_os_string()));
     locate_in(
         binary,
         std::env::var_os("PATH").as_deref(),
-        std::env::var_os("HOME").as_deref(),
+        home.as_deref(),
     )
 }
 
 /// `locate` with the environment passed in (tests must not race on env).
+/// Windows installers name binaries `<name>.exe` (`claude.exe`, `codex.exe`),
+/// so that suffix is tried beside the bare name — harmless on unix, where
+/// such a file is simply never there.
 pub fn locate_in(binary: &str, path: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     if binary.contains('/') {
         return is_executable(Path::new(binary)).then(|| PathBuf::from(binary));
     }
+    let names = [binary.to_string(), format!("{binary}.exe")];
     if let Some(path) = path {
         for dir in std::env::split_paths(path) {
-            let cand = dir.join(binary);
-            if is_executable(&cand) {
-                return Some(cand);
+            for name in &names {
+                let cand = dir.join(name);
+                if is_executable(&cand) {
+                    return Some(cand);
+                }
             }
         }
     }
-    let cand = PathBuf::from(home?).join(".local/bin").join(binary);
-    is_executable(&cand).then_some(cand)
+    let home = PathBuf::from(home?);
+    for name in &names {
+        let cand = home.join(".local/bin").join(name);
+        if is_executable(&cand) {
+            return Some(cand);
+        }
+    }
+    None
 }
 
 fn is_executable(p: &Path) -> bool {
@@ -173,9 +189,43 @@ pub fn spawn_detached_split(
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    command
+    #[cfg(windows)]
+    let mut breakaway = false;
+    #[cfg(windows)]
+    {
+        // Two live-proven kill paths on Windows (2026-12-04, imac): a
+        // console-attached child dies when its console closes, and an
+        // sshd session job (kill-on-close) claims every child — console
+        // detach alone left the runner dead mid-turn twice. DETACHED_
+        // PROCESS removes the console; CREATE_BREAKAWAY_FROM_JOB walks
+        // out of the session job; CREATE_NEW_PROCESS_GROUP mirrors the
+        // unix process_group(0) so one group signal can take a turn down.
+        // A job without breakaway-ok refuses the create — the retry below
+        // falls back to console-detached only (a failed spawn must not
+        // break the launch; the service face never had the job problem).
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        breakaway = true;
+        command.creation_flags(
+            DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB,
+        );
+    }
+    let mut child = command
         .spawn()
-        .with_context(|| format!("spawn {} in {}", binary.display(), cwd.display()))
+        .with_context(|| format!("spawn {} in {}", binary.display(), cwd.display()));
+    #[cfg(windows)]
+    if child.is_err() && breakaway {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+        child = command
+            .spawn()
+            .with_context(|| format!("spawn {} in {}", binary.display(), cwd.display()));
+    }
+    child
 }
 
 /// What the grace window saw.
@@ -365,6 +415,48 @@ mod tests {
         assert_eq!(
             locate_in("agent-x", Some(path.as_os_str()), Some(home.as_os_str())),
             Some(bin.join("agent-x"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_exe_suffix_is_a_lookup_candidate() {
+        // Windows installers ship claude.exe / codex.exe; the bare-name scan
+        // missed them (live 2026-12-04 on imac: "claude not found on PATH"
+        // while `where claude` found claude.exe). The suffix candidate rides
+        // beside the bare name, in PATH and in the home fallback alike.
+        let dir = temp("locate-exe");
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("agent-x.exe"), "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        chmod(bin.join("agent-x.exe"), 0o755);
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join(".local/bin")).unwrap();
+        std::fs::write(home.join(".local/bin/agent-x.exe"), "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        chmod(home.join(".local/bin/agent-x.exe"), 0o755);
+        let path = std::env::join_paths([&bin, Path::new("/nonexistent")]).unwrap();
+        assert_eq!(
+            locate_in("agent-x", Some(path.as_os_str()), Some(home.as_os_str())),
+            Some(bin.join("agent-x.exe")),
+            "PATH scan tries the exe suffix"
+        );
+        assert_eq!(
+            locate_in("agent-x", None, Some(home.as_os_str())),
+            Some(home.join(".local/bin/agent-x.exe")),
+            "home fallback tries the exe suffix"
+        );
+        // Bare name still wins when both exist.
+        std::fs::write(bin.join("agent-y"), "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        chmod(bin.join("agent-y"), 0o755);
+        std::fs::write(bin.join("agent-y.exe"), "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        chmod(bin.join("agent-y.exe"), 0o755);
+        assert_eq!(
+            locate_in("agent-y", Some(bin.as_os_str()), None),
+            Some(bin.join("agent-y"))
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
