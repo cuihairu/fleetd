@@ -1149,7 +1149,10 @@ pub fn channel_self_update(base: &str, check_only: bool) -> Result<String> {
     // One .bak, then the rename dance: the window where the binary is
     // missing is one rename (unix both steps; windows renames a running
     // exe fine). A new binary that cannot even say --version rolls back.
-    if cfg!(unix) {
+    // Compile-time gate, not `if cfg!(unix)`: the import and `from_mode`
+    // only exist on unix, and the windows build still has to typecheck.
+    #[cfg(unix)]
+    {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&new_bin, std::fs::Permissions::from_mode(0o755))
             .context("chmod the new binary")?;
