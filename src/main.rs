@@ -1093,13 +1093,99 @@ fn dispatch(
     // Machine-plane route (FLEETD-SCHED-MACHINE-001): pick + launch move
     // through the pool mailbox (caps filter -> least load -> submit, a
     // HeadlessExecutor slot consumer performs the launch). The CLI face
-    // never regresses: any machine-plane failure falls through to the
-    // legacy pick+launch path, unchanged.
-    match dispatch_via_machines(cfg, task_file, repo, &gated, host_caps) {
-        Ok(()) => return Ok(()),
-        Err(e) => eprintln!("fleetd: machine route unavailable ({e}); legacy path"),
+    // never regresses: a machine-plane failure falls through to the legacy
+    // pick+launch path — unless tagged NoRelaunch (DISPATCH-FALLBACK-001:
+    // an attempt that may already have started never launches twice).
+    // DISPATCH-FALLBACK-001: the task's required tags are parsed once and
+    // handed to both routes, so the legacy fallback applies the same hard
+    // constraints the machine pool applies at route time.
+    let required_tags = fleetd_core::queue::parse_requires(&payload_text);
+    let receipt = match dispatch_via_machines(cfg, task_file, repo, &gated, host_caps) {
+        Ok(receipt) => receipt,
+        Err(e) => {
+            // DISPATCH-FALLBACK-001: a NoRelaunch-tagged error means the
+            // attempt already (or may have) started on the machine — a
+            // legacy launch here would run the same task twice.
+            if !legacy_fallback_allowed(&e) {
+                return Err(e);
+            }
+            eprintln!("fleetd: machine route unavailable ({e}); legacy path");
+            return dispatch_legacy(cfg, task_file, repo, &gated, host_caps, &required_tags);
+        }
+    };
+    // Delivered: record + adopt, OUTSIDE the fallback match. A ledger
+    // failure here returns straight out of dispatch() — the job stays
+    // launched exactly once and no legacy re-dispatch is triggered
+    // (DISPATCH-FALLBACK-001; the row shape is the one both routes share).
+    let conn = dispatch_ledger_conn()?;
+    let id = record_dispatch_row(&conn, &receipt.machine_id, repo, task_file)?;
+    println!("LEDGER id={} host={} state=dispatched", id, receipt.machine_id);
+    // MACHINE-ACCOUNTING defect 1: this pool dies with the CLI process,
+    // so the resident flagship never saw the job and /v1/machines read
+    // 0 running. Hand the delivered job over the flagship socket; best
+    // effort — serve down must not fail an already-delivered dispatch.
+    match scheduler::events::adopt_via_socket(&receipt.job_id, &receipt.machine_id, repo) {
+        Some(reply) => println!("ADOPTED machine={} reply={reply}", receipt.machine_id),
+        None => eprintln!(
+            "fleetd: flagship socket unavailable; dashboard running count will not include job {}",
+            receipt.job_id
+        ),
     }
-    dispatch_legacy(cfg, task_file, repo, &gated)
+    Ok(())
+}
+
+/// DISPATCH-FALLBACK-001: marker on machine-route errors whose attempt
+/// already (or may have) started — the delivery wait timed out with the
+/// state unknown, or a post-acceptance lookup failed. `dispatch` refuses
+/// the legacy fall-through for tagged errors: at most one launch per
+/// attempt.
+#[derive(Debug)]
+struct NoRelaunch;
+
+impl std::fmt::Display for NoRelaunch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the attempt may already have started on the machine")
+    }
+}
+
+impl std::error::Error for NoRelaunch {}
+
+/// May this machine-route error still fall through to the legacy path?
+/// Only errors tagged NoRelaunch are refused (DISPATCH-FALLBACK-001).
+fn legacy_fallback_allowed(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<NoRelaunch>().is_none()
+}
+
+/// The machine route's receipt: the job was accepted and delivered, so it
+/// launched exactly once. The ledger row and the flagship adoption are
+/// recorded by `dispatch` itself, outside the fallback match — a recording
+/// failure returns straight out of dispatch() and can never re-trigger
+/// dispatch_legacy (DISPATCH-FALLBACK-001).
+struct MachineReceipt {
+    job_id: String,
+    machine_id: String,
+}
+
+/// DISPATCH-FALLBACK-001: the worker names whose Caps satisfy the task's
+/// requires — the one eligibility rule the legacy fallback shares with the
+/// pool route, computed from the same caps face (`worker_caps`: worker
+/// tags ∪ probed caps) and the same `Caps::satisfies` the pool applies at
+/// route time. Sync-safe: no mailboxes, no tokio reactor needed.
+fn requires_eligible_hosts(
+    cfg: &FleetConfig,
+    host_caps: &std::collections::HashMap<String, Vec<String>>,
+    required_tags: &[String],
+) -> std::collections::HashSet<String> {
+    let requires = fleetd_core::machine::Requires {
+        executor: Some("claude".into()),
+        tags: required_tags.to_vec(),
+        ..Default::default()
+    };
+    fleetd_core::machine::worker_caps(cfg, host_caps)
+        .into_iter()
+        .filter(|(_, caps)| caps.satisfies(&requires))
+        .map(|(name, _)| name)
+        .collect()
 }
 
 /// Machine-plane dispatch (FLEETD-SCHED-MACHINE-001): route the task
@@ -1107,13 +1193,15 @@ fn dispatch(
 /// consumer runs the same launch commands as the legacy path (moved into
 /// HeadlessExecutor), so behavior is identical; only the routing surface
 /// changed from "scan hosts, pick process count" to a message send.
+/// Returns the receipt once the job is Delivered; the ledger row and the
+/// flagship adoption are `dispatch`'s job now (DISPATCH-FALLBACK-001).
 fn dispatch_via_machines(
     cfg: &FleetConfig,
     task_file: &str,
     repo: &str,
     gated: &[String],
     host_caps: &std::collections::HashMap<String, Vec<String>>,
-) -> Result<()> {
+) -> Result<MachineReceipt> {
     let text = std::fs::read_to_string(task_file).context("read task file")?;
     // RES-CAPS-001: task-declared caps become machine-plane tag constraints
     // (Caps::satisfies requires all tags). The queue_tick gate already
@@ -1168,7 +1256,12 @@ fn dispatch_via_machines(
             .machines()
             .iter()
             .find(|m| m.id() == handle.machine_id)
-            .context("chosen machine vanished")?;
+            // DISPATCH-FALLBACK-001: the route already accepted the job —
+            // the slot consumer may launch it even though this lookup
+            // failed, so the error refuses the legacy fall-through.
+            .ok_or_else(|| {
+                anyhow::anyhow!("chosen machine vanished").context(NoRelaunch)
+            })?;
         let workdir = cfg
             .hosts
             .iter()
@@ -1204,28 +1297,22 @@ fn dispatch_via_machines(
                 _ => {}
             }
             if std::time::Instant::now() > deadline {
-                anyhow::bail!("machine delivery timed out");
+                // DISPATCH-FALLBACK-001: timeout = delivery state unknown —
+                // the job may have landed right after the last poll, so the
+                // error refuses the legacy fall-through.
+                return Err(
+                    anyhow::anyhow!("machine delivery timed out").context(NoRelaunch)
+                );
             }
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
-        // Record in ledger (same tasks row shape as the legacy path; the
-        // unified-open history lives on dispatch_ledger_conn — this was
-        // MACHINE-ACCOUNTING defect 2).
-        let conn = dispatch_ledger_conn()?;
-        let id = record_dispatch_row(&conn, &handle.machine_id, repo, task_file)?;
-        println!("LEDGER id={} host={} state=dispatched", id, handle.machine_id);
-        // MACHINE-ACCOUNTING defect 1: this pool dies with the CLI process,
-        // so the resident flagship never saw the job and /v1/machines read
-        // 0 running. Hand the delivered job over the flagship socket; best
-        // effort — serve down must not fail an already-delivered dispatch.
-        match scheduler::events::adopt_via_socket(&handle.job_id, &handle.machine_id, repo) {
-            Some(reply) => println!("ADOPTED machine={} reply={reply}", handle.machine_id),
-            None => eprintln!(
-                "fleetd: flagship socket unavailable; dashboard running count will not include job {}",
-                handle.job_id
-            ),
-        }
-        Ok(())
+        // The job is Delivered — it launched exactly once. Recording the
+        // ledger row and adopting into the flagship happen in `dispatch`,
+        // outside the fallback match (DISPATCH-FALLBACK-001).
+        Ok(MachineReceipt {
+            job_id: handle.job_id,
+            machine_id: handle.machine_id,
+        })
     })
 }
 
@@ -1307,9 +1394,18 @@ fn auto_configure(host: &str, os: &str, tool: tools::Tool) {
 }
 
 /// Legacy dispatch: scan hosts, pick least claude processes, launch
-/// directly. Kept verbatim as the fallback so the CLI face never regresses
-/// when the machine plane is unavailable (no runtime, route failure).
-fn dispatch_legacy(cfg: &FleetConfig, task_file: &str, repo: &str, gated: &[String]) -> Result<()> {
+/// directly. Kept as the fallback so the CLI face never regresses when the
+/// machine plane is unavailable (no runtime, route failure). The task's
+/// requires stay a hard constraint here too — the same caps face the pool
+/// route checks filters the candidates (DISPATCH-FALLBACK-001).
+fn dispatch_legacy(
+    cfg: &FleetConfig,
+    task_file: &str,
+    repo: &str,
+    gated: &[String],
+    host_caps: &std::collections::HashMap<String, Vec<String>>,
+    required_tags: &[String],
+) -> Result<()> {
     // REPO-BIND-001: refuse loudly when no host carries this repo's
     // checkout, instead of letting pick() report a misleading capacity
     // error.
@@ -1317,6 +1413,13 @@ fn dispatch_legacy(cfg: &FleetConfig, task_file: &str, repo: &str, gated: &[Stri
         cfg.hosts.iter().any(|h| h.accepts_repo(repo)),
         "repo '{repo}' is not bound to any host — declare [[hosts]] repo = \"{repo}\" in fleet.toml (REPO-BIND-001)"
     );
+    // DISPATCH-FALLBACK-001: the fallback keeps the machine route's hard
+    // constraints — one eligibility set from the same builder (worker tags
+    // ∪ probed caps) and the same Caps::satisfies the pool applies at route
+    // time, so a host the pool would refuse for this task's requires is
+    // never picked here either.
+    let eligible = requires_eligible_hosts(cfg, host_caps, required_tags);
+    let mut caps_refused: Vec<String> = Vec::new();
     let mut running = Vec::new();
     for h in &cfg.hosts {
         // skip unreachable hosts entirely; they never get picked
@@ -1328,13 +1431,27 @@ fn dispatch_legacy(cfg: &FleetConfig, task_file: &str, repo: &str, gated: &[Stri
         if !h.accepts_repo(repo) {
             continue;
         }
+        // skip hosts whose caps do not cover the task's requires — the same
+        // rule the machine pool applied when it refused (DISPATCH-FALLBACK-001)
+        if !eligible.contains(&h.name) {
+            caps_refused.push(h.name.clone());
+            continue;
+        }
         if let Ok(n) = count_claude(h) {
             running.push((h.name.clone(), n));
         }
     }
-    let host = cfg
-        .pick(&running)
-        .context("no host with capacity; wait for a slot or raise max_concurrent")?;
+    let host = cfg.pick(&running).with_context(|| {
+        if !caps_refused.is_empty() && running.is_empty() {
+            format!(
+                "no eligible host: {} refused by requires [{}] (DISPATCH-FALLBACK-001: the fallback keeps the machine route's constraints)",
+                caps_refused.join(", "),
+                required_tags.join(", ")
+            )
+        } else {
+            "no host with capacity; wait for a slot or raise max_concurrent".to_string()
+        }
+    })?;
 
     let cur = running
         .iter()
@@ -5362,6 +5479,60 @@ mod tests {
         assert!(!scratch.join(".fleetd/fleetd.db").exists());
         assert!(!scratch.join(".hermes/fleetd.db").exists());
         let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn fallback_refused_when_the_attempt_may_have_started() {
+        // DISPATCH-FALLBACK-001: a NoRelaunch-tagged machine-route error
+        // (delivery timed out with the state unknown; a post-acceptance
+        // lookup failed) refuses the legacy fall-through — the attempt may
+        // already run on the machine, and a legacy launch would execute the
+        // same task twice. Untagged errors (route refused, launch failed,
+        // cancelled) may still fall back.
+        assert!(legacy_fallback_allowed(&anyhow::anyhow!(
+            "no machine accepted the job (all backpressured or unreachable)"
+        )));
+        assert!(!legacy_fallback_allowed(
+            &anyhow::anyhow!("machine delivery timed out").context(NoRelaunch)
+        ));
+        // The tag is found anywhere in the context chain.
+        let chained = anyhow::anyhow!("lookup miss")
+            .context(NoRelaunch)
+            .context("chosen machine vanished");
+        assert!(!legacy_fallback_allowed(&chained));
+    }
+
+    #[test]
+    fn fallback_eligibility_mirrors_the_pool_requires_rule() {
+        // DISPATCH-FALLBACK-001: the legacy fallback filters hosts through
+        // the same builder + Caps::satisfies the pool route uses — probed
+        // caps participate exactly as they do at route time (RES-CAPS-001),
+        // so a task the pool refused for missing `requires` cannot quietly
+        // launch on an incapable host via the fallback.
+        let cfg: FleetConfig = toml::from_str(
+            r#"
+[[hosts]]
+name = "capable"
+ssh = "local"
+max_concurrent = 1
+
+[[hosts]]
+name = "incapable"
+ssh = "local"
+max_concurrent = 1
+"#,
+        )
+        .unwrap();
+        let mut host_caps = std::collections::HashMap::new();
+        host_caps.insert("capable".to_string(), vec!["cargo".to_string()]);
+        // With requires=["cargo"], only the host whose probed caps carry
+        // cargo is eligible — the incapable one stays refused.
+        let eligible = requires_eligible_hosts(&cfg, &host_caps, &["cargo".to_string()]);
+        assert!(eligible.contains("capable"));
+        assert!(!eligible.contains("incapable"));
+        // Empty requires matches any host.
+        let all = requires_eligible_hosts(&cfg, &host_caps, &[]);
+        assert!(all.contains("capable") && all.contains("incapable"));
     }
 
     #[cfg(unix)]

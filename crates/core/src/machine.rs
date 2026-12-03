@@ -24,6 +24,7 @@
 
 use crate::agent::{self, agent_for, AgentKind, Delivery};
 use crate::config::FleetConfig;
+use crate::config::Worker;
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use serde::Serialize;
@@ -1075,6 +1076,37 @@ pub fn build_machines(cfg: &FleetConfig, tmux_paste: bool) -> Vec<Arc<dyn Machin
     build_machines_with_caps(cfg, tmux_paste, &HashMap::new())
 }
 
+/// The Caps one worker carries: config tags ∪ probed caps (RES-CAPS-001,
+/// the merge `build_machines_with_caps` applies). Single source for both
+/// the pool builder and the sync caps face below.
+fn caps_for_worker(w: &Worker, extra_caps: &HashMap<String, Vec<String>>) -> Caps {
+    let mut tags = w.tags.clone();
+    if let Some(caps) = extra_caps.get(&w.name) {
+        for c in caps {
+            if !tags.contains(c) {
+                tags.push(c.clone());
+            }
+        }
+    }
+    Caps {
+        executors: w.executors.iter().map(|e| e.kind.clone()).collect(),
+        tags,
+        os: w.os.clone(),
+    }
+}
+
+/// DISPATCH-FALLBACK-001: the (worker name, Caps) face of the pool — the
+/// same `caps_for_worker` build_machines_with_caps applies — for callers
+/// that only need the constraint check and run OUTSIDE any tokio reactor
+/// (the sync legacy dispatch fallback; building the machines themselves
+/// spins up mailboxes and needs a runtime).
+pub fn worker_caps(cfg: &FleetConfig, extra_caps: &HashMap<String, Vec<String>>) -> Vec<(String, Caps)> {
+    cfg.workers()
+        .iter()
+        .map(|w| (w.name.clone(), caps_for_worker(w, extra_caps)))
+        .collect()
+}
+
 /// Same as [`build_machines`] with probed capability tags merged into each
 /// machine's declared tags (RES-CAPS-001). Map keys are worker ids
 /// (ssh workers use the host alias). Resource facts augment, never replace,
@@ -1087,19 +1119,7 @@ pub fn build_machines_with_caps(
     cfg.workers()
         .iter()
         .map(|w| {
-            let mut tags = w.tags.clone();
-            if let Some(caps) = extra_caps.get(&w.name) {
-                for c in caps {
-                    if !tags.contains(c) {
-                        tags.push(c.clone());
-                    }
-                }
-            }
-            let caps = Caps {
-                executors: w.executors.iter().map(|e| e.kind.clone()).collect(),
-                tags,
-                os: w.os.clone(),
-            };
+            let caps = caps_for_worker(w, extra_caps);
             let slots = w.max_concurrent().max(1);
             if w.channel == "agent" {
                 return Arc::new(AgentMachine::new(&w.name, caps)) as Arc<dyn Machine>;
