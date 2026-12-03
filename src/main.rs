@@ -3322,7 +3322,105 @@ fn main() -> Result<()> {
                     println!("{seat} last-heartbeat {ts}s-epoch");
                 }
             }
-            _ => println!("usage: fleetd relay queue <seat> <task.md> <repo> | relay alive"),
+            Some("exec") => {
+                // AGENT-F2: a typed exec request rides the pull exchange —
+                // the ship's agent claims it on a heartbeat, runs it
+                // bounded, and answers with structured JSON.
+                // fleetd relay exec <seat> [--workdir D] [--timeout S]
+                //   [--collect p1,p2] -- <cmd...>
+                let mut it = args.iter().skip(3);
+                let seat = it
+                    .next()
+                    .context("usage: fleetd relay exec <seat> -- <cmd...>")?
+                    .clone();
+                let mut workdir = String::new();
+                let mut timeout: u64 = 120;
+                let mut collect: Vec<String> = Vec::new();
+                let mut cmd: Vec<String> = Vec::new();
+                while let Some(a) = it.next() {
+                    match a.as_str() {
+                        "--workdir" => {
+                            workdir = it.next().context("--workdir needs a value")?.clone()
+                        }
+                        "--timeout" => {
+                            timeout = it
+                                .next()
+                                .context("--timeout needs a value")?
+                                .parse()
+                                .context("--timeout takes seconds")?
+                        }
+                        "--collect" => {
+                            collect = it
+                                .next()
+                                .context("--collect needs a value")?
+                                .split(',')
+                                .map(String::from)
+                                .collect()
+                        }
+                        "--" => {
+                            cmd = it.cloned().collect();
+                            break;
+                        }
+                        other => {
+                            // Flags done: the rest is the command.
+                            cmd.push(other.to_string());
+                            cmd.extend(it.cloned());
+                            break;
+                        }
+                    }
+                }
+                anyhow::ensure!(
+                    !cmd.is_empty(),
+                    "usage: fleetd relay exec <seat> [--workdir D] [--timeout S] [--collect p1,p2] -- <cmd...>"
+                );
+                let id = relay::forward::queue_exec(
+                    &seat,
+                    &relay::ExecRequest {
+                        cmd: cmd.join(" "),
+                        workdir,
+                        timeout_secs: timeout,
+                        collect,
+                    },
+                )?;
+                println!(
+                    "queued exec id={id} seat={seat} (delivered on next heartbeat; answer lands in `fleetd relay tasks`)"
+                );
+            }
+            Some("tasks") => {
+                // AGENT-F2: the relay task table — id, seat, state, and the
+                // exec answer JSON once it has landed.
+                let seat = args.get(3).map(String::as_str);
+                let c = ledger::open()?;
+                let mut stmt = c.prepare(
+                    "SELECT id, host, state, result, created_at FROM tasks
+                     WHERE (?1 IS NULL OR host = ?1)
+                     ORDER BY created_at DESC LIMIT 30",
+                )?;
+                let rows = stmt.query_map(
+                    rusqlite::params![seat],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                            r.get::<_, i64>(4)?,
+                        ))
+                    },
+                )?;
+                for row in rows {
+                    let (id, host, state, result, created) = row?;
+                    println!(
+                        "{id} {host} {state} created={created}{}",
+                        result
+                            .map(|r| format!(" result={r}"))
+                            .unwrap_or_default()
+                    );
+                }
+            }
+            _ => println!(
+                "usage: fleetd relay queue <seat> <task.md> <repo> | relay exec <seat> -- <cmd...> | relay tasks [seat] | relay alive"
+            ),
         },
         // --- self service registration (per-OS native mechanism) ---
         Some("service") => {

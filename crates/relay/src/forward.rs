@@ -14,6 +14,48 @@ pub struct PullDispatch {
     pub id: String,
     pub task_text: String,
     pub repo: String,
+    /// AGENT-F2: set when this dispatch is an exec request (task_text
+    /// stays empty); the ship runs the command and reports a structured
+    /// ExecResult on the next beat. Absent = an agent task.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exec: Option<ExecRequest>,
+}
+
+/// AGENT-F2: a typed exec request — the ship runs `cmd` (bounded by
+/// timeout_secs) and answers with an ExecResult on the next beat.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ExecRequest {
+    pub cmd: String,
+    #[serde(default)]
+    pub workdir: String,
+    #[serde(default = "exec_default_timeout")]
+    pub timeout_secs: u64,
+    /// Ship-local paths to tar into the bundle pushed back on completion.
+    #[serde(default)]
+    pub collect: Vec<String>,
+}
+
+fn exec_default_timeout() -> u64 {
+    120
+}
+
+/// The ship's structured answer for one exec request (AGENT-F2).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ExecResult {
+    pub id: String,
+    /// Process exit code; null = killed by the timeout or failed to spawn.
+    pub exit: Option<i32>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub stdout_tail: String,
+    #[serde(default)]
+    pub stderr_tail: String,
+    #[serde(default)]
+    pub dur_ms: u64,
+    /// Ship-local bundle path (the collect paths tarred), if any.
+    #[serde(default)]
+    pub bundle_path: Option<String>,
 }
 
 /// How long a handed-out pull dispatch may sit un-acked before the
@@ -55,17 +97,34 @@ pub(crate) fn pending_pull(c: &Connection, seat: &str) -> Result<Option<PullDisp
             // Raced away — try the next candidate.
             continue;
         }
-        let (task_file, repo): (String, String) = c.query_row(
-            "SELECT task_file, repo FROM tasks WHERE id = ?1",
-            [&id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        let text = std::fs::read_to_string(&task_file).unwrap_or_default();
+        let (task_file, repo, kind, payload): (String, String, Option<String>, Option<String>) =
+            c.query_row(
+                "SELECT task_file, repo, kind, payload FROM tasks WHERE id = ?1",
+                [&id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+        // AGENT-F2: exec rows carry their typed request in `payload` and
+        // never read a task file; agent tasks keep the file-backed shape.
+        let exec = if kind.as_deref() == Some("exec") {
+            let raw = payload.unwrap_or_default();
+            Some(
+                serde_json::from_str(&raw)
+                    .with_context(|| format!("parse exec payload for {id}"))?,
+            )
+        } else {
+            None
+        };
+        let text = if exec.is_none() {
+            std::fs::read_to_string(&task_file).unwrap_or_default()
+        } else {
+            String::new()
+        };
         let _ = register::bump_pulls(seat);
         return Ok(Some(PullDispatch {
             id,
             task_text: text,
             repo,
+            exec,
         }));
     }
     Ok(None)
@@ -170,4 +229,51 @@ pub fn queue_pull(seat: &str, task_file: &str, repo: &str) -> Result<i64> {
     )
     .with_context(|| "queue pull task")?;
     Ok(c.last_insert_rowid())
+}
+
+/// Queue an exec request for a ship (AGENT-F2): the typed command rides
+/// the same pull exchange as agent tasks — claimed on heartbeat, acked
+/// `launched`, answered with a structured ExecResult, reclaimed if the
+/// response is lost. The task id comes back for tracking.
+pub fn queue_exec(seat: &str, req: &ExecRequest) -> Result<String> {
+    if req.cmd.trim().is_empty() {
+        anyhow::bail!("exec request needs a command");
+    }
+    let c = db()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let id = format!("exec-{}-{now}", uuid_lite());
+    let payload = serde_json::to_string(req).with_context(|| "encode exec payload")?;
+    c.execute(
+        "INSERT INTO tasks(id,host,repo,task_file,state,created_at,kind,payload)
+         VALUES(?1,?2,'','', 'pending-pull',?3,'exec',?4)",
+        rusqlite::params![id, seat, now, payload],
+    )
+    .with_context(|| "queue exec task")?;
+    let note = serde_json::json!({ "id": id, "cmd": req.cmd });
+    store::ledger::record_event(&c, seat, "agent.exec.queued", None, Some(&note.to_string()))?;
+    Ok(id)
+}
+
+/// The ship answered an exec request (AGENT-F2): the row settles to
+/// `done` with the structured answer stored on the row and in the event
+/// stream. Only a row still out (`dispatched`/`launched`) for that seat
+/// moves — repeated answers and unknown ids are harmless no-ops.
+pub(crate) fn exec_result(c: &Connection, seat: &str, res: &ExecResult) -> Result<()> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let note = serde_json::to_string(res).unwrap_or_default();
+    let changed = c.execute(
+        "UPDATE tasks SET state = 'done', finished_at = ?2, result = ?3
+         WHERE id = ?1 AND host = ?4 AND state IN ('dispatched','launched')",
+        rusqlite::params![res.id, now, note, seat],
+    )?;
+    if changed > 0 {
+        store::ledger::record_event(c, seat, "agent.exec.done", None, Some(&note))?;
+    }
+    Ok(())
 }

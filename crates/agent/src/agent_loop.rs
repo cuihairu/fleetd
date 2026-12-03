@@ -22,8 +22,8 @@ use fleetd_core::launch;
 use serde_json::json;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::Duration;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// Persist agent identity so the loop survives restarts.
 const AGENT_CONF: &str = ".fleetd/agent.toml";
@@ -132,6 +132,9 @@ struct Pull {
     id: String,
     task_text: String,
     repo: String,
+    /// AGENT-F2: set for exec dispatches — run the bounded command and
+    /// answer with structured JSON instead of launching claude.
+    exec: Option<relay::ExecRequest>,
 }
 
 /// What one heartbeat came back with: `answered` = the flagship took the
@@ -153,6 +156,7 @@ fn beat_body(
     ready: bool,
     failed: Option<&relay::LaunchFailure>,
     launched: &[String],
+    exec_results: &[relay::ExecResult],
 ) -> serde_json::Value {
     let mut body = json!({ "seat": seat, "head": head, "dirty": dirty, "ready": ready });
     if let Some(f) = failed {
@@ -160,6 +164,9 @@ fn beat_body(
     }
     if !launched.is_empty() {
         body["launched"] = json!(launched);
+    }
+    if !exec_results.is_empty() {
+        body["exec_results"] = json!(exec_results);
     }
     body
 }
@@ -173,6 +180,7 @@ fn beat(
     failed: Option<&relay::LaunchFailure>,
     ready: bool,
     launched: &[String],
+    exec_results: &[relay::ExecResult],
 ) -> Beat {
     let body = beat_body(
         &cfg.seat,
@@ -181,6 +189,7 @@ fn beat(
         ready,
         failed,
         launched,
+        exec_results,
     );
     let unanswered = Beat {
         answered: false,
@@ -213,6 +222,9 @@ fn beat(
             id: d.get("id")?.as_str()?.to_string(),
             task_text: d.get("task_text")?.as_str()?.to_string(),
             repo: d.get("repo")?.as_str()?.to_string(),
+            exec: d
+                .get("exec")
+                .and_then(|e| serde_json::from_value(e.clone()).ok()),
         })
     });
     Beat {
@@ -276,6 +288,160 @@ fn launch_pull(
     Ok((dir, started))
 }
 
+/// Run one exec request (AGENT-F2). Output goes to files in the run dir
+/// (never pipes — a full pipe deadlocks the poll loop), the wait is
+/// bounded by the request's timeout (the child is killed past it), tails
+/// cap at 4 KiB, and every failure shape — spawn error, timeout, wait
+/// error — becomes a structured answer, never an Err the loop would drop.
+fn run_exec(
+    runs_dir: &Path,
+    pull_id: &str,
+    req: &relay::ExecRequest,
+    default_workdir: &str,
+) -> relay::ExecResult {
+    let started = Instant::now();
+    let dir = runs_dir.join(safe_name(pull_id));
+    let dur = || started.elapsed().as_millis() as u64;
+    let bare = |error: Option<String>| relay::ExecResult {
+        id: pull_id.to_string(),
+        exit: None,
+        error,
+        stdout_tail: String::new(),
+        stderr_tail: String::new(),
+        dur_ms: dur(),
+        bundle_path: None,
+    };
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return bare(Some(format!("mkdir run dir failed: {e}")));
+    }
+    let out_path = dir.join("stdout.log");
+    let err_path = dir.join("stderr.log");
+    let workdir = if !req.workdir.is_empty() && Path::new(&req.workdir).is_dir() {
+        PathBuf::from(&req.workdir)
+    } else {
+        PathBuf::from(default_workdir)
+    };
+    let out_file = match std::fs::File::create(&out_path) {
+        Ok(f) => f,
+        Err(e) => return bare(Some(format!("create stdout log failed: {e}"))),
+    };
+    let err_file = match std::fs::File::create(&err_path) {
+        Ok(f) => f,
+        Err(e) => return bare(Some(format!("create stderr log failed: {e}"))),
+    };
+    let mut child = match Command::new("bash")
+        .args(["-lc", &req.cmd])
+        .current_dir(&workdir)
+        .stdout(Stdio::from(out_file))
+        .stderr(Stdio::from(err_file))
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => return bare(Some(format!("spawn failed: {e}"))),
+    };
+    let deadline = started + Duration::from_secs(req.timeout_secs.max(1));
+    let mut exit: Option<i32> = None;
+    let mut error: Option<String> = None;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                exit = status.code();
+                break;
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    error = Some(format!("timeout after {}s", req.timeout_secs));
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            Err(e) => {
+                error = Some(format!("wait failed: {e}"));
+                break;
+            }
+        }
+    }
+    let stdout_tail = read_tail(&out_path, 4000);
+    let stderr_tail = read_tail(&err_path, 4000);
+    let bundle_path = if req.collect.is_empty() {
+        None
+    } else {
+        make_bundle(&dir, &workdir, &req.collect)
+    };
+    relay::ExecResult {
+        id: pull_id.to_string(),
+        exit,
+        error,
+        stdout_tail,
+        stderr_tail,
+        dur_ms: dur(),
+        bundle_path,
+    }
+}
+
+/// Last `cap` characters of a file (output tails stay bounded no matter
+/// how loud the command was).
+fn read_tail(path: &Path, cap: usize) -> String {
+    let Ok(f) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0) as u64;
+    let skip = len.saturating_sub(cap as u64);
+    let mut f = f;
+    use std::io::{Read, Seek, SeekFrom};
+    if f.seek(SeekFrom::Start(skip)).is_err() {
+        return String::new();
+    }
+    let mut buf = Vec::new();
+    let _ = f.read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).to_string()
+}
+
+/// Tar the collect paths (relative to the workdir) into the run dir.
+/// Best effort: a missed path or a tar failure leaves no bundle and the
+/// answer's `bundle_path` stays unset — the structured answer still lands.
+fn make_bundle(dir: &Path, workdir: &Path, collect: &[String]) -> Option<String> {
+    let bundle = dir.join("bundle.tgz");
+    let out = Command::new("tar")
+        .arg("-czf")
+        .arg(&bundle)
+        .arg("-C")
+        .arg(workdir)
+        .args(collect)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(bundle.display().to_string())
+}
+
+/// POST the exec bundle to the flagship (AGENT-F2). Best effort: a failed
+/// push leaves the ship-side copy, which the answer's `bundle_path`
+/// records either way.
+fn push_bundle(cfg: &AgentConfig, id: &str, path: &Path) {
+    let _ = Command::new("curl")
+        .args([
+            "-sf",
+            "--max-time",
+            "60",
+            "-X",
+            "POST",
+            &format!(
+                "{}/v1/agent/bundle/{}",
+                cfg.flagship.trim_end_matches('/'),
+                id
+            ),
+            "-H",
+            &format!("Authorization: Bearer {}", cfg.token),
+            "--data-binary",
+            &format!("@{}", path.display()),
+        ])
+        .output();
+}
+
 /// The loop. Runs forever: beat → maybe launch → sleep. Callers never see
 /// an Err from individual beats (they are logged and skipped); a launch that
 /// fails is logged and reported to the flagship on the following beats.
@@ -293,6 +459,9 @@ pub fn run_loop(cfg: AgentConfig, workdir: &str, permission_mode: &str) -> Resul
     // RELAY-PULL-ACK-001: dispatch ids started here and not yet acked —
     // carried on every beat until one gets through, then cleared.
     let mut launched_report: Vec<String> = Vec::new();
+    // AGENT-F2: structured exec answers not yet taken by the flagship —
+    // carried on every beat until one gets through, then cleared.
+    let mut exec_report: Vec<relay::ExecResult> = Vec::new();
     loop {
         // Cheap every beat (PATH walk + one stat): a ship whose agent binary
         // went away holds its pull-dispatches instead of failing them one
@@ -304,10 +473,62 @@ pub fn run_loop(cfg: AgentConfig, workdir: &str, permission_mode: &str) -> Resul
             failed.as_ref(),
             located.is_some(),
             &launched_report,
+            &exec_report,
         );
         if beat.answered {
             failed = None;
             launched_report.clear();
+            exec_report.clear();
+        }
+        // AGENT-F2: exec dispatches run here — no claude binary needed,
+        // the answer rides the next beat, the run-dir marker keeps a
+        // re-handout from running the command twice.
+        if let Some(pull) = &beat.pull {
+            if let Some(req) = &pull.exec {
+                let marker = runs_dir.join(format!("{}.exec-done", safe_name(&pull.id)));
+                if marker.exists() {
+                    let _ = writeln!(
+                        lock,
+                        "[{}] exec {} already ran here — ack only, no rerun",
+                        now(),
+                        pull.id
+                    );
+                    launched_report.push(pull.id.clone());
+                } else {
+                    // Ack at start: a long-running exec must not look
+                    // outstanding to the flagship's stale-reclaim.
+                    launched_report.push(pull.id.clone());
+                    let _ = writeln!(
+                        lock,
+                        "[{}] exec {}: {} (timeout {}s, collect {} paths)",
+                        now(),
+                        pull.id,
+                        req.cmd,
+                        req.timeout_secs,
+                        req.collect.len()
+                    );
+                    let _ = lock.flush();
+                    let res = run_exec(&runs_dir, &pull.id, req, workdir);
+                    let _ = std::fs::write(&marker, now());
+                    if let Some(bp) = &res.bundle_path {
+                        push_bundle(&cfg, &pull.id, Path::new(bp));
+                    }
+                    let _ = writeln!(
+                        lock,
+                        "[{}] exec {} done exit={:?} dur={}ms error={:?} bundle={:?}",
+                        now(),
+                        res.id,
+                        res.exit,
+                        res.dur_ms,
+                        res.error,
+                        res.bundle_path
+                    );
+                    exec_report.push(res);
+                }
+                let _ = lock.flush();
+                std::thread::sleep(Duration::from_secs(cfg.interval_secs));
+                continue;
+            }
         }
         match (beat.pull, located) {
             (Some(pull), Some(binary)) => {
@@ -443,12 +664,13 @@ mod tests {
             seat: "ship-a".into(),
             interval_secs: 30,
         };
-        let plain = beat_body(&cfg.seat, Some("abc".into()), 2, true, None, &[]);
+        let plain = beat_body(&cfg.seat, Some("abc".into()), 2, true, None, &[], &[]);
         assert_eq!(plain["ready"], true);
         assert!(plain.get("launch_failed").is_none());
         assert_eq!(plain["seat"], "ship-a");
         assert_eq!(plain["dirty"], 2);
         assert!(plain.get("launched").is_none(), "no ack field until there is one");
+        assert!(plain.get("exec_results").is_none(), "no exec field until there is one");
         let failing = beat_body(
             &cfg.seat,
             None,
@@ -459,12 +681,35 @@ mod tests {
                 error: "claude not found".into(),
             }),
             &["pull-1-abc".into()],
+            &[],
         );
         assert_eq!(failing["ready"], false);
         assert_eq!(failing["launch_failed"]["id"], "pull-1-2");
         assert_eq!(failing["launch_failed"]["error"], "claude not found");
         // RELAY-PULL-ACK-001: started ids ride every beat until acked.
         assert_eq!(failing["launched"], serde_json::json!(["pull-1-abc"]));
+        // AGENT-F2: structured exec answers ride every beat until taken.
+        let execs = beat_body(
+            &cfg.seat,
+            None,
+            0,
+            true,
+            None,
+            &[],
+            &[relay::ExecResult {
+                id: "exec-9".into(),
+                exit: Some(3),
+                error: None,
+                stdout_tail: "hi".into(),
+                stderr_tail: String::new(),
+                dur_ms: 42,
+                bundle_path: None,
+            }],
+        );
+        assert_eq!(execs["exec_results"][0]["id"], "exec-9");
+        assert_eq!(execs["exec_results"][0]["exit"], 3);
+        assert_eq!(execs["exec_results"][0]["stdout_tail"], "hi");
+        assert_eq!(execs["exec_results"][0]["dur_ms"], 42);
     }
 
     #[test]
@@ -479,7 +724,77 @@ mod tests {
             id: "pull-1-abc".into(),
             task_text: text.to_string(),
             repo: "repo".into(),
+            exec: None,
         }
+    }
+
+    /// AGENT-F2: a bounded command answers with the exit code and output
+    /// tails; a runaway command is killed at the timeout and says so; the
+    /// collect paths land in a bundle.
+    #[test]
+    fn run_exec_answers_structured_and_bounded() {
+        let dir = std::env::temp_dir().join(format!(
+            "fleetd-agent-exec-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .subsec_nanos()
+        ));
+        let runs = dir.join("runs");
+        std::fs::create_dir_all(&runs).unwrap();
+        let workdir = dir.join("work");
+        std::fs::create_dir_all(&workdir).unwrap();
+        std::fs::write(workdir.join("artifact.txt"), "payload").unwrap();
+
+        // Green run with output tails and a bundle.
+        let req = relay::ExecRequest {
+            cmd: "printf hi; printf grr >&2".into(),
+            workdir: workdir.display().to_string(),
+            timeout_secs: 10,
+            collect: vec!["artifact.txt".into()],
+        };
+        let res = run_exec(&runs, "exec-ok", &req, &dir.display().to_string());
+        assert_eq!(res.exit, Some(0));
+        assert!(res.error.is_none());
+        assert!(res.stdout_tail.contains("hi"), "{res:?}");
+        assert!(res.stderr_tail.contains("grr"), "{res:?}");
+        assert!(res.dur_ms > 0);
+        let bundle = res.bundle_path.expect("collect paths bundle");
+        assert!(Path::new(&bundle).exists());
+
+        // A runaway command is killed at the timeout, with the tails of
+        // whatever it managed to print.
+        let slow = relay::ExecRequest {
+            cmd: "echo slow-start; sleep 30".into(),
+            workdir: String::new(),
+            timeout_secs: 1,
+            collect: vec![],
+        };
+        let res = run_exec(&runs, "exec-slow", &slow, &dir.display().to_string());
+        assert_eq!(res.exit, None);
+        assert!(
+            res.error.as_deref().unwrap_or("").contains("timeout"),
+            "{res:?}"
+        );
+        assert!(res.dur_ms < 10_000, "killed near the deadline: {res:?}");
+
+        // A spawn failure is a structured answer, not a panic.
+        let bad = relay::ExecRequest {
+            cmd: "true".into(),
+            workdir: String::new(),
+            timeout_secs: 5,
+            collect: vec![],
+        };
+        // (spawn of bash always works here; the bare-error path is pinned
+        // by the log-dir failure arm — point runs_dir at a file.)
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, "x").unwrap();
+        let res = run_exec(&blocker, "exec-bad", &bad, "");
+        assert!(res.error.is_some(), "{res:?}");
+        assert_eq!(res.exit, None);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

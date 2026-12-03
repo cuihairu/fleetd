@@ -888,21 +888,69 @@ fn pick_executor(executors: &[Arc<dyn Executor>], req: &Requires) -> Option<Arc<
 }
 
 // ---------------------------------------------------------------------------
-// AgentMachine: pull-mode placeholder (relay F2)
+// AgentMachine: pull-mode over the relay heartbeat (relay F2)
 // ---------------------------------------------------------------------------
 
-/// Pull-mode machine: the agent fetches jobs via the relay heartbeat (F2).
-/// Trait placeholder only — submit refuses until the heartbeat face lands.
+/// The typed exec job an agent machine submits (AGENT-F2): the flagship
+/// enqueues it on the relay's exec queue, the ship's agent claims it on a
+/// heartbeat, runs it bounded, and answers with a structured ExecResult.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct AgentExecJob {
+    pub cmd: String,
+    #[serde(default)]
+    pub workdir: String,
+    #[serde(default = "agent_exec_default_timeout")]
+    pub timeout_secs: u64,
+    /// Ship-local paths to bundle and push back with the answer.
+    #[serde(default)]
+    pub collect: Vec<String>,
+}
+
+fn agent_exec_default_timeout() -> u64 {
+    120
+}
+
+/// Pull-mode machine: jobs leave through the relay's exec queue and come
+/// back as structured answers on the heartbeat (AGENT-F2). Core cannot
+/// see the relay crate, so the enqueue/rename faces are injected at
+/// construction — the wiring layer supplies closures that hit the relay
+/// queue; tests supply recorders.
 pub struct AgentMachine {
     id: String,
     caps: Caps,
+    enqueue: Arc<dyn Fn(&str, &AgentExecJob) -> Result<String> + Send + Sync>,
 }
 
 impl AgentMachine {
+    /// The builder face keeps the old shape: an agent machine with no
+    /// exec queue wired refuses submit with a clear message instead of a
+    /// silent placeholder error.
     pub fn new(id: &str, caps: Caps) -> Self {
+        let name = id.to_string();
+        Self {
+            id: name.clone(),
+            caps,
+            enqueue: Arc::new(move |_, _| {
+                Err(anyhow!(
+                    "machine {name}: no exec queue wired (wire with AgentMachine::with_enqueue)"
+                ))
+            }),
+        }
+    }
+
+    /// The wired shape (AGENT-F2): `enqueue` lands the typed exec job on
+    /// the relay's exec queue and returns the task id. Core cannot see
+    /// the relay crate, so the wiring layer supplies the closure
+    /// (production) and tests supply recorders.
+    pub fn with_enqueue(
+        id: &str,
+        caps: Caps,
+        enqueue: Arc<dyn Fn(&str, &AgentExecJob) -> Result<String> + Send + Sync>,
+    ) -> Self {
         Self {
             id: id.to_string(),
             caps,
+            enqueue,
         }
     }
 }
@@ -921,14 +969,29 @@ impl Machine for AgentMachine {
         "agent"
     }
 
-    async fn submit(&self, _job: Job) -> Result<JobHandle> {
-        Err(anyhow!(
-            "machine {} is pull-mode (agent channel); submit lands with relay F2 heartbeat",
-            self.id
-        ))
+    async fn submit(&self, job: Job) -> Result<JobHandle> {
+        // The machine plane's Job is a task-text shape (agent tasks);
+        // exec jobs (AGENT-F2) arrive via the exec queue face instead.
+        // An agent-task-shaped Job with a non-empty task_file cannot ride
+        // this channel (the ship has no flagship filesystem), so only the
+        // inline-text form converts — the text becomes the command.
+        let req = AgentExecJob {
+            cmd: job.text.clone(),
+            workdir: String::new(),
+            timeout_secs: agent_exec_default_timeout(),
+            collect: Vec::new(),
+        };
+        let task_id = (self.enqueue)(&self.id, &req)
+            .map_err(|e| anyhow!("machine {}: exec enqueue failed: {e}", self.id))?;
+        Ok(JobHandle {
+            job_id: task_id,
+            machine_id: self.id.clone(),
+        })
     }
 
     async fn status(&self, _job_id: &str) -> JobState {
+        // Pull-mode truth lives on the relay face (tasks table states);
+        // the machine plane keeps no mirror yet, so honest-unknown.
         JobState::Unknown
     }
 
@@ -1558,21 +1621,52 @@ mod tests {
             .expect("batch must converge");
     }
 
-    // (7) AgentMachine stays a placeholder until relay F2 lands.
+    // (7) AgentMachine (relay F2): the wired machine submits the typed
+    // exec job through the injected enqueue and hands back the task id;
+    // the unwired builder shape refuses with a clear message.
     #[tokio::test]
-    async fn agent_machine_refuses_submit() {
-        let m = AgentMachine::new(
+    async fn agent_machine_submits_through_the_injected_queue() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let c2 = Arc::clone(&calls);
+        let s2 = Arc::clone(&seen);
+        let m = AgentMachine::with_enqueue(
             "ship-1",
             Caps {
                 executors: vec!["claude".into()],
                 tags: vec![],
                 os: "linux".into(),
             },
+            Arc::new(move |seat: &str, req: &AgentExecJob| {
+                c2.fetch_add(1, Ordering::SeqCst);
+                s2.lock().unwrap().push((seat.to_string(), req.clone()));
+                Ok(format!("exec-for-{}", seat))
+            }),
         );
-        let err = m.submit(job("j1", "s")).await.unwrap_err();
-        assert!(err.to_string().contains("relay F2"));
+        let j = job("j1", "ship-1");
+        let handle = m.submit(j).await.unwrap();
+        assert_eq!(handle.job_id, "exec-for-ship-1");
+        assert_eq!(handle.machine_id, "ship-1");
         assert_eq!(m.channel(), "agent");
-        assert_eq!(m.load(), Load::default());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let (seat, req) = seen.lock().unwrap().remove(0);
+        assert_eq!(seat, "ship-1");
+        assert_eq!(req.cmd, "task j1");
+        assert_eq!(req.timeout_secs, 120);
+
+        // The unwired builder shape still refuses — honestly, by name.
+        let bare = AgentMachine::new(
+            "ship-2",
+            Caps {
+                executors: vec!["claude".into()],
+                tags: vec![],
+                os: "linux".into(),
+            },
+        );
+        let err = bare.submit(job("j2", "ship-2")).await.unwrap_err();
+        assert!(err.to_string().contains("with_enqueue"), "{err}");
+        assert_eq!(bare.load(), Load::default());
     }
 
     // (8) Scheduler select loop: pending jobs route, ticker reconciles,

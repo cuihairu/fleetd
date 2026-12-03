@@ -2,7 +2,9 @@
 //! heartbeat orchestration (register for registration, forward for pulls).
 //! Registration details live in fleetd-register, queue details in forward.
 
-use crate::forward::{ack_pull, fail_pull, pending_pull, reclaim_stale_pulls, PullDispatch};
+use crate::forward::{
+    ack_pull, exec_result, fail_pull, pending_pull, reclaim_stale_pulls, ExecResult, PullDispatch,
+};
 use anyhow::{Context, Result};
 use register::registry::record_heartbeat;
 use serde::{Deserialize, Serialize};
@@ -28,6 +30,11 @@ pub struct Heartbeat {
     /// so the stale-reclaim never hands them out again.
     #[serde(default)]
     pub launched: Vec<String>,
+    /// AGENT-F2: structured answers for exec requests the ship finished
+    /// (this beat and un-reported earlier ones), re-sent until the
+    /// flagship answers.
+    #[serde(default)]
+    pub exec_results: Vec<ExecResult>,
 }
 
 /// Why a handed-out pull-dispatch never started on the ship.
@@ -80,6 +87,9 @@ pub fn heartbeat(raw: &str) -> Result<HeartbeatReply> {
     }
     for id in &hb.launched {
         ack_pull(&c, &hb.seat, id)?;
+    }
+    for res in &hb.exec_results {
+        exec_result(&c, &hb.seat, res)?;
     }
     let dispatch = if hb.ready {
         pending_pull(&c, &hb.seat)?
@@ -375,6 +385,83 @@ mod tests {
         // Drained: further claims on either connection find nothing.
         assert!(crate::forward::pending_pull(&c1, "ship-d").unwrap().is_none());
         assert!(crate::forward::pending_pull(&c2, "ship-d").unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// AGENT-F2: an exec request rides the pull exchange — handed out as
+    /// a typed request (no task file read), answered by the ship's
+    /// structured result, settled to done with the answer on the row and
+    /// in the event stream; repeated answers are no-ops.
+    #[test]
+    fn exec_requests_round_trip_with_structured_answers() {
+        let _env = ENV_LOCK.lock().unwrap();
+        let dir = scratch_dir("exec");
+        std::env::set_var("FLEETD_DB", dir.join("ledger.db"));
+        let c = register::registry::db().unwrap();
+        let seat = "ship-e";
+
+        let id = crate::forward::queue_exec(
+            seat,
+            &crate::forward::ExecRequest {
+                cmd: "printf hi".into(),
+                workdir: "/tmp".into(),
+                timeout_secs: 30,
+                collect: vec!["a.log".into()],
+            },
+        )
+        .unwrap();
+
+        // Handout: the typed request comes back whole; an empty task file
+        // would break an agent-task, exec rows never read one.
+        let got = heartbeat(r#"{"seat":"ship-e"}"#)
+            .unwrap()
+            .dispatch
+            .expect("handed out");
+        assert_eq!(got.id, id);
+        let req = got.exec.expect("exec dispatch carries the request");
+        assert_eq!(req.cmd, "printf hi");
+        assert_eq!(req.timeout_secs, 30);
+        assert_eq!(req.collect, vec!["a.log".to_string()]);
+
+        // The ship's answer settles the row and lands in the event stream.
+        heartbeat(&format!(
+            r#"{{"seat":"ship-e","exec_results":[{{"id":"{id}","exit":0,"stdout_tail":"hi","dur_ms":12}}]}}"#
+        ))
+        .unwrap();
+        let (state, result): (String, String) = c
+            .query_row(
+                "SELECT state, result FROM tasks WHERE id = ?1",
+                [&id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(state, "done");
+        assert!(result.contains(r#""stdout_tail":"hi""#), "{result}");
+        let dones: i64 = c
+            .query_row(
+                "SELECT count(*) FROM events WHERE kind = 'agent.exec.done'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(dones, 1);
+
+        // A repeated answer is a harmless no-op.
+        heartbeat(&format!(
+            r#"{{"seat":"ship-e","exec_results":[{{"id":"{id}","exit":0}}]}}"#
+        ))
+        .unwrap();
+        let dones: i64 = c
+            .query_row(
+                "SELECT count(*) FROM events WHERE kind = 'agent.exec.done'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(dones, 1);
+
+        // An unknown id changes nothing and answers ok.
+        heartbeat(r#"{"seat":"ship-e","exec_results":[{"id":"exec-nope","exit":1}]}"#).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

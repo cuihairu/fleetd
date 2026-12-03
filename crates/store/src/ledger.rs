@@ -86,7 +86,7 @@ pub const META_SCHEMA_VERSION: &str = "schema_version";
 pub const META_SCHEMA_HISTORY: &str = "schema_history";
 
 /// Latest schema version this binary knows how to write and read.
-pub const SCHEMA_VERSION: i64 = 19;
+pub const SCHEMA_VERSION: i64 = 20;
 
 /// The ledger is newer than this binary — the refusal `migrate` gives an
 /// old build. Typed rather than a formatted string (MCP-SCHEMA-STALE) so a
@@ -517,6 +517,19 @@ fn m19_tasks_dispatched_at(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// AGENT-F2: the relay tasks table carries exec requests beside agent
+/// tasks — `kind` splits the two shapes, `payload` holds the typed exec
+/// request JSON ({cmd, workdir, timeout_secs, collect}), `result` the
+/// ship's structured answer ({exit, stdout_tail, stderr_tail, dur_ms,
+/// bundle}). NULL kind = legacy agent-task row (backfill keeps reads
+/// COALESCE'd anyway).
+fn m20_tasks_exec(c: &Connection) -> Result<()> {
+    add_column_if_missing(c, "tasks", "kind TEXT")?;
+    add_column_if_missing(c, "tasks", "payload TEXT")?;
+    add_column_if_missing(c, "tasks", "result TEXT")?;
+    Ok(())
+}
+
 /// JOB-PAYLOAD v9: the dispatches table carries the parsed env/data halves
 /// of the job payload trio as JSON (observability + machine consumption).
 /// NULL = the task book declared no trio (legacy shape).
@@ -655,6 +668,11 @@ static MIGRATIONS: &[Migration] = &[
         version: 19,
         description: "tasks: dispatched_at stamp so lost-response pull dispatches reclaim (RELAY-PULL-ACK-001)",
         up: m19_tasks_dispatched_at,
+    },
+    Migration {
+        version: 20,
+        description: "tasks: kind/payload/result columns for exec requests (AGENT-F2)",
+        up: m20_tasks_exec,
     },
 ];
 

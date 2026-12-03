@@ -9,6 +9,6 @@
 pub mod forward;
 pub mod relay;
 
-pub use forward::queue_pull;
-pub use forward::PullDispatch;
+pub use forward::{queue_exec, queue_pull};
+pub use forward::{ExecRequest, ExecResult, PullDispatch};
 pub use relay::{heartbeat, Heartbeat, HeartbeatReply, LaunchFailure};

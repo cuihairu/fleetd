@@ -348,6 +348,56 @@ fn heartbeat_admit(tokened: bool, peer_loopback: bool) -> bool {
     tokened || peer_loopback
 }
 
+/// Store one agent-pushed bundle (relay F2): the id must name an existing
+/// relay task (only exec requests get bundles), stay within the task-id
+/// alphabet so a path segment can never become a path, and the bytes land
+/// verbatim in `<bundle_dir>/<id>.tgz` with the landing audited on the
+/// event stream.
+fn store_agent_bundle_for(
+    c: &rusqlite::Connection,
+    bundle_dir: &std::path::Path,
+    request_line: &str,
+    body: &[u8],
+) -> Result<String> {
+    use rusqlite::OptionalExtension;
+    let raw = request_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|p| p.split("/v1/agent/bundle/").nth(1))
+        .and_then(|p| p.split('?').next())
+        .unwrap_or("")
+        .trim_matches('/');
+    let safe: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    if safe.is_empty() || safe.len() > 128 || safe != raw {
+        bail!("bad bundle id");
+    }
+    if body.is_empty() {
+        bail!("empty bundle body");
+    }
+    let seat: String = c
+        .query_row("SELECT host FROM tasks WHERE id = ?1", [raw], |r| r.get(0))
+        .optional()
+        .with_context(|| "look up bundle task")?
+        .ok_or_else(|| anyhow::anyhow!("unknown bundle task {raw}"))?;
+    std::fs::create_dir_all(bundle_dir)?;
+    let path = bundle_dir.join(format!("{safe}.tgz"));
+    std::fs::write(&path, body)?;
+    let note = serde_json::json!({
+        "id": safe,
+        "bytes": body.len(),
+        "path": path.display().to_string()
+    });
+    ledger::record_event(c, &seat, "agent.bundle", None, Some(&note.to_string()))?;
+    Ok(format!(
+        r#"{{"ok":true,"path":"{}","bytes":{}}}"#,
+        path.display(),
+        body.len()
+    ))
+}
+
 /// Generic over Read+Write: HTTP parsing only reads and writes, so the
 /// UnixListener and socket faces reuse the same path (2026-11-27 UNIX
 /// socket default face split).
@@ -471,6 +521,28 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
                         Ok(j) => (200, j),
                         Err(e) => (500, format!(r#"{{"error":"{}"}}"#, e)),
                     },
+                    Err(e) => (400, format!(r#"{{"error":"{}"}}"#, e)),
+                }
+            }
+        }
+        // Agent bundle push-back (relay F2): right after reporting the
+        // ExecResult, the ship POSTs the request's collect bundle as raw
+        // bytes to /v1/agent/bundle/<task-id>. Same admission as the
+        // heartbeat (token or loopback). Bytes land verbatim under the
+        // ledger's bundles/ dir, the landing is audited on the event
+        // stream. Capped by MAX_BODY like every face — bigger artifacts
+        // ride `fleetd host get` (D-6), not the heartbeat channel.
+        Some("POST") if request_line.contains("/v1/agent/bundle/") => {
+            if !heartbeat_admit(heartbeat_tokened, loopback_peer(stream)) {
+                (403, r#"{"error":"forbidden"}"#.to_string())
+            } else if let Some(g) = schema_write_guard() {
+                g
+            } else {
+                match ledger::open().and_then(|c| {
+                    let bundles = std::path::Path::new(&ledger::home_dir()).join("bundles");
+                    store_agent_bundle_for(&c, &bundles, request_line, &body_bytes)
+                }) {
+                    Ok(msg) => (200, msg),
                     Err(e) => (400, format!(r#"{{"error":"{}"}}"#, e)),
                 }
             }
@@ -1925,6 +1997,61 @@ mod tests {
             "{}",
             rw.out
         );
+    }
+
+    /// AGENT-F2: a bundle lands verbatim under the given dir with the
+    /// landing audited; traversal-shaped ids, unknown tasks and empty
+    /// bodies all refuse.
+    #[test]
+    fn agent_bundle_stores_verbatim_and_audits() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        ledger::migrate(&c).unwrap();
+        c.execute(
+            "INSERT INTO tasks(id,host,repo,task_file,state,created_at,kind,payload)
+             VALUES('exec-x','ship-a','','','pending-pull',1,'exec','{}')",
+            [],
+        )
+        .unwrap();
+        let dir = std::env::temp_dir().join(format!("fleetd-bundle-test-{}", std::process::id()));
+
+        let out = store_agent_bundle_for(
+            &c,
+            &dir,
+            "POST /v1/agent/bundle/exec-x HTTP/1.1",
+            b"PKbytes",
+        )
+        .unwrap();
+        assert!(out.contains(r#""ok":true"#) && out.contains("exec-x.tgz"), "{out}");
+        let stored = std::fs::read(dir.join("exec-x.tgz")).unwrap();
+        assert_eq!(stored, b"PKbytes");
+        let (kind, seat): (String, String) = c
+            .query_row(
+                "SELECT kind, seat FROM events ORDER BY id DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(kind, "agent.bundle");
+        assert_eq!(seat, "ship-a");
+
+        // A path segment never becomes a path: traversal, unknown task
+        // and empty body all refuse.
+        assert!(store_agent_bundle_for(
+            &c,
+            &dir,
+            "POST /v1/agent/bundle/..%2Fx HTTP/1.1",
+            b"x"
+        )
+        .is_err());
+        assert!(store_agent_bundle_for(
+            &c,
+            &dir,
+            "POST /v1/agent/bundle/nope-x HTTP/1.1",
+            b"x"
+        )
+        .is_err());
+        assert!(store_agent_bundle_for(&c, &dir, "POST /v1/agent/bundle/exec-x HTTP/1.1", b"").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Minimal Read+Write pair for the line-protocol face: one command
