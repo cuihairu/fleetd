@@ -4433,7 +4433,7 @@ fn main() -> Result<()> {
             run_serve_cli(&args)?;
         }
         _ => {
-            println!("fleetd: dispatch <自然语言任务> [--callback <url>] | machines | cleanup | cleanup targets [--apply] | dispatch-file <task.md> <repo> [--callback <url>] | callback | cred check|resolve <IDENTITY/ITEM/FIELD> | event <seat> | blocked | memory ... | infra-check | serve [--no-agent]");
+            println!("fleetd: dispatch <自然语言任务> [--callback <url>] | machines | cleanup | cleanup targets [--apply] | dispatch-file <task.md> <repo> [--callback <url>] | callback | cred check|resolve <IDENTITY/ITEM/FIELD> | event <seat> | blocked | memory ... | infra-check | serve [--no-agent] [--no-iroh] [--no-tmux-hooks]");
             status(cfg.as_ref().context("config required")?)?;
         }
     }
@@ -5290,6 +5290,15 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
             None => eprintln!("fleetd serve: ignoring unparseable --bind (want host:port)"),
         }
     }
+    // SERVE-NO-IROH-001: scratch/test serves stay side-effect-free. These
+    // flags (or their FLEETD_NO_IROH / FLEETD_NO_TMUX_HOOKS=1 env forms)
+    // skip the iroh endpoint bind and the tmux death-awareness install —
+    // nothing listens beyond the faces the scratch serve was explicitly
+    // given, and the machine's global tmux server is never touched.
+    let no_iroh = args.iter().any(|a| a == "--no-iroh")
+        || std::env::var("FLEETD_NO_IROH").map(|v| v == "1").unwrap_or(false);
+    let no_tmux_hooks = args.iter().any(|a| a == "--no-tmux-hooks")
+        || std::env::var("FLEETD_NO_TMUX_HOOKS").map(|v| v == "1").unwrap_or(false);
     // Pure control plane (CLI-002): `--no-agent` keeps this box from
     // executing — dispatch skips its own [[hosts]] entry. Same switch as
     // FLEETD_NO_AGENT=1 or `[flagship] agent_enabled=false` in fleet.toml;
@@ -5475,7 +5484,9 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
     // Death-aware tmux layer (FLEETD-TMUXHOOK-001): global remain-on-exit +
     // pane-died/session-closed hooks posting pane_died to /v1/events. The
     // watch re-ensures each round, so a tmux server restart heals itself.
-    if scheduler::presence::ensure_tmux_death_awareness(port) {
+    if no_tmux_hooks {
+        eprintln!("fleetd: tmux death-awareness skipped (--no-tmux-hooks)");
+    } else if scheduler::presence::ensure_tmux_death_awareness(port) {
         eprintln!("fleetd: tmux death-awareness installed (remain-on-exit, pane-died hooks)");
     }
     // Presence watch (FLEETD-PRESENCE-001): reconcile seat liveness into the
@@ -5554,10 +5565,14 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
     // IROH-001: flagship-side iroh accept face (best effort — a failed bind
     // never takes serve down; HTTP fallback keeps the fleet on its feet).
     // IROH-007: the config is also a pin source (`[[hosts]] iroh_id`).
-    start_iroh_face(serve_cfg.as_ref());
-    // IROH-HB-PERIODIC: on a ship (FLEETD_FLAGSHIP_URL set) the periodic
-    // liveness beat to the flagship; without the variable it is one line.
-    scheduler::iroh_liveness::start_from_env();
+    if no_iroh {
+        eprintln!("fleetd: iroh faces skipped (--no-iroh)");
+    } else {
+        start_iroh_face(serve_cfg.as_ref());
+        // IROH-HB-PERIODIC: on a ship (FLEETD_FLAGSHIP_URL set) the periodic
+        // liveness beat to the flagship; without the variable it is one line.
+        scheduler::iroh_liveness::start_from_env();
+    }
     // GATEWAY-FORWARD-001: on a ship, the loopback listener forwarding LLM
     // traffic to the flagship's gateway over the mesh; without a flagship
     // configured it is one line and nothing listens.
