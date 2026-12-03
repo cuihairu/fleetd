@@ -1,5 +1,5 @@
 //! clap(derive) front door for the five primary subcommands (CLI-CLAP-001,
-//! 2026-12-03 user order: 接口面收口 ②): `status` / `hosts` / `seat` /
+//! 2026-12-03 user order, interface-consolidation item 2): `status` / `hosts` / `seat` /
 //! `review` / `load` get typed `--help`, typed flags and per-argument error
 //! messages instead of hand-rolled `usage:` strings. Config resolution for
 //! these commands is `--config FILE` > `$FLEETD_CONFIG` > the two-level
