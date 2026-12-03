@@ -4422,15 +4422,23 @@ fn run_cli(cli: &cli::Cli) -> Result<()> {
                     seat_register(&c, name, executor.as_deref())?
                 }
                 cli::SeatCmd::GateCheck { name } => seat_gate_check(&c, name)?,
-                cli::SeatCmd::Bootstrap { name, workdir } => {
-                    seat_bootstrap(&c, name, workdir.as_deref())?
-                }
+                cli::SeatCmd::Bootstrap {
+                    name,
+                    workdir,
+                    stream,
+                } => seat_bootstrap(&c, name, workdir.as_deref(), *stream)?,
                 cli::SeatCmd::Fire {
                     name,
                     task,
                     callback,
                 } => seat_fire(&c, name, task, callback.as_deref())?,
-                cli::SeatCmd::Send { name, message } => seat_send(name, &message.join(" "))?,
+                cli::SeatCmd::Send { name, message } => seat_send(&c, name, &message.join(" "))?,
+                cli::SeatCmd::Attach {
+                    name,
+                    lines,
+                    follow,
+                } => seat_attach(name, lines.unwrap_or(50), *follow)?,
+                cli::SeatCmd::StreamRun { name } => scheduler::seatstream::run_turns_with(name)?,
             }
         }
         cli::Command::Review { cmd } => {
@@ -4511,6 +4519,15 @@ fn status_progress() -> Result<()> {
 /// seat stop|disable: kill session+processes (stop) and write a gate no
 /// auto-start path may bypass (falcon incident 2026-11-26).
 fn seat_stop(c: &Connection, name: &str, hard: bool) -> Result<()> {
+    // Stream channel (SEAT-CHANNEL-STREAM): no tmux session exists — stop
+    // means signaling the runner's process group and marking the state
+    // exited; the gate closes the same way.
+    if ledger::executor_of(c, name)? == "stream" {
+        let line = scheduler::seatstream::stop(name, hard)?;
+        ledger::set_gate(c, name, true, "user")?;
+        println!("{line} + gate=disabled");
+        return Ok(());
+    }
     if hard {
         // Layer 1: session
         let _ = std::process::Command::new("tmux")
@@ -4589,7 +4606,10 @@ fn seat_gate_check(c: &Connection, name: &str) -> Result<()> {
 ///      heartbeat/done/status tools natively)
 ///   3. claude interactive start (bypassPermissions)
 ///   4. first-message injection: seat contract + KB quick sheet
-fn seat_bootstrap(c: &Connection, name: &str, workdir: Option<&str>) -> Result<()> {
+/// The SEAT-CHANNEL-STREAM variant (`--stream`) skips tmux entirely: no
+/// session, no pane — turns are `claude -p --output-format stream-json`
+/// processes fleetd spawns and reads (SEAT-CHANNEL-STREAM ①).
+fn seat_bootstrap(c: &Connection, name: &str, workdir: Option<&str>, stream: bool) -> Result<()> {
     let workdir = workdir.unwrap_or("/home/cui/workspaces");
     let seat_dir = format!("{workdir}/{name}");
     std::fs::create_dir_all(&seat_dir).with_context(|| format!("create seat dir {seat_dir}"))?;
@@ -4597,6 +4617,30 @@ fn seat_bootstrap(c: &Connection, name: &str, workdir: Option<&str>) -> Result<(
     let self_exe = self_exe.to_string_lossy().to_string();
     if ledger::is_disabled(c, name)? {
         anyhow::bail!("{name} is GATED — fleetd seat enable {name} first");
+    }
+    if stream {
+        // Stream channel: workspace + channel dir + fleetd MCP registration
+        // (best effort — a missing claude only means no queue tools in the
+        // seat's turns, never a broken bootstrap). No tmux anywhere.
+        let ch = scheduler::seatstream::channel_dir(name);
+        std::fs::create_dir_all(&ch).with_context(|| format!("create channel dir {}", ch.display()))?;
+        if let Some(claude) = fleetd_core::launch::locate("claude") {
+            let _ = std::process::Command::new(claude)
+                .current_dir(&seat_dir)
+                .args(["mcp", "add", "fleetd", "--", &self_exe, "mcp"])
+                .output();
+        }
+        let now = chrono::Utc::now().timestamp();
+        c.execute(
+            "INSERT OR IGNORE INTO seats (seat, cwd, status, executor, updated_at)
+             VALUES (?1, ?2, 'idle', 'stream', ?3)",
+            rusqlite::params![name, seat_dir, now],
+        )?;
+        println!(
+            "{name} | BOOTSTRAPPED channel=stream dir={seat_dir} ch={} (turns: fleetd seat fire {name} \"<task>\")",
+            ch.display()
+        );
+        return Ok(());
     }
     // 1. tmux session rooted in the seat dir, claude inside.
     //    The MCP registration runs first inside the same shell.
@@ -4652,8 +4696,8 @@ fn seat_bootstrap(c: &Connection, name: &str, workdir: Option<&str>) -> Result<(
     }
     // 2. ledger row so presence/dispatch see it.
     c.execute(
-        "INSERT OR IGNORE INTO seats (seat, status, executor) VALUES (?1, 'idle', 'tmux')",
-        rusqlite::params![name],
+        "INSERT OR IGNORE INTO seats (seat, cwd, status, executor) VALUES (?1, ?2, 'idle', 'tmux')",
+        rusqlite::params![name, seat_dir],
     )?;
     println!(
         "{name} | BOOTSTRAPPED dir={seat_dir} mcp=fleetd (native tools: queue heartbeat/done/status)"
@@ -4663,9 +4707,14 @@ fn seat_bootstrap(c: &Connection, name: &str, workdir: Option<&str>) -> Result<(
 
 /// Paste a task into a live seat (KB sheet rides in front), verify it is
 /// visible in the pane, then Enter (CLI-002 callback rides along).
+/// Stream-channel seats (SEAT-CHANNEL-STREAM) branch before any tmux IO:
+/// the task becomes a turn spawned and read by the stream runner.
 fn seat_fire(c: &Connection, name: &str, task: &str, callback: Option<&str>) -> Result<()> {
     if ledger::is_disabled(c, name)? {
         anyhow::bail!("{name} is GATED — fleetd seat enable {name} first");
+    }
+    if ledger::executor_of(c, name)? == "stream" {
+        return scheduler::seatstream::fire(c, name, task, callback);
     }
     // Liveness via the typed libtmux probe (LIBTMUX-PROD-001); best-effort
     // false keeps the old shell-out behavior (missing tmux = NO_SESSION).
@@ -4727,8 +4776,14 @@ fn seat_fire(c: &Connection, name: &str, task: &str, callback: Option<&str>) -> 
 
 /// Reliable message send (FLEETD-RELIABILITY-001 R1): paste → verify
 /// composer → Enter → verify accepted (spinner OR queued message), retry
-/// once on silent failure.
-fn seat_send(name: &str, msg: &str) -> Result<()> {
+/// once on silent failure. Stream seats take the text as an inbox entry
+/// (busy) or a fresh turn (idle) — no tmux (SEAT-CHANNEL-STREAM ④).
+fn seat_send(c: &Connection, name: &str, msg: &str) -> Result<()> {
+    if ledger::executor_of(c, name)? == "stream" {
+        let line = scheduler::seatstream::send(name, msg)?;
+        println!("{line}");
+        return Ok(());
+    }
     tmux_paste(name, msg)?;
     // verify the text landed in the composer
     let mut landed = false;
@@ -4768,6 +4823,35 @@ fn seat_send(name: &str, msg: &str) -> Result<()> {
         "{name} | {}",
         if accepted { "SENT" } else { "SENT-UNVERIFIED" }
     );
+    Ok(())
+}
+
+/// Human attach (SEAT-CHANNEL-STREAM ⑥): a stream seat's channel
+/// transcript tail (or live follow); a tmux seat prints the ONE command a
+/// human uses to attach with their own terminal (the fleetd-ATTACH-001
+/// rule — fleetd never proxies the pane).
+fn seat_attach(name: &str, lines: usize, follow: bool) -> Result<()> {
+    let c = ledger::open()?;
+    if ledger::executor_of(&c, name)? == "stream" {
+        let out = scheduler::seatstream::attach(name, lines, follow, &|| false)?;
+        if !out.is_empty() {
+            println!("{out}");
+        }
+        return Ok(());
+    }
+    match scheduler::attach::route(name) {
+        scheduler::attach::Route::Interactive { session } => {
+            println!("{}", scheduler::attach::attach_command(&session));
+        }
+        scheduler::attach::Route::Headless { run_id } => {
+            let text = scheduler::attach::run_stream(&run_id)
+                .context("no readable stream for that run")?;
+            println!("{text}");
+        }
+        scheduler::attach::Route::Nothing => {
+            anyhow::bail!("{name}: no tmux session and no headless run by that name");
+        }
+    }
     Ok(())
 }
 

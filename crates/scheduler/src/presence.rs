@@ -126,9 +126,11 @@ pub fn classify_seat(seat: &str, now: f64) -> (State, Evidence, Option<std::path
     (state, ev, Some(transcript))
 }
 
-/// One reconciliation round: every tmux seat gets classified and upserted.
-/// Returns the number of rows written. Never fails the caller's loop on a
-/// single bad seat — errors degrade to that seat's `gone`.
+/// One reconciliation round: every tmux seat gets classified and upserted,
+/// then every registered stream seat (SEAT-CHANNEL-STREAM: presence from
+/// the event stream, not the pane). Returns the number of rows written.
+/// Never fails the caller's loop on a single bad seat — errors degrade to
+/// that seat's `gone`.
 pub fn reconcile_round() -> Result<usize> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -152,6 +154,12 @@ pub fn reconcile_round() -> Result<usize> {
             now as i64,
         )?;
         written += 1;
+    }
+    // Stream seats ride the same presence table: the runner's state file +
+    // stream mtime are the signals (crates/scheduler/src/seatstream.rs).
+    match crate::seatstream::reconcile_round(&c, now) {
+        Ok(n) => written += n,
+        Err(e) => eprintln!("presence: stream round: {e:#}"),
     }
     Ok(written)
 }

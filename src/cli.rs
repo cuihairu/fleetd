@@ -81,7 +81,7 @@ pub enum SeatCmd {
     Register {
         /// Seat name
         name: String,
-        /// tmux | container | native | vm (default tmux)
+        /// tmux | container | native | vm | stream (default tmux)
         #[arg(long)]
         executor: Option<String>,
     },
@@ -96,6 +96,11 @@ pub enum SeatCmd {
         name: String,
         /// Workspace root (default /home/cui/workspaces)
         workdir: Option<String>,
+        /// SEAT-CHANNEL-STREAM: no tmux — fleetd spawns claude -p
+        /// stream-json per turn and reads the event stream (also the
+        /// Windows-node face). Registered as executor=stream.
+        #[arg(long)]
+        stream: bool,
     },
     /// Paste a task file into a live seat and press Enter
     Fire {
@@ -114,6 +119,24 @@ pub enum SeatCmd {
         /// Message text (rest of the line, joined with spaces)
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         message: Vec<String>,
+    },
+    /// Read a seat's stream: tmux seat -> the attach command; stream seat
+    /// -> the channel transcript tail (-f follows live)
+    Attach {
+        /// Seat name
+        name: String,
+        /// Transcript lines to show (default 50)
+        #[arg(long)]
+        lines: Option<usize>,
+        /// Follow the stream live (ctrl-c ends observation)
+        #[arg(short = 'f', long)]
+        follow: bool,
+    },
+    /// Internal: the stream-channel runner (fleetd spawns this itself;
+    /// not part of the operator surface)
+    StreamRun {
+        /// Seat name
+        name: String,
     },
 }
 
