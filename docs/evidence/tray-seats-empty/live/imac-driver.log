@@ -1,0 +1,73 @@
+﻿=== driver v7 start 2026-12-04T06:26:02.7132813+08:00
+host windows: 1
+live tray pids: 19564
+hwnd 3149464 owner pid: 19564 (thread 29940)
+button [Shell_TrayWnd]: 开始
+button [Shell_TrayWnd]: 搜索
+button [Shell_TrayWnd]: 文件资源管理器 已固定
+button [Shell_TrayWnd]: Microsoft Edge 已固定
+button [Shell_TrayWnd]: 终端 - 1 个运行窗口 已固定
+button [Shell_TrayWnd]: Microsoft Store 已固定
+button [Shell_TrayWnd]: Visual Studio 已固定
+button [Shell_TrayWnd]: Navicat Premium Lite 17 已固定
+button [Shell_TrayWnd]: WPS Office 已固定
+button [Shell_TrayWnd]: FileZilla 已固定
+button [Shell_TrayWnd]: Sublime Text - 1 个运行窗口 已固定
+button [Shell_TrayWnd]: 远程桌面连接 已固定
+button [Shell_TrayWnd]: Visual Studio Code 已固定
+button [Shell_TrayWnd]: Docker Desktop 已固定
+button [Shell_TrayWnd]: Clash Verge 已固定
+button [Shell_TrayWnd]: 迅雷 - 1 个运行窗口 已固定
+button [Shell_TrayWnd]: WorkBuddy - 1 个运行窗口 已固定
+button [Shell_TrayWnd]: Persona - 1 个运行窗口
+button [Shell_TrayWnd]: 微信 - 1 个运行窗口
+button [Shell_TrayWnd]: Windows PowerShell - 1 个运行窗口
+button [Shell_TrayWnd]: fleetd - ship running fleetd 0.1.0 — 0 在飞
+button [Shell_TrayWnd]:  1Password
+button [Shell_TrayWnd]: MSI Center
+button [Shell_TrayWnd]: WireGuard: 已断开
+button [Shell_TrayWnd]: 1/2 resource(s) healthy — 1 need(s) attention All 2 resource(s) healthy
+button [Shell_TrayWnd]: Meshlet Meshlet「imac」 10.240.0.7：在线：控制通道正常，数据面与服务端期望一致（流量经 VPS 中继）
+button [Shell_TrayWnd]:  ChatGPT
+button [Shell_TrayWnd]:  微信
+button [Shell_TrayWnd]:  迅雷
+button [Shell_TrayWnd]:  WorkBuddy
+button [Shell_TrayWnd]: Persona
+button [Shell_TrayWnd]: SteelSeries GG
+button [Shell_TrayWnd]: Windows 命令面板
+button [Shell_TrayWnd]: 
+button [Shell_TrayWnd]: AMD Software: Adrenalin Edition
+button [Shell_TrayWnd]: PowerToys Awake PowerToys Awake
+无限期
+屏幕: 开
+button [Shell_TrayWnd]: Administrator: PowerToys v0.98.0
+button [Shell_TrayWnd]:  向日葵远程控制
+button [Shell_TrayWnd]: Windows 安全中心 - 不需要执行操作。 Windows 安全中心 - 建议的操作。
+button [Shell_TrayWnd]:  OneDrive - 个人
+你的 OneDrive 存储空间已使用 90%
+button [Shell_TrayWnd]: 任务栏输入指示 单击右键查看微信输入法设置
+button [Shell_TrayWnd]: 任务栏输入指示 简体中文(中国大陆)
+微信输入法
+
+若要切换输入法，请按 Windows 键 + 空格键。
+button [Shell_TrayWnd]: 网络 网络 2
+Internet 访问
+
+WireGuard 31
+无法访问 Internet
+
+网络 5
+无法访问 Internet
+button [Shell_TrayWnd]: 音量 Realtek HD Audio 2nd output (Realtek(R) Audio): 22%
+button [Shell_TrayWnd]: 时钟 06:26
+‎2026/‎12/‎4
+button [Shell_TrayWnd]: 通知 83 个新通知 (请勿打扰)
+button [Shell_TrayWnd]: 显示桌面
+icon rect: 3348,2784 64x96 center 3380,2832
+path A: menu up
+menu hwnd: 6820240
+menu rect: 3380,2590,3816,2832
+saved shots
+menu nodes: 0
+=== done 2026-12-04T06:26:04.3860363+08:00
+b64 written: 37892

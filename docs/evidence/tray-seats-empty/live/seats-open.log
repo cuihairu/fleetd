@@ -1,0 +1,13 @@
+﻿=== driver seats-open v1 start 2026-12-04T06:28:53.1014319+08:00
+host windows: 1
+hwnd 3149464 owner pid: 19564
+icon center 3380,2832
+menu: 5246128
+menu rect: 3380,2590,3816,2832
+hover 3600,2814
+cand 4788008: 3804,1060,4764,2832
+submenu: 4788008
+submenu rect: 3804,1060,4764,2832
+saved combined 1392x1780
+=== done 2026-12-04T06:28:55.1948306+08:00
+b64 written: 360636
