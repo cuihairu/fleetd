@@ -1,0 +1,9 @@
+-- events --
+1|stop|completed|593e620|open=2|dirty=0
+
+3|stop|completed|564af6c|open=0|dirty=0
+
+5|stop|untracked|564af6c|open=0|dirty=0
+-- dispatches --
+1|/tmp/feed-home/task-a.md|baseline=11d91f9|completed|review
+2|auto-feed|baseline=593e620|completed|review

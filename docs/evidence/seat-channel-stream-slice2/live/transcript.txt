@@ -1,0 +1,40 @@
+--- turn 1 (2026-12-04 03:23:20) resume=fresh ---
+» - 2026-12-04 feed-rig-a: 无新增（trivial 两连 commit，一次过） - 2026-12-04 FEED-B (continuation): 无新增（同 trivial 两连 commit 模式）  执行 /tmp/feed-home/task-a.md (dispatch 2026-12-04)
+▷ Read
+▷ mcp__fleetd__kb_read
+▷ Bash
+◆ 任务明确：仅限 FEED-A。现在开始执行。
+▷ Bash
+▷ Edit
+▷ Bash
+◆ 两次提交均已完成，工作区干净。任务要求“然后停止”——正在完成席位协议（记录到 KB + 完成队列）。
+▷ Bash
+▷ mcp__fleetd__queue_heartbeat
+▷ mcp__fleetd__queue_list
+◆ 队列中无记录——心跳/完成逻辑对此分发不适用（很可能已被流式传输轮次消耗）。我来检查一下是否配置了 `remote` 以满足 commit+push 的要求：
+▷ Bash
+◆ FEED-A 完成，到此停止（FEED-B / FEED-C 未动）：  | 步骤 | 结果 | |---|---| | `feed-a.txt`（单行 `one`） | ✅ | | commit `feed step one` | ✅ `7f73c04` | | todo.md FEED-A 勾选 `[x]` | ✅ | | commit `tick feed-a` | ✅ `593e620` | | KB 沉淀 | ✅ 无新增（KB.md 已落行） |  备注两点： - `queue heartbeat` 报 "not the claim owner"，`queue_list` 为空——本单是 stream turn 直发，队列里无记录，`queue done` 无处可落，不影响交付。 - 仓库**无 remote**（纯本地 rig），完成以本地 commit 落地为准，无 push 目标。  工作树 clean，按任务书指示停止。
+■ result success dur=30138ms
+--- turn 2 (2026-12-04 03:23:52) resume=6c4d3982-9c5b-4954-85b1-a41ddd17a47a ---
+» 继续 todo.md 的下一单(自动续派令):若 git status 有未提交面=上单未收口,先按门禁收口(测试+提交+推送+勾行)再开新单;完成一单立即取下一单,全程不问不等;被阻塞的单标 blocked 并取下一个未阻塞单;完成=commit+push 落地远端。
+▷ Bash
+◆ 工作树 clean，上单已收口。取下一单 FEED-B：
+▷ Bash
+▷ Edit
+▷ Bash
+◆ FEED-B 完成（`45c6883` / `7c5412b`），立即取 FEED-C：
+▷ Bash
+▷ Edit
+▷ Bash
+◆ todo.md 全部收口。落 KB 沉淀：
+▷ Bash
+◆ 续派令执行完毕，todo.md 三单全收口：  | 单 | 文件 commit | 勾选 commit | |---|---|---| | FEED-A | `7f73c04` feed step one | `593e620` tick feed-a | | FEED-B | `45c6883` feed step two | `7c5412b` tick feed-b | | FEED-C | `ed55b0c` feed step three | `564af6c` tick feed-c |  - 开单前检查：工作树 clean，无上单残留 → 直接开新单，未阻塞。 - 全程无阻塞，无单需标 blocked；KB 已落「无新增」。 - 唯一偏差仍是 **仓库无 remote**，"push 落地远端”无处可推——完成以本地 commit 落地为准（6 个 commit 全部在 master 上，树 clean）。 - queue 仍为空（stream 直发），`queue done` 无处可落。  无剩余未勾单，本席位待命。
+■ result success dur=19308ms
+--- turn 3 (2026-12-04 03:28:44) resume=6c4d3982-9c5b-4954-85b1-a41ddd17a47a ---
+» run: sleep 25; echo slept (do nothing else, no commits)
+▷ Bash
+--- turn 4 (2026-12-04 03:28:57) resume=6c4d3982-9c5b-4954-85b1-a41ddd17a47a ---
+» What does feed-a.txt contain? Reply with only its exact content.
+▷ Read
+◆ one
+■ result success dur=2775ms
