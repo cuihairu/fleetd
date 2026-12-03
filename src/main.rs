@@ -118,11 +118,31 @@ fn seat_dirty_count(seat: &str) -> Option<i64> {
     )
 }
 
-/// Legacy dispatch ledger behind `fleetd dispatch` / `dispatch-file` /
-/// `ledger`: `~/.fleetd/fleetd.db`, or the pre-move `~/.hermes/fleetd.db`
-/// for as long as that is where the rows are (`paths::dispatch_db_path`).
-fn db_path() -> PathBuf {
-    fleetd_core::paths::dispatch_db_path()
+/// The one ledger open both dispatch routes record through
+/// (DISPATCH-LEDGER-001): the unified `~/.fleetd/ledger.db` (FLEETD_DB
+/// aware). The legacy dispatch ledger (`~/.fleetd/fleetd.db`, then the
+/// pre-move `~/.hermes/fleetd.db` via `paths::dispatch_db_path`) is no
+/// longer written — its rows stay as history and no reader consumes them
+/// programmatically anymore (board, gate, queue and the relay faces all
+/// open the ledger). Same defect the machine route fixed earlier as
+/// MACHINE-ACCOUNTING defect 2: a row in a database nothing else reads.
+fn dispatch_ledger_conn() -> Result<Connection> {
+    ledger::open().context("open ledger for tasks row")
+}
+
+/// The dispatched tasks row — one shape for both routes.
+fn record_dispatch_row(
+    conn: &Connection,
+    host: &str,
+    repo: &str,
+    task_file: &str,
+) -> Result<String> {
+    let id = format!("{}-{}", now(), repo);
+    conn.execute(
+        "INSERT INTO tasks (id, host, repo, task_file, state, created_at) VALUES (?1, ?2, ?3, ?4, 'dispatched', ?5)",
+        rusqlite::params![id, host, repo, task_file, now()],
+    )?;
+    Ok(id)
 }
 
 /// `FleetConfig::load_with_source` plus one stderr line naming the file
@@ -142,21 +162,6 @@ fn load_config_reporting(path: Option<PathBuf>) -> Result<FleetConfig> {
         eprintln!("[config] {}", used.display());
     }
     Ok(cfg)
-}
-
-fn init_db(c: &Connection) -> Result<()> {
-    c.execute_batch(
-        "CREATE TABLE IF NOT EXISTS tasks (
-            id TEXT PRIMARY KEY,
-            host TEXT NOT NULL,
-            repo TEXT NOT NULL,
-            task_file TEXT NOT NULL,
-            state TEXT NOT NULL,
-            created_at INTEGER NOT NULL,
-            finished_at INTEGER
-        );",
-    )?;
-    Ok(())
 }
 
 fn now() -> u64 {
@@ -1203,19 +1208,11 @@ fn dispatch_via_machines(
             }
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
-        // Record in ledger (same tasks row shape as the legacy path).
-        // MACHINE-ACCOUNTING defect 2: this used dispatch_db_path() (the
-        // fleetd.db / legacy-hermes fallback) while every other face —
-        // dashboard, dispatches, events — reads ~/.fleetd/ledger.db, so the
-        // row landed in a database nothing else reads. Open the same ledger
-        // the gate check above uses; failures error out instead of leaving
-        // a stray database behind.
-        let conn = ledger::open().context("open ledger for tasks row")?;
-        let id = format!("{}-{}", now(), repo);
-        conn.execute(
-            "INSERT INTO tasks (id, host, repo, task_file, state, created_at) VALUES (?1, ?2, ?3, ?4, 'dispatched', ?5)",
-            rusqlite::params![id, handle.machine_id, repo, task_file, now()],
-        )?;
+        // Record in ledger (same tasks row shape as the legacy path; the
+        // unified-open history lives on dispatch_ledger_conn — this was
+        // MACHINE-ACCOUNTING defect 2).
+        let conn = dispatch_ledger_conn()?;
+        let id = record_dispatch_row(&conn, &handle.machine_id, repo, task_file)?;
         println!("LEDGER id={} host={} state=dispatched", id, handle.machine_id);
         // MACHINE-ACCOUNTING defect 1: this pool dies with the CLI process,
         // so the resident flagship never saw the job and /v1/machines read
@@ -1473,14 +1470,11 @@ fn dispatch_legacy(cfg: &FleetConfig, task_file: &str, repo: &str, gated: &[Stri
         }
     }
 
-    // Record in ledger.
-    let conn = Connection::open(db_path())?;
-    init_db(&conn)?;
-    let id = format!("{}-{}", now(), repo);
-    conn.execute(
-        "INSERT INTO tasks (id, host, repo, task_file, state, created_at) VALUES (?1, ?2, ?3, ?4, 'dispatched', ?5)",
-        rusqlite::params![id, host.name, repo, task_path.display().to_string(), now()],
-    )?;
+    // Record in the unified ledger (DISPATCH-LEDGER-001: this used to open
+    // db_path() — the legacy fleetd.db / .hermes fallback that no reader
+    // consumes; see dispatch_ledger_conn).
+    let conn = dispatch_ledger_conn()?;
+    let id = record_dispatch_row(&conn, &host.name, repo, &task_path.display().to_string())?;
     println!("LEDGER id={} host={} state=dispatched", id, host.name);
     Ok(())
 }
@@ -5073,6 +5067,13 @@ pub fn run_serve_from_service() -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
+    /// Tests that mutate process env (FLEETD_DB / HOME) take this lock:
+    /// two save/restore windows running concurrently revert each other
+    /// mid-test (a restored var silently retargets the other test's
+    /// ledger::open — DISPATCH-LEDGER-001 suite run caught the vault test
+    /// red exactly this way).
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn argv(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
     }
@@ -5214,6 +5215,7 @@ mod tests {
         // GITHUB_TOKEN through the file backend (scratch tree, scratch
         // ledger — the row lands there, never in the real one). The guard
         // puts the previous value back; a refused file exports nothing.
+        let _env = ENV_LOCK.lock().unwrap();
         let scratch = std::env::temp_dir().join(format!("fleetd-cred-face-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&scratch);
         let secrets = scratch.join("secrets");
@@ -5309,6 +5311,56 @@ mod tests {
                 None => std::env::remove_var(k),
             }
         }
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn dispatch_routes_record_in_the_unified_ledger_not_the_legacy_db() {
+        // DISPATCH-LEDGER-001: both routes record the tasks row through
+        // dispatch_ledger_conn() -> ledger::open() — the unified ledger —
+        // and never through the legacy dispatch_db_path() candidates
+        // (~/.fleetd/fleetd.db, then ~/.hermes/fleetd.db). The env guard
+        // also gives the test teeth: if the seam is ever reverted to
+        // Connection::open(dispatch_db_path()), the open ignores FLEETD_DB,
+        // lands in HOME (scratch here, never the real one) and the row
+        // cannot be read back from the ledger — red, with the legacy file
+        // assertion pointing at where it went.
+        let _env = ENV_LOCK.lock().unwrap();
+        let scratch =
+            std::env::temp_dir().join(format!("fleetd-dl001-{}-{}", std::process::id(), now()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+        let db = scratch.join("ledger.db");
+        let saved: Vec<(String, Option<std::ffi::OsString>)> = ["FLEETD_DB", "HOME"]
+            .iter()
+            .map(|k| (k.to_string(), std::env::var_os(k)))
+            .collect();
+        std::env::set_var("FLEETD_DB", &db);
+        std::env::set_var("HOME", &scratch);
+        let opened = dispatch_ledger_conn();
+        let wrote = opened.as_ref().ok().map(|c| record_dispatch_row(c, "local", "demo", "/tmp/task.md"));
+        for (k, v) in saved {
+            match v {
+                Some(v) => std::env::set_var(k, v),
+                None => std::env::remove_var(k),
+            }
+        }
+        let conn = opened.expect("seam opens the unified ledger");
+        let id = wrote.expect("tasks row inserted").expect("insert ok");
+        let (host, repo, state): (String, String, String) = conn
+            .query_row(
+                "SELECT host, repo, state FROM tasks WHERE id = ?1",
+                [&id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .expect("row readable from the unified ledger");
+        assert_eq!(
+            (host.as_str(), repo.as_str(), state.as_str()),
+            ("local", "demo", "dispatched")
+        );
+        // The legacy candidates the old db_path() would have opened: untouched.
+        assert!(!scratch.join(".fleetd/fleetd.db").exists());
+        assert!(!scratch.join(".hermes/fleetd.db").exists());
         let _ = std::fs::remove_dir_all(&scratch);
     }
 
