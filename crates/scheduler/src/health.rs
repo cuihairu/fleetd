@@ -132,7 +132,7 @@ pub struct TaskProgress {
 
 /// One top-of-page alert (H2 banner): dead seats, stuck seats, review rows
 /// parked past the gate horizon, and idle seats with actionable work
-/// (HEALTH-VOCAB-001 告警规则: only idle plus a blocked todo is a dispatch
+/// (HEALTH-VOCAB-001 alert rule: only idle plus a blocked todo is a dispatch
 /// alert — idle alone never is).
 #[derive(Debug, Clone, Serialize)]
 pub struct Alert {
@@ -432,7 +432,7 @@ pub fn health_rows(
             _ => {}
         }
     }
-    // HEALTH-VOCAB-001 告警规则: idle alone is never an alert — idle plus
+    // HEALTH-VOCAB-001 alert rule: idle alone is never an alert — idle plus
     // actionable (blocked) todos is the dispatchable one.
     for s in &seats {
         if s.level == Level::Idle && s.blocked > 0 {
