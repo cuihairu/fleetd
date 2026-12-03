@@ -689,6 +689,56 @@ pub fn requeue_after_failure(c: &rusqlite::Connection, id: &str, reason: &str) -
     Ok(())
 }
 
+/// QUEUE-002 tier 2: settle a preempted claim for resume. The seat's tmux
+/// session was interrupted (Esc) but survives; the job goes back to queued
+/// with attempt+1 (dead-lettering at the cap like any other reclaim) so the
+/// drain re-dispatches it once a slot frees. Returns false when the job is
+/// not running anymore — a double preempt or an already-settled job is a
+/// no-op, never an error.
+pub fn preempt_release(c: &rusqlite::Connection, id: &str, reason: &str) -> Result<bool> {
+    let running = c
+        .query_row(
+            "SELECT 1 FROM task_queue WHERE id=?1 AND status IN ('claimed','delivered')",
+            [id],
+            |_| Ok(()),
+        )
+        .is_ok();
+    if !running {
+        return Ok(false);
+    }
+    requeue_after_failure(c, id, reason)?;
+    crate::seatqueue::finish_task(c, id, "preempted")?;
+    Ok(true)
+}
+
+/// QUEUE-002 tier 3: settle a killed claim. The seat's process was
+/// interrupted hard (C-c); the job fails outright (emergency semantics)
+/// with the attempt counter moved so a kill is never free. Same no-op
+/// contract as [`preempt_release`].
+pub fn preempt_kill(c: &rusqlite::Connection, id: &str, reason: &str) -> Result<bool> {
+    let attempt: Option<i64> = c
+        .query_row(
+            "SELECT attempt FROM task_queue
+             WHERE id=?1 AND status IN ('claimed','delivered')",
+            [id],
+            |r| r.get(0),
+        )
+        .ok();
+    let Some(attempt) = attempt else {
+        return Ok(false);
+    };
+    c.execute(
+        "UPDATE task_queue SET status='failed', attempt=?1,
+             claimed_by=NULL, claimed_at=NULL, heartbeat_at=NULL,
+             completed_at=?2, note=?3
+         WHERE id=?4",
+        rusqlite::params![attempt + 1, now_secs(), reason, id],
+    )?;
+    bump_writes();
+    crate::seatqueue::finish_task(c, id, "killed")?;
+    Ok(true)
+}
+
 /// Requeue claims from dead seats (heartbeat older than the timeout,
 /// claimed/delivered only — jobs already in review wait on the
 /// orchestrator, not a live seat). Returns (requeued_ids, dead_lettered).
@@ -1916,6 +1966,69 @@ mod tests {
         let row = get_row(&c, &id).unwrap();
         assert_eq!(row.status, "failed");
         assert!(row.note.unwrap().contains("dead letter"));
+    }
+
+    /// QUEUE-002 tier 2: the evicted job returns to queued for a later
+    /// resume (attempt+1, claim cleared, reason on the row); a double
+    /// preempt is a no-op.
+    #[test]
+    fn preempt_release_requeues_for_resume_and_is_a_noop_when_settled() {
+        let c = mem_db();
+        let path = mk_task("# victim\nacceptance: resume later\n");
+        let id = submit(&c, path.to_str().unwrap(), "r", 6, true).unwrap();
+        let claimed = claim_next(&c, "serve").unwrap().unwrap();
+        assert_eq!(claimed.id, id);
+
+        let reason = "preempted (session): seat seat-v interrupted for w (pri 5)";
+        assert!(preempt_release(&c, &id, reason).unwrap());
+        let row = get_row(&c, &id).unwrap();
+        assert_eq!(row.status, "queued", "evicted, not failed — resume is the point");
+        assert_eq!(row.attempt, 1);
+        assert_eq!(row.claimed_by, None);
+        assert_eq!(row.note.as_deref(), Some(reason));
+
+        // Not running anymore: a double preempt changes nothing.
+        assert!(!preempt_release(&c, &id, "again").unwrap());
+        assert_eq!(get_row(&c, &id).unwrap().attempt, 1);
+        // And an unknown id is the same harmless no-op.
+        assert!(!preempt_release(&c, "nope", "x").unwrap());
+    }
+
+    /// QUEUE-002 tier 2 at the cap: repeated preemption dead-letters like
+    /// any other reclaim — resume is not an infinite retry loop.
+    #[test]
+    fn preempt_release_dead_letters_at_the_attempt_cap() {
+        let c = mem_db();
+        let path = mk_task("# t\nacceptance: bounded\n");
+        let id = submit(&c, path.to_str().unwrap(), "r", 6, true).unwrap();
+        c.execute("UPDATE task_queue SET attempt=2 WHERE id=?1", [&id])
+            .unwrap();
+        claim_next(&c, "serve").unwrap();
+        assert!(preempt_release(&c, &id, "preempted again").unwrap());
+        let row = get_row(&c, &id).unwrap();
+        assert_eq!(row.status, "failed");
+        assert!(row.note.unwrap().contains("dead letter"));
+    }
+
+    /// QUEUE-002 tier 3: the killed job fails outright with the attempt
+    /// counter moved; settled and unknown ids are no-ops.
+    #[test]
+    fn preempt_kill_fails_the_victim_once() {
+        let c = mem_db();
+        let path = mk_task("# t\nacceptance: kill is terminal\n");
+        let id = submit(&c, path.to_str().unwrap(), "r", 9, true).unwrap();
+        claim_next(&c, "serve").unwrap();
+
+        let reason = "preempted (kill): seat seat-k interrupted for w (pri 5)";
+        assert!(preempt_kill(&c, &id, reason).unwrap());
+        let row = get_row(&c, &id).unwrap();
+        assert_eq!(row.status, "failed");
+        assert_eq!(row.attempt, 1, "a kill is never free");
+        assert_eq!(row.claimed_by, None);
+        assert_eq!(row.note.as_deref(), Some(reason));
+
+        assert!(!preempt_kill(&c, &id, "again").unwrap());
+        assert!(!preempt_kill(&c, "nope", "x").unwrap());
     }
 
     #[test]

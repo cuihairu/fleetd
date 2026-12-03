@@ -1849,9 +1849,9 @@ fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
     }
     // 3. Preempt detection (tiers 2/3; tier 1 is claim ordering itself).
     // Slot pressure + a high-priority job past its wait threshold flags
-    // the least valuable runner. R1 surfaces the decision as a PREEMPT
-    // line + victim note; the session-Esc / process-kill execution lands
-    // with the tmux-hook integration.
+    // the least valuable runner. QUEUE-002: the decision now EXECUTES —
+    // Esc evicts the victim's session for resume (tier 2), C-c kills it
+    // outright (tier 3), and the queue row settles accordingly.
     if running >= slots as i64 {
         let queued: Vec<store::queue::QueueRow> = store::queue::list(c, Some("queued"), 32)?;
         let now = now() as i64;
@@ -1860,32 +1860,117 @@ fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
             if waited < q::SESSION_PREEMPT_WAIT_SECS {
                 continue;
             }
-            let running_jobs: Vec<fleetd_core::queue::RunningJob> = store::queue::running_rows(c)?
-                .into_iter()
+            let running_rows = store::queue::running_rows(c)?;
+            let running_jobs: Vec<fleetd_core::queue::RunningJob> = running_rows
+                .iter()
                 .map(|r| fleetd_core::queue::RunningJob {
-                    id: r.id,
+                    id: r.id.clone(),
                     priority: r.priority,
                     preemptible: r.preemptible,
                 })
                 .collect();
             match q::preempt_decision(wait.priority, waited, true, &running_jobs) {
-                q::PreemptAction::SessionEvict { victim } => {
-                    eprintln!(
-                        "QUEUE preempt(session): {} (pri {}) waited {}s -> evict {victim} for resume",
-                        wait.id, wait.priority, waited
-                    );
-                }
-                q::PreemptAction::ProcessKill { victim } => {
-                    eprintln!(
-                        "QUEUE preempt(kill): {} (pri {}) waited {}s -> kill {victim}",
-                        wait.id, wait.priority, waited
-                    );
+                action @ (q::PreemptAction::SessionEvict { .. }
+                | q::PreemptAction::ProcessKill { .. }) => {
+                    if execute_preempt(
+                        c,
+                        &action,
+                        &wait,
+                        &running_rows,
+                        &tmux_send_keys,
+                        &tmux_session_exists,
+                    )? {
+                        // One slot freed serves this waiter; the next tick
+                        // dispatches it and further waiters queue behind.
+                        break;
+                    }
                 }
                 _ => {}
             }
         }
     }
     Ok(dispatched)
+}
+
+/// QUEUE-002 tier-2/3 execution: interrupt the victim seat's tmux session
+/// and settle its queue row. Esc = session evict (tier 2, the job resumes
+/// later from a fresh dispatch), C-c = kill (tier 3, emergency semantics).
+/// Guards, in order: the victim must still be running with a claimed seat,
+/// the seat must have a live local tmux session (a CLI claim or a remote
+/// ship cannot be interrupted from here — skipped honestly), and the
+/// send-keys must land. Any guard failing leaves the queue untouched.
+/// Returns whether the preemption executed (one victim per waiter).
+fn execute_preempt(
+    c: &Connection,
+    action: &fleetd_core::queue::PreemptAction,
+    waiter: &store::queue::QueueRow,
+    running_rows: &[store::queue::QueueRow],
+    tmux_send: &dyn Fn(&str, &str) -> bool,
+    session_alive: &dyn Fn(&str) -> bool,
+) -> Result<bool> {
+    let (victim_id, keys, kind) = match action {
+        fleetd_core::queue::PreemptAction::SessionEvict { victim } => (victim, "Escape", "session"),
+        fleetd_core::queue::PreemptAction::ProcessKill { victim } => (victim, "C-c", "kill"),
+        _ => return Ok(false),
+    };
+    let Some(victim) = running_rows.iter().find(|r| &r.id == victim_id) else {
+        return Ok(false);
+    };
+    let Some(seat) = victim.claimed_by.as_deref() else {
+        eprintln!("QUEUE preempt({kind}): {victim_id} has no claimed seat; skipped");
+        return Ok(false);
+    };
+    if !session_alive(seat) {
+        eprintln!("QUEUE preempt({kind}): seat {seat} has no live tmux session; skipped");
+        return Ok(false);
+    }
+    if !tmux_send(seat, keys) {
+        eprintln!("QUEUE preempt({kind}): send-keys to {seat} failed; skipped");
+        return Ok(false);
+    }
+    let reason = format!(
+        "preempted ({kind}): seat {seat} interrupted for {} (pri {})",
+        waiter.id, waiter.priority
+    );
+    let settled = match action {
+        fleetd_core::queue::PreemptAction::SessionEvict { .. } => {
+            store::queue::preempt_release(c, victim_id, &reason)?
+        }
+        _ => store::queue::preempt_kill(c, victim_id, &reason)?,
+    };
+    if !settled {
+        return Ok(false);
+    }
+    let note = serde_json::json!({
+        "victim": victim_id,
+        "waiter": waiter.id,
+        "seat": seat,
+        "keys": keys,
+    });
+    store::ledger::record_event(
+        c,
+        seat,
+        &format!("queue.preempt.{kind}"),
+        None,
+        Some(&note.to_string()),
+    )?;
+    eprintln!("QUEUE preempt({kind}): {victim_id} (seat {seat}) {keys} -> settled for {}", waiter.id);
+    Ok(true)
+}
+
+/// The real tmux faces behind [`execute_preempt`] (a session that dies
+/// between the alive-check and the send makes send-keys fail loudly —
+/// the tick skips and retries next round).
+fn tmux_send_keys(seat: &str, keys: &str) -> bool {
+    std::process::Command::new("tmux")
+        .args(["send-keys", "-t", seat, keys])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+fn tmux_session_exists(seat: &str) -> bool {
+    fleetd_core::executor::tmux_session_alive(None, seat).unwrap_or(false)
 }
 
 fn main() -> Result<()> {
@@ -5303,6 +5388,121 @@ mod tests {
 
     fn argv(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
+    }
+
+    /// A scratch ledger for one test; the caller holds ENV_LOCK.
+    fn scratch_ledger(name: &str) -> rusqlite::Connection {
+        let dir = std::env::temp_dir().join(format!("fleetd-preempt-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("FLEETD_DB", dir.join("ledger.db"));
+        let c = ledger::open().unwrap();
+        c
+    }
+
+    /// Seed one running victim (delivered to `seat`) and one queued
+    /// waiter; returns (victim_id, waiter_row).
+    fn preempt_seed(c: &rusqlite::Connection, victim_pri: i64, waiter_pri: i64) -> (String, store::queue::QueueRow) {
+        let victim_path = std::env::temp_dir().join(format!("preempt-victim-{}.md", now()));
+        std::fs::write(&victim_path, "# victim\nacceptance: resume later\n").unwrap();
+        let victim = store::queue::submit(c, victim_path.to_str().unwrap(), "r", victim_pri, true).unwrap();
+        store::queue::claim_next(c, "serve").unwrap();
+        store::queue::mark_delivered(c, &victim, "seat-x").unwrap();
+        let waiter_path = std::env::temp_dir().join(format!("preempt-waiter-{}.md", now()));
+        std::fs::write(&waiter_path, "# waiter\nacceptance: urgent\n").unwrap();
+        let waiter_id = store::queue::submit(c, waiter_path.to_str().unwrap(), "r", waiter_pri, true).unwrap();
+        let waiter = store::queue::get_row(c, &waiter_id).unwrap();
+        (victim, waiter)
+    }
+
+    fn event_count(c: &rusqlite::Connection, kind: &str) -> i64 {
+        c.query_row(
+            "SELECT count(*) FROM events WHERE kind = ?1",
+            [kind],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    /// QUEUE-002 tier 2: a live session gets Esc, the job returns to
+    /// queued for resume, and the execution is audited on the seat.
+    #[test]
+    fn preempt_exec_evicts_a_live_session_and_resumes_the_job() {
+        let _env = ENV_LOCK.lock().unwrap();
+        let c = scratch_ledger("evict");
+        let (victim, waiter) = preempt_seed(&c, 6, 5);
+        let sent: std::cell::RefCell<Vec<(String, String)>> = std::cell::RefCell::new(Vec::new());
+        let send = |seat: &str, keys: &str| {
+            sent.borrow_mut().push((seat.to_string(), keys.to_string()));
+            true
+        };
+        let alive = |_: &str| true;
+
+        let action = fleetd_core::queue::PreemptAction::SessionEvict { victim: victim.clone() };
+        let running = store::queue::running_rows(&c).unwrap();
+        assert!(execute_preempt(&c, &action, &waiter, &running, &send, &alive).unwrap());
+        assert_eq!(sent.into_inner(), vec![("seat-x".to_string(), "Escape".to_string())]);
+        let row = store::queue::get_row(&c, &victim).unwrap();
+        assert_eq!(row.status, "queued", "evicted for resume, not failed");
+        assert_eq!(row.claimed_by, None);
+        assert_eq!(event_count(&c, "queue.preempt.session"), 1);
+    }
+
+    /// QUEUE-002 tier 3: the kill sends C-c and fails the job outright.
+    #[test]
+    fn preempt_exec_kills_and_fails_the_victim() {
+        let _env = ENV_LOCK.lock().unwrap();
+        let c = scratch_ledger("kill");
+        let (victim, waiter) = preempt_seed(&c, 9, 5);
+        let sent: std::cell::RefCell<Vec<(String, String)>> = std::cell::RefCell::new(Vec::new());
+        let send = |seat: &str, keys: &str| {
+            sent.borrow_mut().push((seat.to_string(), keys.to_string()));
+            true
+        };
+        let alive = |_: &str| true;
+
+        let action = fleetd_core::queue::PreemptAction::ProcessKill { victim: victim.clone() };
+        let running = store::queue::running_rows(&c).unwrap();
+        assert!(execute_preempt(&c, &action, &waiter, &running, &send, &alive).unwrap());
+        assert_eq!(sent.into_inner(), vec![("seat-x".to_string(), "C-c".to_string())]);
+        let row = store::queue::get_row(&c, &victim).unwrap();
+        assert_eq!(row.status, "failed");
+        assert_eq!(event_count(&c, "queue.preempt.kill"), 1);
+    }
+
+    /// Guards: no live tmux session (a CLI claim or a remote ship), a
+    /// failed send, or a victim no longer running — each leaves the queue
+    /// untouched and reports "not executed".
+    #[test]
+    fn preempt_exec_skips_without_a_session_or_a_send_or_a_victim() {
+        let _env = ENV_LOCK.lock().unwrap();
+        let c = scratch_ledger("skip");
+        let (victim, waiter) = preempt_seed(&c, 6, 5);
+        let sent: std::cell::RefCell<Vec<(String, String)>> = std::cell::RefCell::new(Vec::new());
+        let send = |seat: &str, keys: &str| {
+            sent.borrow_mut().push((seat.to_string(), keys.to_string()));
+            true
+        };
+        let action = fleetd_core::queue::PreemptAction::SessionEvict { victim: victim.clone() };
+
+        // Dead session: no send, no transition.
+        let alive = |_: &str| false;
+        let running = store::queue::running_rows(&c).unwrap();
+        assert!(!execute_preempt(&c, &action, &waiter, &running, &send, &alive).unwrap());
+        assert!(sent.borrow().is_empty());
+        assert_eq!(store::queue::get_row(&c, &victim).unwrap().status, "delivered");
+
+        // Live session but the send fails: queue still untouched.
+        let alive = |_: &str| true;
+        let failing = |_: &str, _: &str| false;
+        assert!(!execute_preempt(&c, &action, &waiter, &running, &failing, &alive).unwrap());
+        assert_eq!(store::queue::get_row(&c, &victim).unwrap().status, "delivered");
+
+        // The victim vanished from running_rows (settled elsewhere): no-op.
+        assert!(!execute_preempt(&c, &action, &waiter, &[], &send, &alive).unwrap());
+        assert_eq!(store::queue::get_row(&c, &victim).unwrap().status, "delivered");
+        assert_eq!(event_count(&c, "queue.preempt.session"), 0);
+        assert!(sent.into_inner().is_empty());
     }
 
     #[test]
