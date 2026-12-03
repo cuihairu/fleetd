@@ -42,6 +42,12 @@ pub enum Command {
         #[command(subcommand)]
         cmd: SeatCmd,
     },
+    /// Seat feed ledger (AUTO-DISPATCH-001 ⑥): what the auto-feeder fed
+    SeatFeed {
+        /// Subcommand: list (the default when omitted)
+        #[command(subcommand)]
+        cmd: Option<SeatFeedCmd>,
+    },
     /// Dispatch review queue: list / pass / fail / auto
     Review {
         #[command(subcommand)]
@@ -58,6 +64,16 @@ pub enum Command {
         /// Subcommand: sample | sample-remote. Omit for the load table.
         #[command(subcommand)]
         cmd: Option<LoadCmd>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SeatFeedCmd {
+    /// Recent seat_feed rows, newest first (what was fed and pointed at)
+    List {
+        /// How many rows to show
+        #[arg(long, default_value_t = 20)]
+        limit: i64,
     },
 }
 
@@ -209,7 +225,7 @@ pub struct LoadOverrides {
 /// True when argv's first word routes to the clap front door (main.rs asks
 /// this before touching the legacy parser).
 pub fn routes(word: Option<&str>) -> bool {
-    matches!(word, Some("status" | "hosts" | "seat" | "review" | "load"))
+    matches!(word, Some("status" | "hosts" | "seat" | "seat-feed" | "review" | "load"))
 }
 
 #[cfg(test)]
@@ -222,7 +238,7 @@ mod tests {
 
     #[test]
     fn routes_table() {
-        for word in ["status", "hosts", "seat", "review", "load"] {
+        for word in ["status", "hosts", "seat", "seat-feed", "review", "load"] {
             assert!(routes(Some(word)), "{word} should route to clap");
         }
         for word in [Some("serve"), Some("tray"), Some("agent"), Some("dispatch"), Some("job"), None] {

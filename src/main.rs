@@ -4475,6 +4475,14 @@ fn run_cli(cli: &cli::Cli) -> Result<()> {
                 cli::SeatCmd::StreamRun { name } => scheduler::seatstream::run_turns_with(name)?,
             }
         }
+        cli::Command::SeatFeed { cmd } => {
+            let c = ledger::open()?;
+            let limit = match cmd {
+                Some(cli::SeatFeedCmd::List { limit }) => *limit,
+                None => 20,
+            };
+            seat_feed_list(&c, limit)?;
+        }
         cli::Command::Review { cmd } => {
             let c = ledger::open()?;
             match cmd {
@@ -4588,6 +4596,29 @@ fn seat_stop(c: &Connection, name: &str, hard: bool) -> Result<()> {
 fn seat_enable(c: &Connection, name: &str) -> Result<()> {
     ledger::set_gate(c, name, false, "user")?;
     println!("{name}: gate cleared (idle)");
+    Ok(())
+}
+
+/// AUTO-DISPATCH-001 ⑥: the auto-feeder's trail — one row per feed with
+/// which unit it pointed at. The retired shell watcher kept no such ledger.
+fn seat_feed_list(c: &Connection, limit: i64) -> Result<()> {
+    let mut st = c.prepare(
+        "SELECT ts, seat, note FROM events WHERE kind='seat_feed' ORDER BY ts DESC LIMIT ?1",
+    )?;
+    let rows = st.query_map([limit], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+        ))
+    })?;
+    for r in rows {
+        let (ts, seat, note) = r?;
+        let when = chrono::DateTime::from_timestamp(ts, 0)
+            .map(|d| d.format("%m-%d %H:%M").to_string())
+            .unwrap_or_else(|| ts.to_string());
+        println!("{when} {seat:16} {}", note.unwrap_or_default());
+    }
     Ok(())
 }
 

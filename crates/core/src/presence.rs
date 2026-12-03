@@ -412,6 +412,55 @@ pub fn todo_counts_at(base: &std::path::Path) -> (i64, i64) {
     (open, blocked)
 }
 
+/// The pointed task for the auto-feed (AUTO-DISPATCH-001 ②): the first
+/// unchecked, unblocked P0/P1 line of the workspace todo, as a short
+/// pointer. The fed prompt names the unit instead of only saying
+/// "continue" — discovery is fleetd's job, execution stays the seat's.
+/// `None` = no P0/P1 candidate (the generic continue prompt still applies).
+pub fn next_task(seat: &str) -> Option<String> {
+    let base = dirs::home_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("workspaces")
+        .join(seat);
+    next_task_at(&base)
+}
+
+pub fn next_task_at(base: &std::path::Path) -> Option<String> {
+    let todo = ["todo.md", "TODO.md"]
+        .iter()
+        .map(|n| base.join(n))
+        .find(|p| p.is_file());
+    let Some(path) = todo else {
+        return None;
+    };
+    let Ok(body) = std::fs::read_to_string(path) else {
+        return None;
+    };
+    for line in body.lines() {
+        let t = line.trim_start();
+        if !t.starts_with("- [ ]") {
+            continue;
+        }
+        if t.contains("BLOCKED") || t.contains("阻塞") || t.contains('⛔') {
+            continue;
+        }
+        if !(t.contains("[P0]") || t.contains("[P1]")) {
+            continue;
+        }
+        // Head only: the fed prompt names the unit ("ID [P1]"), the seat
+        // reads the full line from its own todo.md — never echo a
+        // multi-thousand-char ticket line into the prompt.
+        let head: String = t
+            .trim_start_matches("- [ ]")
+            .split_whitespace()
+            .take(2)
+            .collect::<Vec<_>>()
+            .join(" ");
+        return Some(head.chars().take(64).collect());
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,6 +476,37 @@ mod tests {
         )
         .unwrap();
         assert_eq!(todo_counts_at(&dir), (2, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn next_task_points_at_the_first_open_p0_p1_line() {
+        let dir =
+            std::env::temp_dir().join(format!("fleetd-next-task-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("todo.md"),
+            "- [x] done thing\n\
+             - [ ] LATE [P2] only a p2 open\n\
+             - [ ] TARGET [P1] the pointed unit\n\
+             - [ ] SECOND [P0] never reached\n\
+             - [ ] SKIPPED [P1] no BLOCKED here BLOCKED(等拍板)\n",
+        )
+        .unwrap();
+        assert_eq!(
+            next_task_at(&dir).as_deref(),
+            Some("TARGET [P1]")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn next_task_is_none_without_a_p0_p1_candidate() {
+        let dir =
+            std::env::temp_dir().join(format!("fleetd-next-task-none-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("todo.md"), "- [ ] LATE [P2] p2 only\n").unwrap();
+        assert_eq!(next_task_at(&dir), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

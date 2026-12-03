@@ -611,15 +611,40 @@ pub fn feed(c: &rusqlite::Connection, seat: &str) -> Result<Option<String>> {
     feed_in(&channel_dir(seat), Some(c), seat)
 }
 
-/// Dir-injected body: a busy seat takes the prompt into its inbox; an idle
-/// seat gets a fresh runner turn recorded as `auto-feed` (this is an
-/// automatic dispatch, unlike the human `send` face, which records nothing).
+/// The conventional-workdir face: discovery reads the seat's own
+/// `~/workspaces/<seat>/todo.md` (the same resolution the stop-event todo
+/// counts use).
 fn feed_in(
     dir: &Path,
     c: Option<&rusqlite::Connection>,
     seat: &str,
 ) -> Result<Option<String>> {
+    let workdir = dirs::home_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("workspaces")
+        .join(seat);
+    feed_in_at(dir, c, seat, &workdir)
+}
+
+/// Dir-injected body: a busy seat takes the prompt into its inbox; an idle
+/// seat gets a fresh runner turn recorded as `auto-feed` (this is an
+/// automatic dispatch, unlike the human `send` face, which records nothing).
+fn feed_in_at(
+    dir: &Path,
+    c: Option<&rusqlite::Connection>,
+    seat: &str,
+    workdir: &Path,
+) -> Result<Option<String>> {
     std::fs::create_dir_all(dir).with_context(|| format!("mkdir {}", dir.display()))?;
+    // AUTO-DISPATCH-001 ② pointed discovery: name the seat's first open
+    // P0/P1 unit instead of only nudging "continue" — finding the next
+    // unit is the fleet's job; picking how to run it stays the seat's.
+    // No P0/P1 candidate -> the generic order alone (still correct).
+    let pointer = fleetd_core::presence::next_task_at(workdir);
+    let prompt = match &pointer {
+        Some(t) => format!("{CONTINUE_PROMPT}\n(自动指派)下一单: {t}"),
+        None => CONTINUE_PROMPT.to_string(),
+    };
     if busy(dir) {
         // The inbox turn still counts as a dispatch: its stop event needs a
         // baseline to classify against, or it reads untracked and the
@@ -634,11 +659,30 @@ fn feed_in(
             .append(true)
             .open(dir.join("inbox"))
             .context("open inbox")?;
-        writeln!(f, "{CONTINUE_PROMPT}").context("append inbox")?;
+        writeln!(f, "{prompt}").context("append inbox")?;
+        feed_event(c, seat, "inbox", pointer.as_deref())?;
         return Ok(Some("inbox".into()));
     }
-    spawn_runner(c, seat, "auto-feed", CONTINUE_PROMPT, dir)?;
+    spawn_runner(c, seat, "auto-feed", &prompt, dir)?;
+    feed_event(c, seat, "turn", pointer.as_deref())?;
     Ok(Some("turn".into()))
+}
+
+/// AUTO-DISPATCH-001 ⑥: every feed leaves one seat_feed row on the same
+/// events chain the stop hooks write, so `fleetd seat-feed list` shows
+/// what the auto-feeder did and which unit it pointed at — the shell
+/// watcher kept no such trail.
+fn feed_event(
+    c: Option<&rusqlite::Connection>,
+    seat: &str,
+    how: &str,
+    pointer: Option<&str>,
+) -> Result<()> {
+    if let Some(c) = c {
+        let note = format!("{how} {}", pointer.unwrap_or("(none)"));
+        store::ledger::record_event(c, seat, "seat_feed", None, Some(&note))?;
+    }
+    Ok(())
 }
 
 /// Stop a stream seat (hard): one signal to the runner's process group
@@ -1035,6 +1079,10 @@ mod tests {
                 evidence_path TEXT, review_note TEXT,
                 reject_count INTEGER NOT NULL DEFAULT 0,
                 env_spec TEXT, data_spec TEXT);
+             CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts INTEGER NOT NULL, seat TEXT NOT NULL, head TEXT,
+                open_count INTEGER, dirty_count INTEGER,
+                kind TEXT NOT NULL DEFAULT 'stop', verdict TEXT, note TEXT);
              CREATE TABLE seats (seat TEXT PRIMARY KEY, cwd TEXT NOT NULL DEFAULT '',
                 status TEXT NOT NULL DEFAULT 'idle', current_tag TEXT,
                 baseline_head TEXT, updated_at INTEGER NOT NULL DEFAULT 0,
@@ -1053,6 +1101,99 @@ mod tests {
             .unwrap();
         assert_eq!(n, 1, "the inbox turn needs a baseline row");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn feed_points_at_the_first_open_p0p1_and_leaves_the_seat_feed_row() {
+        let dir = temp("feedpoint");
+        let workdir = temp("feedpoint-ws");
+        std::fs::create_dir_all(&workdir).unwrap();
+        std::fs::write(
+            workdir.join("todo.md"),
+            "- [x] closed thing\n- [ ] TARGET [P1] pointed unit\n",
+        )
+        .unwrap();
+        let st = RunState::running(std::process::id(), 1);
+        st.write(&dir).unwrap();
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE dispatches (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                seat TEXT NOT NULL, tag TEXT NOT NULL, fired_at INTEGER NOT NULL,
+                baseline_head TEXT, finished_at INTEGER, outcome TEXT,
+                head_at_finish TEXT, open_at_finish INTEGER, dirty_at_finish INTEGER, note TEXT,
+                state TEXT NOT NULL DEFAULT 'active', acceptance TEXT,
+                evidence_path TEXT, review_note TEXT,
+                reject_count INTEGER NOT NULL DEFAULT 0,
+                env_spec TEXT, data_spec TEXT);
+             CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts INTEGER NOT NULL, seat TEXT NOT NULL, head TEXT,
+                open_count INTEGER, dirty_count INTEGER,
+                kind TEXT NOT NULL DEFAULT 'stop', verdict TEXT, note TEXT);",
+        )
+        .unwrap();
+        let how = feed_in_at(&dir, Some(&c), "feed-seat", &workdir)
+            .unwrap()
+            .unwrap();
+        assert_eq!(how, "inbox");
+        let inbox = std::fs::read_to_string(dir.join("inbox")).unwrap();
+        assert!(
+            inbox.contains("(自动指派)下一单: TARGET [P1]"),
+            "the fed prompt names the unit: {inbox}"
+        );
+        let note: String = c
+            .query_row(
+                "SELECT note FROM events WHERE kind='seat_feed'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(note, "inbox TARGET [P1]");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&workdir);
+    }
+
+    #[test]
+    fn feed_without_a_p0p1_candidate_keeps_the_generic_order() {
+        let dir = temp("feednopoint");
+        let workdir = temp("feednopoint-ws");
+        std::fs::create_dir_all(&workdir).unwrap();
+        std::fs::write(workdir.join("todo.md"), "- [ ] LATE [P2] p2 only\n").unwrap();
+        let st = RunState::running(std::process::id(), 1);
+        st.write(&dir).unwrap();
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE dispatches (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                seat TEXT NOT NULL, tag TEXT NOT NULL, fired_at INTEGER NOT NULL,
+                baseline_head TEXT, finished_at INTEGER, outcome TEXT,
+                head_at_finish TEXT, open_at_finish INTEGER, dirty_at_finish INTEGER, note TEXT,
+                state TEXT NOT NULL DEFAULT 'active', acceptance TEXT,
+                evidence_path TEXT, review_note TEXT,
+                reject_count INTEGER NOT NULL DEFAULT 0,
+                env_spec TEXT, data_spec TEXT);
+             CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts INTEGER NOT NULL, seat TEXT NOT NULL, head TEXT,
+                open_count INTEGER, dirty_count INTEGER,
+                kind TEXT NOT NULL DEFAULT 'stop', verdict TEXT, note TEXT);",
+        )
+        .unwrap();
+        feed_in_at(&dir, Some(&c), "feed-seat", &workdir)
+            .unwrap()
+            .unwrap();
+        let inbox = std::fs::read_to_string(dir.join("inbox")).unwrap();
+        assert!(
+            !inbox.contains("自动指派"),
+            "no pointer without a P0/P1 line: {inbox}"
+        );
+        let note: String = c
+            .query_row(
+                "SELECT note FROM events WHERE kind='seat_feed'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(note, "inbox (none)");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&workdir);
     }
 
     #[test]
