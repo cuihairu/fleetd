@@ -1,0 +1,16 @@
+# seat-feed list reader face (scratch FLEETD_DB rig, staged debug exe)
+# empty face:
+$ fleetd seat-feed list   (fresh scratch db)
+(no rows printed, rc=0)
+
+# two seeded seat_feed rows:
+12-04 04:41 kode             turn NEXTONE [P0]
+12-04 04:40 kode             inbox TARGET [P1]
+# (newest first, local time, note = what was fed and pointed at)
+
+# writer face: unit-proven (feed_points_at_the_first_open_p0p1_and_leaves_the_seat_feed_row,
+# feed_without_a_p0p1_candidate_keeps_the_generic_order) — the in-serve feed writes rows
+# from the flagship's next restart; pointer + row tests:
+#   fleetd-core presence::next_task_* (first unchecked unblocked [P0]/[P1] -> 'ID [P1]' head)
+#   scheduler seatstream::feed_* (inbox prompt carries '(自动指派)下一单: TARGET [P1]',
+#     events row note='inbox TARGET [P1]'; no candidate -> generic order, note='inbox (none)')

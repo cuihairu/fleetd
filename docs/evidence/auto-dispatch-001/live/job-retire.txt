@@ -1,0 +1,10 @@
+# fleet-idle-watch retirement (AUTO-DISPATCH-001 07) 2026-12-04
+# was: fleet-idle-watch  */5 * * * *  /home/cui/.hermes/scripts/fleet-idle-watch.sh (pane-keyword ignition, 12-03 misjudge evidence)
+$ fleetd job remove fleet-idle-watch
+job removed: fleet-idle-watch   rc=0
+$ fleetd job list (after)
+grep -c fleet-idle-watch = 0  (row absent from the jobs table)
+# crontab untouched: grep -c fleet-idle-watch = 0 (crontab has tunnel-watchdog/litellm only, per rule)
+# last watcher log tick: Dec 4 04:40 (04:40 = last */5 tick before removal)
+# no stray watcher process (pgrep self-match excluded per KB)
+# commits: 4420dcb feat: pointed auto-feed and seat-feed ledger face / 6d9a50a fix: seat-feed list local time
