@@ -381,6 +381,13 @@ pub fn todo_counts(seat: &str) -> (i64, i64) {
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join("workspaces")
         .join(seat);
+    todo_counts_at(&base)
+}
+
+/// The same counts for an explicit workspace root (SEAT-CHANNEL-STREAM: the
+/// runner's stop event counts the todo of the workdir it actually ran in —
+/// a scratch or non-convention workspace must not silently read 0/0).
+pub fn todo_counts_at(base: &std::path::Path) -> (i64, i64) {
     let todo = ["todo.md", "TODO.md"]
         .iter()
         .map(|n| base.join(n))
@@ -408,6 +415,20 @@ pub fn todo_counts(seat: &str) -> (i64, i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn todo_counts_at_counts_the_explicit_workspace() {
+        let dir =
+            std::env::temp_dir().join(format!("fleetd-todo-at-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("todo.md"),
+            "- [ ] one\n- [ ] two BLOCKED\n- [x] done\n",
+        )
+        .unwrap();
+        assert_eq!(todo_counts_at(&dir), (2, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn ev_line(ts: &str, ty: &str) -> String {
         format!(r#"{{"type":"{ty}","timestamp":"{ts}"}}"#)

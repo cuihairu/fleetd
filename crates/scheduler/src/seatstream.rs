@@ -254,7 +254,10 @@ fn stop_event(workdir: &Path) -> String {
         .unwrap_or_default();
     let head = git_head(workdir);
     let dirty = git_dirty(workdir);
-    let (open, blocked) = fleetd_core::presence::todo_counts(&seat);
+    // Count the todo of the workdir the turn actually ran in (slice 2 fix:
+    // the seat-convention path read 0/0 for scratch workspaces and starved
+    // the feed — the stop event's open/blocked drive the continuation).
+    let (open, blocked) = fleetd_core::presence::todo_counts_at(workdir);
     serde_json::json!({
         "seat": seat,
         "head": head,
