@@ -216,6 +216,207 @@ pub fn board_lines(json: &str) -> Vec<String> {
     lines
 }
 
+// --- Seat health view (TRAY-HEALTH-001) -------------------------------------
+//
+// The tray's seat face: the `health` socket answer parsed into seat rows,
+// the attach command for one seat, and the detail text for one
+// `seat <name>` answer. Same discipline as board_lines: pure, gated to the
+// Windows/test builds (serde_json is not a non-Windows runtime dependency),
+// and pinned by tests on every platform.
+
+/// How many seats the context menu's seats popup carries at most; the rest
+/// stay on the board (the menu is a window into the fleet, not a census).
+pub const MAX_MENU_SEATS: usize = 40;
+
+/// One seat as the menu and the detail view show it, parsed from the
+/// `health` answer's `seats` array. Pure data — no win32 types.
+#[cfg(any(target_os = "windows", test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeatView {
+    pub seat: String,
+    /// Machine the seat runs on: serve's own host for presence seats,
+    /// "-" for queue-only seats nobody can place.
+    pub host: String,
+    pub level: String,
+    pub inflight: usize,
+    pub stuck_review: i64,
+    pub idle_min: Option<i64>,
+    pub state: Option<String>,
+    /// The mirrored task as one menu-ready line, when the seat holds one:
+    /// "id repo status p%".
+    pub task: Option<String>,
+}
+
+/// Worst-first order (HEALTH-VOCAB-001 words: dead, stuck, busy, idle),
+/// then by name — the same order the health face sorts by, re-applied here
+/// so the menu's shape does not depend on the wire order.
+fn level_rank(level: &str) -> u8 {
+    match level {
+        "dead" => 0,
+        "stuck" => 1,
+        "busy" => 2,
+        _ => 3,
+    }
+}
+
+/// Parse the `health` socket answer into seat views, worst first. Garbage
+/// in, empty list out — the menu just loses the seats block, it never fails.
+#[cfg(any(target_os = "windows", test))]
+pub fn seat_views(json: &str) -> Vec<SeatView> {
+    let v: serde_json::Value = match serde_json::from_str(json) {
+        Ok(v) => v,
+        Err(_) => return Vec::new(),
+    };
+    let mut views = Vec::new();
+    if let Some(arr) = v["seats"].as_array() {
+        for s in arr {
+            let seat = s["seat"].as_str().unwrap_or("").to_string();
+            if seat.is_empty() {
+                continue;
+            }
+            let task = s["task"].as_object().map(|t| {
+                let id = match &t["id"] {
+                    serde_json::Value::Number(n) => n.to_string(),
+                    serde_json::Value::String(s) => s.clone(),
+                    _ => "?".into(),
+                };
+                format!(
+                    "{} {} {} {}%",
+                    id,
+                    t["repo"].as_str().unwrap_or("?"),
+                    t["status"].as_str().unwrap_or("?"),
+                    t["progress"].as_i64().unwrap_or(0),
+                )
+            });
+            views.push(SeatView {
+                seat,
+                host: s["host"].as_str().unwrap_or("-").to_string(),
+                level: s["level"].as_str().unwrap_or("idle").to_string(),
+                inflight: s["inflight"].as_u64().unwrap_or(0) as usize,
+                stuck_review: s["stuck_review"].as_i64().unwrap_or(0),
+                idle_min: s["idle_min"].as_i64(),
+                state: s["state"].as_str().map(|x| x.to_string()),
+                task,
+            });
+        }
+    }
+    views.sort_by(|a, b| {
+        level_rank(&a.level)
+            .cmp(&level_rank(&b.level))
+            .then_with(|| a.seat.cmp(&b.seat))
+    });
+    views
+}
+
+/// One seat's menu label (same fleet vocabulary as the status line, words
+/// from HEALTH-VOCAB-001):
+/// `✖ kode · 2 in flight · stuck 1 · idle 5m — j1 repo running 25%`. The mark carries
+/// the level: ○ idle, ● busy, ▲ stuck, ✖ dead.
+#[cfg(any(target_os = "windows", test))]
+pub fn seat_label(v: &SeatView) -> String {
+    let mark = match v.level.as_str() {
+        "dead" => "✖",
+        "stuck" => "▲",
+        "busy" => "●",
+        _ => "○",
+    };
+    let mut s = format!("{} {} · {}飞", mark, v.seat, v.inflight);
+    if v.stuck_review > 0 {
+        s.push_str(&format!(" · 卡{}", v.stuck_review));
+    }
+    match (v.idle_min, v.state.as_deref()) {
+        (Some(m), _) => s.push_str(&format!(" · idle {m}m")),
+        (None, Some(st)) => s.push_str(&format!(" · {st}")),
+        (None, None) => {}
+    }
+    if let Some(t) = &v.task {
+        s.push_str(&format!(" — {t}"));
+    }
+    s
+}
+
+/// The command line behind a seat's attach row, or None when there is no
+/// machine to reach (unplaced queue-only seat). A seat on this machine
+/// attaches straight into tmux; a remote seat goes through the fleet's ssh
+/// alias — the same name `fleetd host hosts` lists. Seat and host are
+/// charset-checked here because this string is about to be executed: the
+/// pure layer is the place to refuse anything that is not a plain name.
+#[cfg(any(target_os = "windows", test))]
+pub fn attach_command(seat: &str, host: &str, self_host: &str) -> Option<String> {
+    fn plain(s: &str) -> bool {
+        !s.is_empty()
+            && s.len() <= 128
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    }
+    if !plain(seat) || !plain(host) || host == "-" {
+        return None;
+    }
+    if host == self_host {
+        Some(format!("cmd /c tmux attach -t {seat}"))
+    } else {
+        Some(format!("cmd /c ssh -t {host} tmux attach -t {seat}"))
+    }
+}
+
+/// The native panel's text for one `seat <name>` answer — the detail view:
+/// mirror row, task brief, evidence path, last pane capture. Same contract
+/// as board_lines: garbage renders the disconnected line, an error answer
+/// renders its message; neither ever fails.
+#[cfg(any(target_os = "windows", test))]
+pub fn seat_detail_lines(json: &str) -> Vec<String> {
+    let v: serde_json::Value = match serde_json::from_str(json) {
+        Ok(v) => v,
+        Err(_) => return vec!["flagship 未运行 — flagship.sock 无应答".into()],
+    };
+    if let Some(e) = v["error"].as_str() {
+        return vec![format!("席位详情不可用：{e}")];
+    }
+    let seat = v["seat"].as_str().unwrap_or("?");
+    let mut lines = Vec::new();
+    lines.push(format!("── 席位 {seat} ──"));
+    match v["task"].as_object() {
+        Some(t) => {
+            let id = match &t["id"] {
+                serde_json::Value::Number(n) => n.to_string(),
+                serde_json::Value::String(s) => s.clone(),
+                _ => "?".into(),
+            };
+            lines.push(format!(
+                "任务 {} {} {}% · eta {}s · 心跳 {}s 前",
+                id,
+                t["state"].as_str().unwrap_or("?"),
+                t["progress"].as_i64().unwrap_or(0),
+                t["eta_seconds"].as_i64().unwrap_or(0),
+                t["heartbeat_age_secs"].as_i64().unwrap_or(0),
+            ));
+        }
+        None => lines.push("（当前无任务）".into()),
+    }
+    if let Some(txt) = v["task_text"].as_str() {
+        lines.push(String::new());
+        lines.push("── 任务书 ──".into());
+        for l in txt.lines().take(40) {
+            lines.push(l.to_string());
+        }
+    }
+    if let Some(ev) = v["evidence"].as_str() {
+        lines.push(String::new());
+        lines.push(format!("证据：{ev}"));
+    }
+    if let Some(snap) = v["snapshot"].as_str() {
+        lines.push(String::new());
+        lines.push("── 最近输出 ──".into());
+        // The capture is the pane's last screenful — keep the newest lines,
+        // in their original order.
+        let tail: Vec<&str> = snap.lines().rev().take(30).collect();
+        for l in tail.into_iter().rev() {
+            lines.push(l.to_string());
+        }
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,7 +507,10 @@ mod tests {
         assert!(!task.contains("stall:"), "stall:0 must not print: {task:?}");
         // Hosts section: machines in their own block, with gate words.
         assert!(lines.iter().any(|l| l.contains("主机")), "{lines:?}");
-        let imac = lines.iter().find(|l| l.starts_with("imac")).expect("host row");
+        let imac = lines
+            .iter()
+            .find(|l| l.starts_with("imac"))
+            .expect("host row");
         assert!(imac.contains("HOLD"), "{imac:?}");
         assert!(imac.contains("cpu:  3"), "{imac:?}");
         // Machine names stay out of the seats block.
@@ -371,5 +575,147 @@ mod tests {
     fn board_lines_garbage_reads_as_disconnected() {
         let lines = board_lines("<html>not ours</html>");
         assert!(lines[0].contains("未运行"), "{lines:?}");
+    }
+
+    #[test]
+    fn seat_views_parse_worst_first_and_carry_tasks() {
+        let json = r#"{
+            "self_host": "coding",
+            "seats": [
+                {"seat":"kode","host":"coding","level":"busy","inflight":1,
+                 "stuck_review":0,"idle_min":0,"state":"busy",
+                 "task":{"id":"j1","repo":"fleetd","status":"running","progress":25,
+                         "eta_seconds":900,"heartbeat_age_secs":5}},
+                {"seat":"falcon","host":"-","level":"dead","inflight":0,
+                 "stuck_review":0,"idle_min":null,"state":null},
+                {"seat":"rillane","host":"coding","level":"stuck","inflight":0,
+                 "stuck_review":2,"idle_min":42,"state":"idle"}
+            ],
+            "alerts": [], "generated_at": 1
+        }"#;
+        let views = seat_views(json);
+        assert_eq!(views.len(), 3);
+        // Worst first, name order inside one level — independent of wire order.
+        assert_eq!(views[0].seat, "falcon");
+        assert_eq!(views[0].host, "-");
+        assert_eq!(views[1].seat, "rillane");
+        assert_eq!(views[1].stuck_review, 2);
+        assert_eq!(views[2].seat, "kode");
+        assert_eq!(views[2].idle_min, Some(0));
+        let task = views[2].task.as_deref().expect("kode holds a task");
+        assert!(task.contains("j1") && task.contains("fleetd"), "{task}");
+        assert!(task.contains("running") && task.contains("25%"), "{task}");
+        assert!(
+            views[0].task.is_none(),
+            "a dead seat with no mirror has no task line"
+        );
+        // Garbage answers render as no seats, never a panic.
+        assert!(seat_views("not json").is_empty());
+        assert!(seat_views(r#"{"seats":[],"alerts":[]}"#).is_empty());
+    }
+
+    #[test]
+    fn seat_label_marks_level_stuck_idle_and_task() {
+        let base = SeatView {
+            seat: "kode".into(),
+            host: "coding".into(),
+            level: "busy".into(),
+            inflight: 2,
+            stuck_review: 0,
+            idle_min: Some(0),
+            state: Some("busy".into()),
+            task: Some("j1 fleetd running 25%".into()),
+        };
+        let s = seat_label(&base);
+        assert!(s.starts_with("● kode"), "{s}");
+        assert!(s.contains("2飞"), "{s}");
+        assert!(!s.contains("卡"), "no stuck review, no 卡 marker: {s}");
+        assert!(s.contains("idle 0m"), "{s}");
+        assert!(s.contains("j1 fleetd running 25%"), "{s}");
+        let stuck = SeatView {
+            stuck_review: 1,
+            level: "stuck".into(),
+            idle_min: None,
+            state: Some("active".into()),
+            ..base.clone()
+        };
+        let s = seat_label(&stuck);
+        assert!(s.starts_with("▲ kode"), "{s}");
+        assert!(s.contains("卡1"), "{s}");
+        assert!(
+            s.contains("active"),
+            "state renders when idle_min is unknown: {s}"
+        );
+        let dead = SeatView {
+            level: "dead".into(),
+            stuck_review: 0,
+            ..base.clone()
+        };
+        assert!(seat_label(&dead).starts_with("✖ kode"));
+        let idle = SeatView {
+            level: "idle".into(),
+            ..base.clone()
+        };
+        assert!(seat_label(&idle).starts_with("○ kode"));
+    }
+
+    #[test]
+    fn attach_command_local_remote_and_refuses_unsafe_names() {
+        // Local seat: straight into tmux.
+        assert_eq!(
+            attach_command("kode", "coding", "coding").as_deref(),
+            Some("cmd /c tmux attach -t kode")
+        );
+        // Remote seat: through the fleet ssh alias.
+        assert_eq!(
+            attach_command("kode", "imac", "coding").as_deref(),
+            Some("cmd /c ssh -t imac tmux attach -t kode")
+        );
+        // Unplaced queue-only seat: nowhere to attach.
+        assert_eq!(attach_command("kode", "-", "coding"), None);
+        assert_eq!(attach_command("kode", "", "coding"), None);
+        // The string is about to be executed: names must be plain.
+        assert_eq!(attach_command("a b", "coding", "coding"), None);
+        assert_eq!(attach_command("kode", "host;rm", "coding"), None);
+        assert_eq!(attach_command("", "coding", "coding"), None);
+    }
+
+    #[test]
+    fn seat_detail_lines_carry_task_brief_evidence_and_capture() {
+        let json = r#"{
+            "seat": "kode",
+            "task": {"id":"j1","state":"running","progress":25,
+                     "eta_seconds":900,"heartbeat_age_secs":5},
+            "task_text": "[fleetd-job] id=j1\nDo the thing\nline three",
+            "evidence": "docs/evidence/x.md",
+            "snapshot": "old line\nnewer line\nnewest line",
+            "generated_at": 1
+        }"#;
+        let lines = seat_detail_lines(json);
+        assert!(lines[0].contains("席位 kode"), "{lines:?}");
+        let task = lines[1].clone();
+        assert!(task.contains("j1") && task.contains("running"), "{task}");
+        assert!(task.contains("25%") && task.contains("900s"), "{task}");
+        assert!(task.contains("5s"), "{task}");
+        assert!(lines.iter().any(|l| l.contains("任务书")), "{lines:?}");
+        assert!(lines.iter().any(|l| l == "Do the thing"), "{lines:?}");
+        assert!(
+            lines.iter().any(|l| l.contains("docs/evidence/x.md")),
+            "{lines:?}"
+        );
+        assert!(lines.iter().any(|l| l.contains("最近输出")), "{lines:?}");
+        // Newest capture line last (the pane's newest output sits at the end).
+        let out_i = lines.iter().position(|l| l.contains("最近输出")).unwrap();
+        assert_eq!(lines[out_i + 1], "old line");
+        assert_eq!(lines[out_i + 3], "newest line");
+        // An idle seat: honest empty, no task block.
+        let idle = seat_detail_lines(
+            r#"{"seat":"ghost","task":null,"task_text":null,"evidence":null,"snapshot":null}"#,
+        );
+        assert!(idle.iter().any(|l| l.contains("当前无任务")), "{idle:?}");
+        // Error answer and garbage both render honestly.
+        let err = seat_detail_lines(r#"{"error":"usage: seat <name>"}"#);
+        assert!(err[0].contains("usage: seat <name>"), "{err:?}");
+        assert!(seat_detail_lines("junk")[0].contains("未运行"));
     }
 }

@@ -99,6 +99,21 @@ tr:hover td { background: #1a212b; }
 }
 
 .back { color: var(--accent); cursor: pointer; font: inherit; background: none; border: none; padding: 0; margin-bottom: 8px; }
+
+/* Health page (TRAY-HEALTH-001). Seat words are the HEALTH-VOCAB-001
+   lexicon (idle/busy/stuck/dead, no sixth word); dead reads as the same red
+   as a red gate, so a bad seat and a red gate share one language on the page. */
+.badge.lv.idle { color: var(--dim); border-color: var(--dim); }
+.badge.lv.busy { color: var(--ok); border-color: var(--ok); }
+.badge.lv.stuck { color: var(--warn); border-color: var(--warn); }
+.badge.lv.dead { color: var(--bad); border-color: var(--bad); }
+.card.lv-dead { border-color: var(--bad); }
+.card.lv-stuck { border-color: var(--warn); }
+.why { color: var(--dim); font-size: 11px; margin-top: 4px; }
+.banners { display: flex; flex-direction: column; gap: 6px; }
+.banner { border: 1px solid var(--edge); border-radius: 6px; padding: 6px 10px; font-size: 12px; background: var(--panel); }
+.banner.bad { color: var(--bad); border-color: var(--bad); }
+.banner.warn { color: var(--warn); border-color: var(--warn); }
 .kv { display: grid; grid-template-columns: 140px 1fr; gap: 4px 12px; font-size: 13px; }
 .kv b { color: var(--dim); font-weight: 400; }
 

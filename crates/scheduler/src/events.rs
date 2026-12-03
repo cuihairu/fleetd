@@ -759,9 +759,12 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
                             (400, r#"{"error":"repo and task required"}"#.to_string())
                         } else {
                             let result = (|| -> anyhow::Result<String> {
-                                let c = store::ledger::open().map_err(|e| anyhow::anyhow!("{e}"))?;
+                                let c =
+                                    store::ledger::open().map_err(|e| anyhow::anyhow!("{e}"))?;
                                 if store::ledger::is_disabled(&c, repo)? {
-                                    anyhow::bail!("{repo} is GATED — fleetd seat enable {repo} first");
+                                    anyhow::bail!(
+                                        "{repo} is GATED — fleetd seat enable {repo} first"
+                                    );
                                 }
                                 let priority =
                                     v.get("priority").and_then(|x| x.as_i64()).unwrap_or(2);
@@ -786,10 +789,9 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
                                 )?)
                             })();
                             match result {
-                                Ok(id) => (
-                                    200,
-                                    format!(r#"{{"ok":true,"id":"{id}","repo":"{repo}"}}"#),
-                                ),
+                                Ok(id) => {
+                                    (200, format!(r#"{{"ok":true,"id":"{id}","repo":"{repo}"}}"#))
+                                }
                                 Err(e) => (400, format!(r#"{{"error":"{}"}}"#, e)),
                             }
                         }
@@ -847,6 +849,19 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
             Ok(j) => (200, j),
             Err(e) => (500, format!(r#"{{"error":"{}"}}"#, e)),
         },
+        // Seat health face (TRAY-HEALTH-001): per-seat level + the working
+        // queue mirror + the alert list. Board data face: open per
+        // read_face_peer, like /v1/fleet.
+        Some("GET") if request_line.contains("/v1/health") => {
+            if !read_face_peer(stream) {
+                (403, r#"{"error":"loopback only"}"#.to_string())
+            } else {
+                match crate::health::health_json() {
+                    Ok(j) => (200, j),
+                    Err(e) => (500, format!(r#"{{"error":"{}"}}"#, e)),
+                }
+            }
+        }
         // Water-level face (FLEETD-DASHBOARD-002 / LOADGUARD-001): latest
         // sample + gate word per host. Read-only JSON.
         Some("GET") if request_line.contains("/v1/load") => match load_json() {
@@ -1098,16 +1113,13 @@ fn seats_json(state_filter: &str) -> Result<String> {
         store::ledger::memory_seat_counts(&c)?.into_iter().collect();
     let executors = store::ledger::executor_map(&c)?;
     // FLEETD-GATE-001: the adversarial-review backlog per seat.
-    let review: std::collections::HashMap<String, i64> =
-        store::ledger::review_counts_by_seat(&c)?
-            .into_iter()
-            .collect();
+    let review: std::collections::HashMap<String, i64> = store::ledger::review_counts_by_seat(&c)?
+        .into_iter()
+        .collect();
     // in-flight task per seat (first active claimed row wins)
     let active: Vec<store::queue::QueueRow> = store::queue::all_rows(&c)?
         .into_iter()
-        .filter(|r| {
-            matches!(r.status.as_str(), "claimed" | "delivered" | "review")
-        })
+        .filter(|r| matches!(r.status.as_str(), "claimed" | "delivered" | "review"))
         .collect();
     let mut arr: Vec<serde_json::Value> = Vec::new();
     for r in &rows {
@@ -1141,6 +1153,16 @@ fn seats_json(state_filter: &str) -> Result<String> {
         }));
     }
     Ok(serde_json::to_string(&arr)?)
+}
+
+/// Seat names for the detail face are tmux session names: conservative
+/// charset, same rule the /v1/host/ drilldown applies to host names.
+fn is_seat_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 /// /v1/dispatches body (recent dispatches, newest fire first).
@@ -1496,7 +1518,17 @@ pub fn handle_line_conn<S: Read + Write>(stream: &mut S) -> Result<()> {
             dispatches_json(15).unwrap_or_else(|_| "[]".into()),
             events_json(20).unwrap_or_else(|_| "[]".into()),
         ),
-        _ => r#"{"error":"unknown command (status|summary|seats|dispatches|events|board)"}"#
+        // TRAY-HEALTH-001: the seat health view (levels + alerts) and the
+        // one-seat detail (task text / pane snapshot / evidence) — the
+        // tray's seat menu and detail window read these.
+        Some("health") => crate::health::health_json().unwrap_or_else(err),
+        Some("seat") => match parts.next() {
+            Some(name) if is_seat_name(name) => {
+                crate::health::seat_detail_json(name).unwrap_or_else(err)
+            }
+            _ => r#"{"error":"usage: seat <name>"}"#.to_string(),
+        },
+        _ => r#"{"error":"unknown command (status|summary|seats|dispatches|events|board|health|seat <name>)"}"#
             .to_string(),
     };
     stream.write_all(payload.as_bytes())?;
@@ -1869,6 +1901,62 @@ mod tests {
         assert!(!heartbeat_admit(false, false), "untokened remote refused");
         // Loopback passes even without any token (local faces).
         assert!(heartbeat_admit(false, true), "loopback still works");
+    }
+
+    #[test]
+    fn seat_name_gate_and_line_protocol_errors() {
+        // The detail face's charset rule (same discipline as /v1/host/).
+        assert!(is_seat_name("kode"));
+        assert!(is_seat_name("fleetd-a_1"));
+        assert!(!is_seat_name(""));
+        assert!(!is_seat_name("a/b"));
+        assert!(!is_seat_name("with space"));
+
+        // The line protocol's error arms never touch the ledger — a bad or
+        // unknown command answers JSON in-band and closes.
+        let mut rw = Loopback::new("seat not/good\n");
+        handle_line_conn(&mut rw).unwrap();
+        assert!(rw.out.contains("usage: seat"), "{}", rw.out);
+
+        let mut rw = Loopback::new("bogus\n");
+        handle_line_conn(&mut rw).unwrap();
+        assert!(
+            rw.out.contains("unknown command") && rw.out.contains("health"),
+            "{}",
+            rw.out
+        );
+    }
+
+    /// Minimal Read+Write pair for the line-protocol face: one command
+    /// line in, the answer captured verbatim.
+    struct Loopback {
+        buf: std::io::Cursor<Vec<u8>>,
+        out: String,
+    }
+
+    impl Loopback {
+        fn new(cmd: &str) -> Self {
+            Self {
+                buf: std::io::Cursor::new(cmd.as_bytes().to_vec()),
+                out: String::new(),
+            }
+        }
+    }
+
+    impl std::io::Read for Loopback {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            std::io::Read::read(&mut self.buf, buf)
+        }
+    }
+
+    impl std::io::Write for Loopback {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.out.push_str(&String::from_utf8_lossy(buf));
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
 
     #[test]

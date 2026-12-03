@@ -86,7 +86,7 @@ pub const META_SCHEMA_VERSION: &str = "schema_version";
 pub const META_SCHEMA_HISTORY: &str = "schema_history";
 
 /// Latest schema version this binary knows how to write and read.
-pub const SCHEMA_VERSION: i64 = 17;
+pub const SCHEMA_VERSION: i64 = 18;
 
 /// The ledger is newer than this binary — the refusal `migrate` gives an
 /// old build. Typed rather than a formatted string (MCP-SCHEMA-STALE) so a
@@ -489,6 +489,17 @@ fn m17_seats_machines_out(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// TRAY-HEALTH-001 v18: the seat-local working queue (the GMP two-level
+/// model's lower half). One row per (seat, task) the seat currently holds:
+/// the global task_queue claim is mirrored here as `pending`, progress
+/// heartbeats move it to `running`, and only a settled global row moves it
+/// to `done`/`expired`. Lives in store (not queue.rs) so the health faces
+/// can read it without the queue module's write machinery.
+fn m18_seat_queue(c: &Connection) -> Result<()> {
+    c.execute_batch(crate::seatqueue::ddl())?;
+    Ok(())
+}
+
 /// JOB-PAYLOAD v9: the dispatches table carries the parsed env/data halves
 /// of the job payload trio as JSON (observability + machine consumption).
 /// NULL = the task book declared no trio (legacy shape).
@@ -617,6 +628,11 @@ static MIGRATIONS: &[Migration] = &[
         version: 17,
         description: "seats: machine rows out — hosts live in loadgate/resources, not seats (SEAT-HOST-SPLIT-001)",
         up: m17_seats_machines_out,
+    },
+    Migration {
+        version: 18,
+        description: "seat_queue: per-seat local working queue (pull state, progress, eta, heartbeat) for the health model (TRAY-HEALTH-001)",
+        up: m18_seat_queue,
     },
 ];
 
@@ -2087,15 +2103,20 @@ mod tests {
         // (executor='machine') and real seats; migrate must delete only the
         // machine rows.
         let c = Connection::open_in_memory().unwrap();
-        // v1 baseline already creates seats; migrate to v16 first so the
-        // executor column exists (v2), then plant the legacy rows.
-        let target = MIGRATIONS
-            .iter()
-            .map(|m| m.version)
-            .max()
-            .unwrap()
-            .saturating_sub(1);
-        run_migrations(&c, &MIGRATIONS.iter().filter(|m| m.version <= target).cloned().collect::<Vec<_>>()).unwrap();
+        // v1 baseline already creates seats; migrate to v16 (the version
+        // BEFORE the machine split — pinned, not max-1, so later migrations
+        // never change which rows this test plants) and then plant the
+        // legacy rows.
+        let target = 16;
+        run_migrations(
+            &c,
+            &MIGRATIONS
+                .iter()
+                .filter(|m| m.version <= target)
+                .cloned()
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
         c.execute_batch(
             "INSERT INTO seats (seat, cwd, status, executor, updated_at) VALUES
              ('imac', '/x', 'disabled', 'machine', 1),
@@ -2113,7 +2134,11 @@ mod tests {
             .unwrap()
             .collect::<std::result::Result<Vec<_>, _>>()
             .unwrap();
-        assert_eq!(seats, vec!["falcon", "fleetd"], "machine rows gone: {seats:?}");
+        assert_eq!(
+            seats,
+            vec!["falcon", "fleetd"],
+            "machine rows gone: {seats:?}"
+        );
         assert_eq!(schema_version(&c).unwrap(), SCHEMA_VERSION);
     }
 

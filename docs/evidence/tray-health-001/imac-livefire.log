@@ -1,0 +1,39 @@
+imac live fire, 2026-12-03 (transcript of the decisive reads)
+
+tray binary swap (new tray, HEAD 7be7926):
+- install: C:\Users\cui\.fleetd\tray.exe, 1,946,983 bytes
+- sha256 both ends: 5ae2951adf48c716ec7cb5ca0bee92d063f32c5620d9702a4b9c3facaf5a4ad2
+  (flagship build vs Get-FileHash on imac)
+- backup of prior tray: tray.exe.bak-health (761,856 bytes, 12-01 build)
+- process: tray.exe PID 5892, session 5, started 10:53:33
+- scheduled task fleetd-tray relaunch path intact
+
+menu driver (driver-menu.ps1 via schtasks /IT task tray-health-it,
+log tray-health-menu.log):
+- tray hwnd: 855350 (FleetdTrayHost, found in interactive session 5)
+- PostMessage(0x8001, lparam 0x205) -> menu hwnd: 2426862 (#32768)
+- menu rect: 2342,18,2560,108 (tray-host taskbar at top of screen)
+- UIA menu items: 0; pixel crop blank -> synthetic-input menu dismissed
+  instantly; lingering hidden #32768 keeps stale rect
+- rect ~4 rows == base menu == empty seat list (degradation path)
+
+local flagship BEFORE serve upgrade (07:07 build, line protocol via
+AF_UNIX client, C:\ProgramData\fleetd\flagship.sock):
+> health
+{"error":"unknown command (status|summary|seats|dispatches|events|board)"}
+
+serve upgrade:
+- download http://192.168.5.188:3799/fleetd.exe -> fleetd.new.exe
+- sha256: f6c45d39162d66839dc07254787bf35aeedb50af7c9068fa1cf594e2f3df24e5
+  (matches flagship windows-gnu release build byte for byte), 43,191,425 bytes
+- sc stop FleetD; fleetd.exe -> fleetd.exe.bak-health (07:07 build kept);
+  copy new; sc start FleetD -> RUNNING pid 41040
+
+local flagship AFTER upgrade:
+> health
+{"alerts":[],"generated_at":1796267166,"seats":[],"self_host":"local"}
+
+cleanup:
+- schtasks tray-health-it deleted; fleetd.new.exe removed
+- flagship temp HTTP server (python3 :3799) killed, port closed
+- imac ledger migrated to schema v18 by the new serve -> forward-pinned

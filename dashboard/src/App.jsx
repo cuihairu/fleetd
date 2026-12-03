@@ -204,9 +204,71 @@ function HostOverview({ onPick }) {
   return <MachineGrid loads={loads} machines={machines} resources={resources} routes={routes} onPick={onPick} />;
 }
 
+// Health page (TRAY-HEALTH-001): the /v1/health face read-only. Worst seats
+// first is the API's own sort; the banner lifts dead/stuck seats, stuck
+// reviews and red gates to the top of the page. Seat words are the
+// HEALTH-VOCAB-001 lexicon: idle/busy/stuck/dead.
+function HealthBanner({ alerts, seats }) {
+  const gateRed = (seats || []).filter((s) => s.load_gate === 'paused' || s.load_gate === 'frozen');
+  const rows = [
+    ...(alerts || []).map((a) => ({ key: `${a.kind}:${a.seat}`, text: a.message, sev: a.kind === 'seat.idle.blocked' ? 'warn' : 'bad' })),
+    ...gateRed.map((s) => ({ key: `gate:${s.seat}`, text: `seat ${s.seat} gate red: ${s.load_gate}`, sev: 'bad' })),
+  ];
+  if (!rows.length) return null;
+  return (
+    <section className="banners">
+      {rows.map((r) => <div key={r.key} className={`banner ${r.sev}`}>{r.text}</div>)}
+    </section>
+  );
+}
+
+function HealthGrid({ seats, selfHost }) {
+  if (!seats?.length) return <div style={{ color: 'var(--dim)' }}>no seats known yet</div>;
+  return (
+    <div className="grid">
+      {seats.map((s) => (
+        <div className={`card lv-${s.level}`} key={s.seat}>
+          <h3>
+            <span className={`badge lv ${s.level}`}>{s.level}</span>
+            <span>{s.seat}</span>
+            <span className="badge via" title="machine this seat runs on">
+              {s.host === '-' ? 'unplaced' : s.host === selfHost ? 'this host' : s.host}
+            </span>
+          </h3>
+          {s.task && (
+            <>
+              <div className="barlbl"><span>{s.task.repo || s.task.id}</span><span>{s.task.progress}%</span></div>
+              <div className="bar"><i className={s.task.progress >= 95 ? 'ok' : 'warn'} style={{ width: `${s.task.progress}%` }} /></div>
+            </>
+          )}
+          <div className="barlbl">
+            <span>{s.inflight} in flight{s.stuck_review ? ` · ${s.stuck_review} stuck review` : ''}</span>
+            <span>{s.idle_min != null ? `idle ${s.idle_min}m` : (s.state || '-')}</span>
+          </div>
+          {s.reasons?.length > 0 && <div className="why">{s.reasons.join('; ')}</div>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function HealthView() {
+  const { data, error } = usePoll(() => get('/v1/health'));
+  return (
+    <>
+      <HealthBanner alerts={data?.alerts} seats={data?.seats} />
+      {error && <div style={{ color: 'var(--bad)' }}>{error}</div>}
+      <section className="panel">
+        <h2>Seats · {(data?.seats || []).length} · on {data?.self_host || '-'}</h2>
+        <HealthGrid seats={data?.seats} selfHost={data?.self_host} />
+      </section>
+    </>
+  );
+}
+
 export default function App() {
   const initial = useMemo(() => parseParams(window.location.search), []);
-  const [view, setView] = useState(initial.view === 'host' ? 'host' : 'tasks');
+  const [view, setView] = useState(initial.view === 'host' ? 'host' : initial.view === 'health' ? 'health' : 'tasks');
   const [host, setHost] = useState(initial.host);
   // Phone landing: single-column host mode by default (design DASH-3a §3).
   useEffect(() => {
@@ -228,12 +290,13 @@ export default function App() {
         <h1>fleetd board</h1>
         <div className="tabs">
           <button className={view === 'tasks' ? 'on' : ''} onClick={() => switchView('tasks')}>tasks</button>
+          <button className={view === 'health' ? 'on' : ''} onClick={() => switchView('health')}>health</button>
           <button className={view === 'host' ? 'on' : ''} onClick={() => switchView('host')}>machines</button>
         </div>
         <div className="meta">auto-refresh 30s · {hm(Date.now() / 1000)}</div>
       </header>
       <main>
-        {view === 'tasks' ? <TasksView /> : host ? <HostView host={host} onBack={() => switchView('tasks')} /> : <HostOverview onPick={pick} />}
+        {view === 'tasks' ? <TasksView /> : view === 'health' ? <HealthView /> : host ? <HostView host={host} onBack={() => switchView('tasks')} /> : <HostOverview onPick={pick} />}
       </main>
     </>
   );

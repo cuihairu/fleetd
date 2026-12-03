@@ -43,10 +43,10 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
     DestroyMenu, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW,
-    KillTimer, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetTimer, TrackPopupMenu,
-    TranslateMessage, CS_HREDRAW, CS_VREDRAW, HICON, HMENU, ICONINFO, MF_DISABLED, MF_SEPARATOR,
-    MF_STRING, MSG, TPM_BOTTOMALIGN, TPM_RIGHTBUTTON, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_PAINT,
-    WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
+    KillTimer, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetTimer, SetWindowTextW,
+    TrackPopupMenu, TranslateMessage, CS_HREDRAW, CS_VREDRAW, HICON, HMENU, ICONINFO, MF_DISABLED,
+    MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, TPM_BOTTOMALIGN, TPM_RIGHTBUTTON, WM_CLOSE, WM_COMMAND,
+    WM_DESTROY, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
 };
 
 use crate::afunix;
@@ -103,13 +103,55 @@ const MENU_QUIT: usize = 102;
 /// 104 global board (flagship) — over the same data; one row is left and takes
 /// the 103 slot.
 const MENU_BOARD: usize = 103;
+/// Seat rows (TRAY-HEALTH-001): each seat's submenu carries a detail row at
+/// `MENU_SEAT_BASE + i` and an attach row at `MENU_SEAT_ATTACH_BASE + i`,
+/// i < board::MAX_MENU_SEATS — both bands stay far below the 16-bit id cap.
+const MENU_SEAT_BASE: usize = 200;
+const MENU_SEAT_ATTACH_BASE: usize = 400;
 
 /// Status text shown as the disabled first row of the menu, e.g.
 /// (Chinese) "fleetd 0.1.0 — 2 in flight". Written by the tick before the menu opens.
 static G_STATUS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-/// Panel body lines, rebuilt from the `board` socket answer every refresh.
+/// Panel body lines, rebuilt from the socket answer every refresh.
 static G_PANEL_LINES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+// --- Seat health view (TRAY-HEALTH-001) --------------------------------------
+/// The seat snapshot the right-click menu was built from, refreshed off the
+/// `health` socket answer every time the menu opens. Menu ids index into
+/// this vector; the whole UI runs on one thread, so an id can never see a
+/// different snapshot than the menu it came from.
+static G_SEATS: std::sync::Mutex<Vec<crate::board::SeatView>> = std::sync::Mutex::new(Vec::new());
+/// The serve's own host name from the same answer — the local/remote split
+/// in the attach command.
+static G_SELF_HOST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+/// The panel's mode: None = the board view, Some(name) = that seat's detail
+/// view (the retired board panel reused as the seat detail face).
+static G_PANEL_SEAT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// The panel window's hwnd, so opening a seat while it is up switches its
+/// content instead of refusing ("one panel at a time").
+static G_PANEL_HWND: AtomicIsize = AtomicIsize::new(0);
+
+/// Refresh the seat snapshot off the `health` answer. A dead flagship just
+/// empties the snapshot — the menu loses its seats block, it never fails.
+fn refresh_seats() {
+    let (views, self_host) = match afunix::fetch("health") {
+        Some(json) => {
+            let self_host = serde_json::from_str::<serde_json::Value>(&json)
+                .ok()
+                .and_then(|v| v["self_host"].as_str().map(|s| s.to_string()))
+                .unwrap_or_default();
+            (crate::board::seat_views(&json), self_host)
+        }
+        None => (Vec::new(), String::new()),
+    };
+    if let Ok(mut slot) = G_SEATS.lock() {
+        *slot = views;
+    }
+    if let Ok(mut slot) = G_SELF_HOST.lock() {
+        *slot = self_host;
+    }
+}
 
 pub fn set_status(line: String) {
     if let Ok(mut slot) = G_STATUS.lock() {
@@ -156,9 +198,10 @@ unsafe fn open_url(url: &str) {
     );
 }
 
-/// Build the context menu by rendering the pure plan (menu::menu_rows, pinned
-/// by a unit test on every platform). Returns the menu; caller destroys it.
-unsafe fn build_menu() -> HMENU {
+/// Build the context menu by rendering the pure plan (menu::menu_rows_for
+/// over the seat snapshot, pinned by unit tests on every platform). Returns
+/// the menu; caller destroys it.
+unsafe fn build_menu_with(seats: &[crate::board::SeatView]) -> HMENU {
     let menu = CreatePopupMenu();
     if menu.is_null() {
         return std::ptr::null_mut();
@@ -170,37 +213,98 @@ unsafe fn build_menu() -> HMENU {
         .ok()
         .and_then(|slot| slot.clone())
         .unwrap_or_else(|| "fleetd — running".into());
-    for row in crate::menu::menu_rows() {
-        match row {
+    // The pure plan lists the seat rows flat (SeatDetail/SeatAttach follow
+    // Seats); here they render nested: one submenu per seat under the seats
+    // container, each submenu carrying the pair with that seat's ids.
+    let rows = crate::menu::menu_rows_for(seats);
+    let shown = seats.len().min(crate::board::MAX_MENU_SEATS);
+    let mut i = 0usize;
+    while i < rows.len() {
+        match rows[i] {
+            MenuRow::Seats => {
+                let container = CreatePopupMenu();
+                for (n, v) in seats.iter().enumerate().take(shown) {
+                    let sub = CreatePopupMenu();
+                    let detail = utf16(MenuRow::SeatDetail(n).label());
+                    AppendMenuW(sub, MF_STRING, MENU_SEAT_BASE + n, detail.as_ptr());
+                    let attach = utf16(MenuRow::SeatAttach(n).label());
+                    AppendMenuW(sub, MF_STRING, MENU_SEAT_ATTACH_BASE + n, attach.as_ptr());
+                    let label = utf16(&crate::board::seat_label(v));
+                    AppendMenuW(container, MF_POPUP, sub as usize, label.as_ptr());
+                }
+                let wide = utf16(rows[i].label());
+                AppendMenuW(menu, MF_POPUP, container as usize, wide.as_ptr());
+                // Consume the flat seat rows the container swallowed.
+                i += 1 + shown * 2 + usize::from(seats.len() > shown);
+            }
             MenuRow::Status => {
                 let wide = utf16(&status);
                 AppendMenuW(menu, MF_DISABLED, 0, wide.as_ptr());
+                i += 1;
             }
             MenuRow::Separator => {
                 AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+                i += 1;
             }
             // The board in the browser, not the native panel — the web board
             // carries the dual views + host drilldown (DASH-3a).
             MenuRow::Board => {
-                let wide = utf16(row.label());
+                let wide = utf16(rows[i].label());
                 AppendMenuW(menu, MF_STRING, MENU_BOARD, wide.as_ptr());
+                i += 1;
             }
             MenuRow::Quit => {
-                let wide = utf16(row.label());
+                let wide = utf16(rows[i].label());
                 AppendMenuW(menu, MF_STRING, MENU_QUIT, wide.as_ptr());
+                i += 1;
+            }
+            // Seat rows never render at the top level — the Seats arm
+            // consumes them above.
+            MenuRow::SeatDetail(_) | MenuRow::SeatAttach(_) | MenuRow::SeatNote => {
+                i += 1;
             }
         }
     }
     menu
 }
 
-/// Open the native panel window (FLEETD-TRAY-002: socket data drawn by the
-/// process itself — no browser, no URL, nothing to shell out to). Retired
-/// from the menu by TRAY-MENU-DEDUP (12-01 user order "duplicate panels"); kept whole so
-/// the rollback is adding one row, not rewriting the panel.
-unsafe fn open_panel() {
+/// Build the menu from the live seat snapshot.
+unsafe fn build_menu() -> HMENU {
+    let seats = G_SEATS.lock().ok().map(|s| s.clone()).unwrap_or_default();
+    build_menu_with(&seats)
+}
+
+/// The panel window's title for its current mode.
+fn panel_title(seat: Option<&str>) -> Vec<u16> {
+    match seat {
+        Some(name) => format!("fleetd 席位 {name}\0").encode_utf16().collect(),
+        None => "fleetd 面板\0".encode_utf16().collect(),
+    }
+}
+
+/// Open the native panel window in one mode (FLEETD-TRAY-002: socket data
+/// drawn by the process itself — no browser, no URL, nothing to shell out
+/// to). The board view was retired from the menu by TRAY-MENU-DEDUP (12-01
+/// user order "duplicate panels"); the window itself is back as the seat
+/// detail face (TRAY-HEALTH-001): a seat row's detail entry switches the
+/// same window to that seat's task brief, evidence and pane capture.
+unsafe fn open_panel_for(seat: Option<String>) {
+    // One panel at a time — but switching its view is welcome.
     if G_PANEL_OPEN.load(Ordering::SeqCst) {
-        return; // one panel at a time
+        let hwnd = G_PANEL_HWND.load(Ordering::SeqCst) as HWND;
+        if hwnd.is_null() {
+            return;
+        }
+        if let Ok(mut slot) = G_PANEL_SEAT.lock() {
+            *slot = seat.clone();
+        }
+        let title = panel_title(seat.as_deref());
+        SetWindowTextW(hwnd, title.as_ptr());
+        refresh_panel(hwnd);
+        return;
+    }
+    if let Ok(mut slot) = G_PANEL_SEAT.lock() {
+        *slot = seat.clone();
     }
     static REGISTERED: AtomicBool = AtomicBool::new(false);
     let class_name: Vec<u16> = "FleetdPanelHost\0".encode_utf16().collect();
@@ -221,7 +325,7 @@ unsafe fn open_panel() {
         };
         RegisterClassExW(&wc);
     }
-    let title: Vec<u16> = "fleetd 面板\0".encode_utf16().collect();
+    let title = panel_title(seat.as_deref());
     let hwnd = CreateWindowExW(
         0,
         class_name.as_ptr(),
@@ -240,27 +344,83 @@ unsafe fn open_panel() {
         return;
     }
     G_PANEL_OPEN.store(true, Ordering::SeqCst);
+    G_PANEL_HWND.store(hwnd as isize, Ordering::SeqCst);
     refresh_panel(hwnd);
     // First repaint lands immediately; the timer keeps the data fresh.
     SetTimer(hwnd, PANEL_TIMER_ID, RETRY_MS, None);
 }
 
-/// Pull one `board` answer off the socket and queue a repaint. Runs on the
-/// UI thread (the socket answers in milliseconds locally; the 2 s recv
-/// timeout is the worst case while the flagship is down).
+/// The board view (the hidden pre-DEDUP path, unchanged).
+unsafe fn open_panel() {
+    open_panel_for(None);
+}
+
+/// One seat's detail view: the same panel window switched to that seat.
+unsafe fn open_seat_detail(seat: &str) {
+    open_panel_for(Some(seat.to_string()));
+}
+
+/// Pull the panel's answer off the socket (board, or one seat's detail) and
+/// queue a repaint. Runs on the UI thread (the socket answers in
+/// milliseconds locally; the 2 s recv timeout is the worst case while the
+/// flagship is down).
 unsafe fn refresh_panel(hwnd: HWND) {
-    let lines = match afunix::fetch("board") {
-        Some(json) => crate::board::board_lines(&json),
-        None => vec![
-            "flagship 未运行 — 5 秒后重试 flagship.sock".into(),
-            String::new(),
-            "（serve 起来后面板自动恢复，无需重开窗口）".into(),
-        ],
+    let seat = G_PANEL_SEAT.lock().ok().and_then(|s| s.clone());
+    let lines = match seat.as_deref() {
+        None => match afunix::fetch("board") {
+            Some(json) => crate::board::board_lines(&json),
+            None => vec![
+                "flagship 未运行 — 5 秒后重试 flagship.sock".into(),
+                String::new(),
+                "（serve 起来后面板自动恢复，无需重开窗口）".into(),
+            ],
+        },
+        Some(name) => match afunix::fetch(&format!("seat {name}")) {
+            Some(json) => crate::board::seat_detail_lines(&json),
+            None => vec![
+                "flagship 未运行 — 5 秒后重试 flagship.sock".into(),
+                String::new(),
+                "（serve 起来后面板自动恢复，无需重开窗口）".into(),
+            ],
+        },
     };
     if let Ok(mut slot) = G_PANEL_LINES.lock() {
         *slot = lines;
     }
     InvalidateRect(hwnd, std::ptr::null(), 1);
+}
+
+/// Run a seat's attach command: tmux locally, ssh+tmux remotely (the pure
+/// builder in board.rs; it returns None for unplaced seats and refuses any
+/// name that is not plain). The console window is the attach session —
+/// closing it detaches.
+unsafe fn do_attach(idx: usize) {
+    let (seats, self_host) = {
+        let s = G_SEATS.lock().ok();
+        let h = G_SELF_HOST.lock().ok();
+        (
+            s.map(|s| s.clone()).unwrap_or_default(),
+            h.map(|h| h.clone()).unwrap_or_default(),
+        )
+    };
+    let Some(v) = seats.get(idx) else {
+        return;
+    };
+    if let Some(cmd) = crate::board::attach_command(&v.seat, &v.host, &self_host) {
+        let params = cmd.strip_prefix("cmd ").unwrap_or(&cmd).to_string();
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let verb = utf16("open");
+        let file = utf16("cmd.exe");
+        let args = utf16(&params);
+        windows_sys::Win32::UI::Shell::ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            args.as_ptr(),
+            std::ptr::null(),
+            SW_SHOWNORMAL as _,
+        );
+    }
 }
 
 /// The panel's own window proc: text drawn straight from socket data.
@@ -315,6 +475,7 @@ unsafe extern "system" fn panel_wnd_proc(
         WM_CLOSE => {
             KillTimer(hwnd, PANEL_TIMER_ID);
             G_PANEL_OPEN.store(false, Ordering::SeqCst);
+            G_PANEL_HWND.store(0, Ordering::SeqCst);
             DestroyWindow(hwnd);
             0
         }
@@ -472,6 +633,10 @@ unsafe extern "system" fn tray_wnd_proc(
             // Foreground trick: the menu needs its owner window foreground or
             // it won't dismiss on outside click (classic Shell_NotifyIcon quirk).
             SetForegroundWindow(hwnd);
+            // Refresh the seat snapshot so the seats block shows the fleet as
+            // of right now (one socket round trip on this thread, bounded by
+            // the 2 s recv timeout — the same cost refresh_panel already pays).
+            refresh_seats();
             let menu = build_menu();
             if !menu.is_null() {
                 let mut pt = POINT { x: 0, y: 0 };
@@ -490,7 +655,8 @@ unsafe extern "system" fn tray_wnd_proc(
             0
         }
         WM_COMMAND => {
-            match wparam & 0xffff {
+            let id = wparam & 0xffff;
+            match id {
                 // Hidden path since TRAY-MENU-DEDUP: no row sends 101, the
                 // arm stays so the native panel is one menu row away.
                 MENU_OPEN_PANEL => open_panel(),
@@ -505,6 +671,24 @@ unsafe extern "system" fn tray_wnd_proc(
                     std::process::exit(0);
                 }
                 _ => {}
+            }
+            // Seat rows (TRAY-HEALTH-001): detail opens the panel in that
+            // seat's view, attach shells out. Guards re-check the snapshot —
+            // an id for a seat the snapshot no longer has just does nothing.
+            let idx = id.wrapping_sub(MENU_SEAT_BASE);
+            if idx < crate::board::MAX_MENU_SEATS {
+                let name = G_SEATS
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.get(idx).map(|v| v.seat.clone()));
+                if let Some(name) = name {
+                    unsafe { open_seat_detail(&name) };
+                }
+                return 0;
+            }
+            let idx = id.wrapping_sub(MENU_SEAT_ATTACH_BASE);
+            if idx < crate::board::MAX_MENU_SEATS {
+                unsafe { do_attach(idx) };
             }
             0
         }
@@ -689,16 +873,16 @@ mod tests {
 
     #[test]
     fn build_menu_renders_the_pure_plan() {
-        // Walk the real HMENU (Windows CI, and wine on the Linux seats): the
-        // shell menu must be exactly the pure plan in menu.rs — disabled
-        // status row, separator, one board row carrying MENU_BOARD,
+        // Walk the real HMENU (Windows CI, and wine on the Linux seats): with
+        // no seats the shell menu must be exactly the base plan in menu.rs —
+        // disabled status row, separator, one board row carrying MENU_BOARD,
         // separator, one quit row carrying MENU_QUIT — and never the native
         // panel's id (TRAY-MENU-DEDUP: the panel is a hidden path).
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             GetMenuItemCount, GetMenuItemID, GetMenuState, GetMenuStringW, MF_BYPOSITION,
         };
         unsafe {
-            let menu = build_menu();
+            let menu = build_menu_with(&[]);
             assert!(!menu.is_null());
             let rows = crate::menu::menu_rows();
             let count = GetMenuItemCount(menu);
@@ -743,6 +927,87 @@ mod tests {
                 !acting_ids.contains(&MENU_OPEN_PANEL),
                 "the native panel stays hidden"
             );
+            DestroyMenu(menu);
+        }
+    }
+
+    #[test]
+    fn build_menu_with_seats_nests_detail_and_attach() {
+        // Walk the real nested popups (wine): the seats container holds one
+        // submenu per seat, each carrying the detail row at MENU_SEAT_BASE+i
+        // and the attach row at MENU_SEAT_ATTACH_BASE+i, labeled with the
+        // fleet status the pure builder renders.
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetMenuItemCount, GetMenuItemID, GetMenuState, GetMenuStringW, GetSubMenu,
+            MF_BYPOSITION,
+        };
+        let seats = vec![
+            crate::board::SeatView {
+                seat: "falcon".into(),
+                host: "-".into(),
+                level: "dead".into(),
+                inflight: 0,
+                stuck_review: 0,
+                idle_min: None,
+                state: None,
+                task: None,
+            },
+            crate::board::SeatView {
+                seat: "kode".into(),
+                host: "coding".into(),
+                level: "healthy".into(),
+                inflight: 2,
+                stuck_review: 1,
+                idle_min: Some(0),
+                state: Some("busy".into()),
+                task: Some("j1 fleetd running 25%".into()),
+            },
+        ];
+        unsafe {
+            let menu = build_menu_with(&seats);
+            assert!(!menu.is_null());
+            let rows = crate::menu::menu_rows_for(&seats);
+            assert_eq!(
+                GetMenuItemCount(menu) as usize,
+                rows.len() - seats.len() * 2,
+                "flat seat rows collapse into the container"
+            );
+            // The container is the popup right before the first seat pair.
+            let container_pos = (rows
+                .iter()
+                .position(|r| matches!(r, MenuRow::Seats))
+                .unwrap()) as u32;
+            let container = GetSubMenu(menu, container_pos as i32);
+            assert!(!container.is_null(), "席位 carries a submenu");
+            assert_eq!(
+                GetMenuItemCount(container) as usize,
+                seats.len(),
+                "one entry per seat"
+            );
+            for (n, seat) in seats.iter().enumerate() {
+                let sub = GetSubMenu(container, n as i32);
+                assert!(!sub.is_null(), "seat {n} has a nested submenu");
+                assert_eq!(GetMenuItemCount(sub) as usize, 2, "detail + attach");
+                let mut buf = [0u16; 128];
+                let len = GetMenuStringW(container, n as u32, buf.as_mut_ptr(), 128, MF_BYPOSITION);
+                let label = String::from_utf16_lossy(&buf[..len as usize]);
+                let want = crate::board::seat_label(seat);
+                assert_eq!(label, want, "seat {n} menu label");
+                let ids = [
+                    (0usize, MENU_SEAT_BASE + n, MenuRow::SeatDetail(n).label()),
+                    (1, MENU_SEAT_ATTACH_BASE + n, MenuRow::SeatAttach(n).label()),
+                ];
+                for (pos, want_id, want_label) in ids {
+                    assert_eq!(GetMenuItemID(sub, pos as i32) as usize, want_id);
+                    let len = GetMenuStringW(sub, pos as u32, buf.as_mut_ptr(), 128, MF_BYPOSITION);
+                    let label = String::from_utf16_lossy(&buf[..len as usize]);
+                    assert_eq!(label, want_label);
+                    assert_eq!(
+                        GetMenuState(sub, pos as u32, MF_BYPOSITION) & MF_DISABLED,
+                        0
+                    );
+                }
+            }
             DestroyMenu(menu);
         }
     }

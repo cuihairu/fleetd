@@ -1,0 +1,20 @@
+test board::tests::seat_views_parse_worst_first_and_carry_tasks ... ok
+test menu::tests::menu_is_status_board_quit_only ... ok
+test menu::tests::board_row_is_the_flagship_board ... ok
+test menu::tests::menu_rows_for_extends_the_base_plan_with_seat_pairs ... ok
+test menu::tests::menu_rows_for_truncates_at_the_cap_with_a_note ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/tray/603a8120ddc7b7fa/out/tray-603a8120ddc7b7fa)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests fleetd_tray_lib
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

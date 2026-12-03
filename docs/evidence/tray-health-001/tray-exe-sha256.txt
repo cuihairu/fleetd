@@ -1,0 +1,1 @@
+5ae2951adf48c716ec7cb5ca0bee92d063f32c5620d9702a4b9c3facaf5a4ad2  target/x86_64-pc-windows-gnu/release/tray.exe

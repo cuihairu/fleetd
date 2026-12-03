@@ -530,6 +530,8 @@ pub fn heartbeat(c: &rusqlite::Connection, id: &str, seat: &str) -> Result<bool>
          WHERE id=?2 AND claimed_by=?3 AND status IN ('claimed','delivered')",
         rusqlite::params![now_secs(), id, seat],
     )?;
+    // The seat-local mirror stays alive on the same beat (TRAY-HEALTH-001).
+    crate::seatqueue::heartbeat(c, seat)?;
     Ok(rows == 1)
 }
 
@@ -567,6 +569,7 @@ pub fn reclaim_dead_seats(
         if !known_local.iter().any(|s| s == &seat) || live_seats.iter().any(|s| s == &seat) {
             continue;
         }
+        crate::seatqueue::finish_task(c, &id, "expired")?;
         let next = attempt + 1;
         if q::dead_letter(next) {
             c.execute(
@@ -606,6 +609,9 @@ pub fn mark_delivered(c: &rusqlite::Connection, id: &str, seat: &str) -> Result<
         rusqlite::params![id, seat, now_secs()],
     )?;
     bump_writes();
+    // Pull semantics (TRAY-HEALTH-001): the handoff IS the local pull — the
+    // seat now holds the task as `pending` until its first progress report.
+    crate::seatqueue::pull_pending(c, seat, id)?;
     Ok(())
 }
 
@@ -619,6 +625,7 @@ pub fn heartbeat_for_seat(c: &rusqlite::Connection, seat: &str) -> Result<usize>
          WHERE claimed_by=?2 AND status IN ('claimed','delivered')",
         rusqlite::params![now_secs(), seat],
     )?;
+    crate::seatqueue::heartbeat(c, seat)?;
     Ok(rows)
 }
 
@@ -651,6 +658,14 @@ pub fn requeue_after_failure(c: &rusqlite::Connection, id: &str, reason: &str) -
 /// claimed/delivered only — jobs already in review wait on the
 /// orchestrator, not a live seat). Returns (requeued_ids, dead_lettered).
 pub fn reclaim_stale(c: &rusqlite::Connection) -> Result<(Vec<String>, Vec<String>)> {
+    // TRAY-HEALTH-001: the eta-driven sweep goes first — per-task 2x eta
+    // horizon, tighter than the fixed backstop below for tasks whose seat
+    // advertised a short eta. Requeues land in the same (requeued, dead)
+    // lists so the caller's logging covers both sweeps.
+    let mut requeued = Vec::new();
+    let mut dead = Vec::new();
+    let (eta_requeued, _) = crate::seatqueue::expire_stale(c)?;
+    requeued.extend(eta_requeued);
     let now = now_secs();
     let stale: Vec<(String, i64)> = {
         let mut st = c.prepare(
@@ -666,9 +681,9 @@ pub fn reclaim_stale(c: &rusqlite::Connection) -> Result<(Vec<String>, Vec<Strin
             .collect::<std::result::Result<Vec<(String, i64)>, _>>()?;
         out
     };
-    let mut requeued = Vec::new();
-    let mut dead = Vec::new();
     for (id, attempt) in stale {
+        // The mirror row goes with the claim (the seat no longer holds it).
+        crate::seatqueue::finish_task(c, &id, "expired")?;
         let next = attempt + 1;
         if q::dead_letter(next) {
             c.execute(
@@ -769,6 +784,9 @@ pub fn request_done(
                 rusqlite::params![evidence, now_secs(), id],
             )?;
             bump_writes();
+            // The local mirror settles only here — report_done on the
+            // global queue is what "done" means for the seat's row too.
+            crate::seatqueue::finish_task(c, id, "done")?;
             Ok(DoneOutcome::DirectDone)
         }
         GateDecision::EnterReview => {
@@ -782,6 +800,9 @@ pub fn request_done(
                 rusqlite::params![evidence, now_secs(), id],
             )?;
             bump_writes();
+            // In review the seat no longer holds the work — the mirror
+            // leaves the active set (done lands when review passes).
+            crate::seatqueue::finish_task(c, id, "done")?;
             Ok(DoneOutcome::Review)
         }
         GateDecision::Reject => {
@@ -808,6 +829,7 @@ pub fn review(c: &rusqlite::Connection, id: &str, pass: bool, note: Option<&str>
              WHERE id=?3",
             rusqlite::params![now_secs(), note.unwrap_or("review passed"), id],
         )?;
+        crate::seatqueue::finish_task(c, id, "done")?;
     } else {
         let reason = note.unwrap_or("review failed");
         c.execute(
@@ -815,6 +837,7 @@ pub fn review(c: &rusqlite::Connection, id: &str, pass: bool, note: Option<&str>
              WHERE id=?3",
             rusqlite::params![now_secs(), reason, id],
         )?;
+        crate::seatqueue::finish_task(c, id, "expired")?;
     }
     bump_writes();
     Ok(())
@@ -834,6 +857,7 @@ pub fn fail(c: &rusqlite::Connection, id: &str, seat: &str, reason: &str) -> Res
          WHERE id=?3",
         rusqlite::params![now_secs(), reason, id],
     )?;
+    crate::seatqueue::finish_task(c, id, "expired")?;
     bump_writes();
     Ok(())
 }

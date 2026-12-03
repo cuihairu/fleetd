@@ -1,0 +1,27 @@
+
+running 21 tests
+test board::tests::board_lines_garbage_reads_as_disconnected ... ok
+test board::tests::board_lines_stall_marker_and_empty_hosts ... ok
+test board::tests::attach_command_local_remote_and_refuses_unsafe_names ... ok
+test board::tests::board_lines_renders_all_sections ... ok
+test board::tests::board_url_bare_root_no_params ... ok
+test board::tests::dashboard_conf_override_parses_and_rejects_junk ... ok
+test board::tests::flagship_comes_from_env_then_conf_then_loopback ... ok
+test board::tests::seat_detail_lines_carry_task_brief_evidence_and_capture ... ok
+test board::tests::seat_label_marks_level_stuck_idle_and_task ... ok
+test menu::tests::board_row_is_the_flagship_board ... ok
+test board::tests::seat_views_parse_worst_first_and_carry_tasks ... ok
+test menu::tests::menu_is_status_board_quit_only ... ok
+test menu::tests::menu_rows_for_extends_the_base_plan_with_seat_pairs ... ok
+test menu::tests::menu_rows_for_truncates_at_the_cap_with_a_note ... ok
+test tray::tests::all_frames_present_and_distinct ... ok
+test tray::tests::build_menu_renders_the_pure_plan ... ok
+test tray::tests::cadence_speeds_up_with_load_and_clamps ... ok
+test tray::tests::build_menu_with_seats_nests_detail_and_attach ... ok
+test tray::tests::socket_path_follows_the_programdata_rule ... ok
+test tray::tests::frames_are_wood_colored ... ok
+test tray::tests::status_json_contract_is_pinned ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+wine rc=0
