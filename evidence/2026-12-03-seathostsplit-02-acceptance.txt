@@ -1,0 +1,38 @@
+# SEAT-HOST-SPLIT-001 acceptance — 2026-12-03 (commits 8704e1d + 708cd5b, serve 0.1.0+g708cd5b)
+## fleetd status: SEATS + HOSTS sections
+[config] /home/cui/.fleetd/fleet.toml
+SEATS
+  BigWorld       idle       open:1    blocked:1   
+  Playsmith      idle       open:0    blocked:0   
+  SimpleGoServer idle       open:0    blocked:0   
+  aello          idle       open:0    blocked:0   
+HOSTS
+HOST          RUNNING      MAX     GATE      VIA
+coding              0        4     OPEN    local
+imac                0        6     OPEN     down
+dev                 0        2     OPEN     down
+work-runner         0        2     OPEN   direct
+cuihaitao           -        2 UNREACHABLE     down
+openclaw            0        2     OPEN   direct
+istoreos            0        1   PAUSED     down
+
+LEAST LOADED -> coding
+## /v1/fleet (seats face: machine filter + task enrichment)
+seats: 74
+with task: [('beacon', 'j1796223516beacon', 'delivered'), ('boundless', 'j1796252455boundless', 'delivered'), ('croupier', 'j1796212848croupier', 'review'), ('fleetd', 'j1796063141fleetd', 'review'), ('kode', 'j1796226252kode', 'delivered'), ('memex', 'j1796233436memex', 'delivered')]
+machine names in seats: NONE
+executors seen: ['tmux']
+## /v1/load (hosts-only face)
+hosts: ['coding', 'cuihaitao', 'dev', 'imac', 'istoreos', 'openclaw', 'work-runner']
+one row per host: True
+## /v1/queue raw head
+{"active":[{"attempt":1,"claimed_at":1796251043,"claimed_by":"fleetd","completed_at":null,"created_at":1796063141,"dedup_key":null,"evidence_path":"docs/evidence/iroh-007/acceptance.md","heartbeat_at"
+## board socket answer (flagship.sock line protocol)
+keys: ['dispatches', 'events', 'hosts', 'seats', 'status']
+hosts: [('coding', 'open'), ('cuihaitao', 'open'), ('dev', 'open'), ('imac', 'open'), ('istoreos', 'paused'), ('openclaw', 'open'), ('work-runner', 'open')]
+machine names in seats: NONE
+## production ledger post-migration
+schema_version|17
+seats rows|beacon,croupier,falcon
+## http face codes
+load:200 fleet:200 queue:200 routes:200 machines:200 
