@@ -12,5 +12,6 @@ pub mod oplog;
 pub mod queue;
 pub mod queue_snapshot;
 pub mod resources;
+pub mod seatqueue;
 pub mod toolenv;
 pub mod watch;
