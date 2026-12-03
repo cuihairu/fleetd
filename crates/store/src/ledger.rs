@@ -1435,10 +1435,18 @@ pub fn review_pass(c: &Connection, id: i64, evidence: &str) -> Result<()> {
         !evidence.trim().is_empty(),
         "evidence required: review pass without evidence is refused"
     );
-    c.execute(
-        "UPDATE dispatches SET state='done', evidence_path=?2 WHERE id=?1",
+    // GATE-STATE-RACE-001: the UPDATE re-checks the state the verdict was
+    // made on — a concurrent pass/reject (or a reopen) between the check
+    // and this write must surface as a conflict, not overwrite it.
+    let n = c.execute(
+        "UPDATE dispatches SET state='done', evidence_path=?2 WHERE id=?1 AND state='review'",
         rusqlite::params![id, evidence.trim()],
     )?;
+    if n == 0 {
+        anyhow::bail!(
+            "state conflict: dispatch {id} left review before the verdict landed; the stale pass is refused"
+        );
+    }
     Ok(())
 }
 
@@ -1458,15 +1466,26 @@ pub fn review_fail(c: &Connection, id: i64, reason: &str) -> Result<bool> {
         !reason.trim().is_empty(),
         "reason required: a rejection must say what failed"
     );
+    // GATE-STATE-RACE-001: the CAS write comes first — a row that left
+    // review between the check and this write (concurrent verdict, reopen)
+    // must surface as a conflict BEFORE any side effects. Seat read and
+    // event recording happen only after the UPDATE is confirmed applied;
+    // reject_count has already been incremented, so `rejects` is the new
+    // total from here on.
+    let n = c.execute(
+        "UPDATE dispatches SET state='review_failed', review_note=?2,
+         reject_count=reject_count+1, finished_at=NULL, outcome=NULL WHERE id=?1 AND state='review'",
+        rusqlite::params![id, reason.trim()],
+    )?;
+    if n == 0 {
+        anyhow::bail!(
+            "state conflict: dispatch {id} left review before the verdict landed; the stale rejection is refused"
+        );
+    }
     let (seat, rejects): (String, i64) = c.query_row(
         "SELECT seat, reject_count FROM dispatches WHERE id = ?1",
         rusqlite::params![id],
         |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    c.execute(
-        "UPDATE dispatches SET state='review_failed', review_note=?2,
-         reject_count=reject_count+1, finished_at=NULL, outcome=NULL WHERE id=?1",
-        rusqlite::params![id, reason.trim()],
     )?;
     record_event(
         c,
@@ -1475,7 +1494,7 @@ pub fn review_fail(c: &Connection, id: i64, reason: &str) -> Result<bool> {
         None,
         Some(&format!("dispatch {id} bounced: {}", reason.trim())),
     )?;
-    let escalated = rejects + 1 >= 2;
+    let escalated = rejects >= 2;
     if escalated {
         record_event(
             c,
@@ -1483,8 +1502,7 @@ pub fn review_fail(c: &Connection, id: i64, reason: &str) -> Result<bool> {
             "review_escalated",
             None,
             Some(&format!(
-                "dispatch {id} rejected {} times; orchestrator must intervene",
-                rejects + 1
+                "dispatch {id} rejected {rejects} times; orchestrator must intervene"
             )),
         )?;
     }
@@ -2587,6 +2605,43 @@ mod tests {
         // Unknown id.
         assert!(review_pass(&c, 9999, "/tmp/x").is_err());
         assert!(review_fail(&c, 9999, "nope").is_err());
+    }
+
+    #[test]
+    fn stale_pass_after_fail_is_refused_and_keeps_the_bounce() {
+        // GATE-STATE-RACE-001: pass and reject racing the same parked
+        // dispatch — the loser must be a conflict that leaves the winner's
+        // state, note and evidence untouched.
+        let c = mem();
+        let id = dispatch_in_review(&c, "kode", "kode-x-001");
+        review_fail(&c, id, "tests do not compile").unwrap();
+        assert!(review_pass(&c, id, "/tmp/late-pass.txt").is_err());
+        assert_eq!(dispatch_col(&c, id, "state"), "review_failed");
+        assert_eq!(dispatch_col(&c, id, "review_note"), "tests do not compile");
+        let evidence: Option<String> = c
+            .query_row(
+                "SELECT evidence_path FROM dispatches WHERE id=?1",
+                rusqlite::params![id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(evidence, None, "the losing pass wrote nothing");
+        assert_eq!(dispatch_col(&c, id, "CAST(reject_count AS TEXT)"), "1");
+    }
+
+    #[test]
+    fn stale_fail_after_pass_is_refused_without_events() {
+        // GATE-STATE-RACE-001: the rejection lost the race against a pass —
+        // refused, and no review_rejected/escalated event may fire on a
+        // verdict that never applied.
+        let c = mem();
+        let id = dispatch_in_review(&c, "kode", "kode-x-001");
+        review_pass(&c, id, "/tmp/fleetd-e2e/proof.txt").unwrap();
+        assert!(review_fail(&c, id, "late reject").is_err());
+        assert_eq!(dispatch_col(&c, id, "state"), "done");
+        assert_eq!(dispatch_col(&c, id, "CAST(reject_count AS TEXT)"), "0");
+        assert_eq!(event_count(&c, "review_rejected"), 0);
+        assert_eq!(event_count(&c, "review_escalated"), 0);
     }
 
     #[test]

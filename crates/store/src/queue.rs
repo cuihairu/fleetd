@@ -777,12 +777,22 @@ pub fn request_done(
     let spec = TaskSpec::from_task_text(&text);
     match gate(Verdict::Completed, &spec) {
         GateDecision::DirectDone => {
-            c.execute(
+            // GATE-STATE-RACE-001: the UPDATE re-checks the state this
+            // decision was made on. A heartbeat reclaim (or any closer)
+            // between the read above and this write must surface as a
+            // conflict, never overwrite the newer state.
+            let n = c.execute(
                 "UPDATE task_queue SET status='done', evidence_path=?1,
                      completed_at=?2, note='direct_done'
-                 WHERE id=?3",
+                 WHERE id=?3 AND status IN ('claimed','delivered')",
                 rusqlite::params![evidence, now_secs(), id],
             )?;
+            if n == 0 {
+                bail!(
+                    "state conflict: job {id} left {} before the done landed; the stale verdict is refused",
+                    row.status
+                );
+            }
             bump_writes();
             // The local mirror settles only here — report_done on the
             // global queue is what "done" means for the seat's row too.
@@ -793,12 +803,21 @@ pub fn request_done(
             // review_at feeds the stale-review reclaim sweep
             // (REVIEW-STALE-001); legacy rows have NULL and fall back to
             // claimed_at there.
-            c.execute(
+            // GATE-STATE-RACE-001: same CAS guard — a row reclaimed out
+            // from under this verdict must not be re-parked into review
+            // by a stale hand-off.
+            let n = c.execute(
                 "UPDATE task_queue SET status='review', evidence_path=?1,
                      review_at=?2
-                 WHERE id=?3",
+                 WHERE id=?3 AND status IN ('claimed','delivered')",
                 rusqlite::params![evidence, now_secs(), id],
             )?;
+            if n == 0 {
+                bail!(
+                    "state conflict: job {id} left {} before the review hand-off; the stale verdict is refused",
+                    row.status
+                );
+            }
             bump_writes();
             // In review the seat no longer holds the work — the mirror
             // leaves the active set (done lands when review passes).
@@ -824,19 +843,29 @@ pub fn review(c: &rusqlite::Connection, id: &str, pass: bool, note: Option<&str>
         if row.evidence_path.as_deref().unwrap_or("").trim().is_empty() {
             bail!("review pass requires evidence on the job (GATE-001)");
         }
-        c.execute(
+        // GATE-STATE-RACE-001: re-check 'review' in the UPDATE itself —
+        // the review-stale sweep may have requeued the row between the
+        // read above and this write; the stale pass must be a conflict,
+        // not a silent overwrite of the reclaim result.
+        let n = c.execute(
             "UPDATE task_queue SET status='done', completed_at=?1, note=?2
-             WHERE id=?3",
+             WHERE id=?3 AND status='review'",
             rusqlite::params![now_secs(), note.unwrap_or("review passed"), id],
         )?;
+        if n == 0 {
+            bail!("state conflict: job {id} left review before the verdict landed; the stale pass is refused");
+        }
         crate::seatqueue::finish_task(c, id, "done")?;
     } else {
         let reason = note.unwrap_or("review failed");
-        c.execute(
+        let n = c.execute(
             "UPDATE task_queue SET status='failed', completed_at=?1, note=?2
-             WHERE id=?3",
+             WHERE id=?3 AND status='review'",
             rusqlite::params![now_secs(), reason, id],
         )?;
+        if n == 0 {
+            bail!("state conflict: job {id} left review before the verdict landed; the stale rejection is refused");
+        }
         crate::seatqueue::finish_task(c, id, "expired")?;
     }
     bump_writes();
@@ -852,11 +881,22 @@ pub fn fail(c: &rusqlite::Connection, id: &str, seat: &str, reason: &str) -> Res
             row.claimed_by.as_deref().unwrap_or("-")
         );
     }
-    c.execute(
+    // GATE-STATE-RACE-001: ownership alone is not authority — a row
+    // parked in review belongs to the orchestrator's verdict, not the
+    // seat anymore (request_done keeps claimed_by through the hand-off).
+    // The guarded UPDATE refuses the stale failure instead of silently
+    // overwriting the parked verdict and its evidence.
+    let n = c.execute(
         "UPDATE task_queue SET status='failed', completed_at=?1, note=?2
-         WHERE id=?3",
+         WHERE id=?3 AND status IN ('claimed','delivered')",
         rusqlite::params![now_secs(), reason, id],
     )?;
+    if n == 0 {
+        bail!(
+            "state conflict: job {id} is in '{}' — past the seat's hands; the stale failure is refused",
+            row.status
+        );
+    }
     crate::seatqueue::finish_task(c, id, "expired")?;
     bump_writes();
     Ok(())
@@ -1504,6 +1544,96 @@ mod tests {
         request_done(&c, &id, "seat-x", "/ev").unwrap();
         review(&c, &id, false, Some("broken")).unwrap();
         assert_eq!(get_row(&c, &id).unwrap().status, "failed");
+    }
+
+    #[test]
+    fn stale_review_pass_after_reclaim_is_a_conflict() {
+        // GATE-STATE-RACE-001: the review-stale sweep requeues a parked
+        // verdict; the orchestrator's pass that raced the sweep must be
+        // refused — the reclaim result (queued, attempt bumped) stands
+        // instead of being overwritten to done.
+        let c = mem_db();
+        let path = mk_task("# t\nacceptance: adversarial\n");
+        let id = submit(&c, path.to_str().unwrap(), "r", 5, true).unwrap();
+        claim_next(&c, "seat-x").unwrap().unwrap();
+        request_done(&c, &id, "seat-x", "/path/ev.md").unwrap();
+        assert_eq!(get_row(&c, &id).unwrap().status, "review");
+        c.execute(
+            "UPDATE task_queue SET review_at=?1 WHERE id=?2",
+            rusqlite::params![now_secs() - q::REVIEW_STALE_SECS - 5, id],
+        )
+        .unwrap();
+        let (requeued, dead) = reclaim_stale(&c).unwrap();
+        assert_eq!(requeued, vec![id.clone()]);
+        assert!(dead.is_empty());
+        assert_eq!(get_row(&c, &id).unwrap().status, "queued");
+        // The stale pass lands after the reclaim: refused, nothing written.
+        let err = review(&c, &id, true, Some("late pass")).unwrap_err();
+        assert!(err.to_string().contains("not awaiting review"), "{err}");
+        let row = get_row(&c, &id).unwrap();
+        assert_eq!(row.status, "queued", "the reclaim result stands");
+        assert_eq!(row.completed_at, None, "the stale pass wrote nothing");
+    }
+
+    #[test]
+    fn review_verdicts_are_single_winner() {
+        // GATE-STATE-RACE-001: pass and reject racing the same parked row —
+        // only the first verdict applies; the second is refused and the
+        // row keeps the winner's state.
+        let c = mem_db();
+        let path = mk_task("# t\nacceptance: adversarial\n");
+        let id = submit(&c, path.to_str().unwrap(), "r", 5, true).unwrap();
+        claim_next(&c, "seat-x").unwrap().unwrap();
+        request_done(&c, &id, "seat-x", "/path/ev.md").unwrap();
+        review(&c, &id, true, Some("pass")).unwrap();
+        let err = review(&c, &id, false, Some("late reject")).unwrap_err();
+        assert!(err.to_string().contains("not awaiting review"), "{err}");
+        let row = get_row(&c, &id).unwrap();
+        assert_eq!(row.status, "done");
+        assert_eq!(row.note.as_deref(), Some("pass"));
+    }
+
+    #[test]
+    fn seat_fail_cannot_kill_a_parked_review() {
+        // GATE-STATE-RACE-001: fail() checks ownership only, and the row
+        // keeps claimed_by through the review hand-off — without a state
+        // guard the seat's stale failure silently overwrites the parked
+        // verdict and its evidence.
+        let c = mem_db();
+        let path = mk_task("# t\nacceptance: adversarial\n");
+        let id = submit(&c, path.to_str().unwrap(), "r", 5, true).unwrap();
+        claim_next(&c, "seat-x").unwrap().unwrap();
+        request_done(&c, &id, "seat-x", "/path/ev.md").unwrap();
+        assert_eq!(get_row(&c, &id).unwrap().status, "review");
+        let err = fail(&c, &id, "seat-x", "changed my mind").unwrap_err();
+        assert!(err.to_string().contains("state conflict"), "{err}");
+        let row = get_row(&c, &id).unwrap();
+        assert_eq!(row.status, "review", "the parked verdict stands");
+        assert_eq!(row.evidence_path.as_deref(), Some("/path/ev.md"));
+        assert_eq!(row.completed_at, None);
+    }
+
+    #[test]
+    fn stale_done_after_reclaim_is_a_conflict() {
+        // GATE-STATE-RACE-001: the seat's done races a heartbeat reclaim —
+        // the row is already requeued (attempt bumped); the stale done is
+        // refused and the reclaim result preserved.
+        let c = mem_db();
+        let path = mk_task("# t\nacceptance: self-check\n");
+        let id = submit(&c, path.to_str().unwrap(), "r", 5, true).unwrap();
+        claim_next(&c, "seat-x").unwrap().unwrap();
+        c.execute(
+            "UPDATE task_queue SET heartbeat_at=?1 WHERE id=?2",
+            rusqlite::params![now_secs() - q::RECLAIM_TIMEOUT_SECS - 5, id],
+        )
+        .unwrap();
+        let (requeued, dead) = reclaim_stale(&c).unwrap();
+        assert_eq!(requeued, vec![id.clone()]);
+        assert!(request_done(&c, &id, "seat-x", "/path/ev.md").is_err());
+        let row = get_row(&c, &id).unwrap();
+        assert_eq!(row.status, "queued", "the reclaim result stands");
+        assert_eq!(row.evidence_path, None);
+        assert_eq!(row.completed_at, None);
     }
 
     #[test]
