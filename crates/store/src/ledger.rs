@@ -851,10 +851,14 @@ pub fn executor_map(c: &Connection) -> Result<std::collections::HashMap<String, 
 
 /// In-flight dispatch for a seat (tag + baseline), if any.
 pub fn inflight(c: &Connection, seat: &str) -> Result<Option<(i64, String, Option<String>)>> {
+    // id DESC as the tiebreak: two rows can share one fired_at second
+    // (a review_failed reopen and a fresh dispatch in the same second),
+    // and without it the newest row wins only by insertion luck — the
+    // stop event then closed the OLD row and left the new one active.
     let mut st = c.prepare(
         "SELECT id, tag, baseline_head FROM dispatches
          WHERE seat=?1 AND finished_at IS NULL
-         ORDER BY fired_at DESC LIMIT 1",
+         ORDER BY fired_at DESC, id DESC LIMIT 1",
     )?;
     let row = st
         .query_row(rusqlite::params![seat], |r| {
@@ -1599,6 +1603,48 @@ mod tests {
         )
         .unwrap();
         c
+    }
+
+    #[test]
+    fn stop_closes_the_newest_row_when_two_inflight_share_one_second() {
+        // GATE-001-INFLIGHT: a review_failed reopen and a fresh dispatch can
+        // both be open with the same fired_at second. The tiebreak must be
+        // id DESC — a stop event then closes the NEWEST row and leaves the
+        // older one open, never the reverse.
+        let c = mem();
+        for (tag, fired) in [("reopened-old", 1000), ("fresh-new", 1000)] {
+            c.execute(
+                "INSERT INTO dispatches(seat,tag,fired_at,baseline_head,state) VALUES('kode',?1,?2,'aaa','active')",
+                rusqlite::params![tag, fired],
+            )
+            .unwrap();
+        }
+        let (picked, tag, _) = inflight(&c, "kode").unwrap().expect("two rows in flight");
+        assert_eq!(tag, "fresh-new", "inflight() must pick the newest id on a tie");
+        let v = ingest(
+            &c,
+            &SeatEvent {
+                seat: "kode".into(),
+                head: Some("bbb".into()),
+                open: Some(0),
+                blocked: Some(0),
+                dirty: Some(0),
+                kind: "stop".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(v, Verdict::Completed);
+        let (closed_tag, open_tag): (Option<String>, Option<String>) = c
+            .query_row(
+                "SELECT
+                    (SELECT tag FROM dispatches WHERE id=?1),
+                    (SELECT tag FROM dispatches WHERE finished_at IS NULL)",
+                rusqlite::params![picked],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(closed_tag.as_deref(), Some("fresh-new"), "stop closed the newest row");
+        assert_eq!(open_tag.as_deref(), Some("reopened-old"), "the older row stays open");
     }
 
     #[test]
