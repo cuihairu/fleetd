@@ -217,7 +217,7 @@ fn check_one(c: &Connection, row: &ReviewRow, opts: &Options) -> Result<Outcome>
         ));
     }
     let ws = opts.workspaces.join(&row.seat);
-    let (text, source) = task_text(&ws, row);
+    let (text, source) = task_text(c, &ws, row);
     let Some(text) = text else {
         return Ok(outcome(
             Verdict::Skipped,
@@ -808,9 +808,21 @@ fn char_boundary(text: &str, at: usize) -> usize {
 /// file, the file AS IT WAS at the dispatch baseline when it is tracked in
 /// the seat workspace (a seat editing the task book after the fact cannot
 /// rewrite its own verify block), else the file on disk.
-fn task_text(ws: &Path, row: &ReviewRow) -> (Option<String>, &'static str) {
+fn task_text(c: &Connection, ws: &Path, row: &ReviewRow) -> (Option<String>, &'static str) {
     if ledger::tag_is_inline(&row.tag) {
         return (Some(row.tag.clone()), "inline tag");
+    }
+    // GATE-QUEUE-E2E-001: a queue brief is its own dispatch-time snapshot —
+    // task_brief is written once at submit and the flow never edits it, so
+    // the checker trusts it over any on-disk file (a queue path lives
+    // outside the workspace and can never resolve at a git baseline).
+    if let Some(job) = store::queue::id_from_gate_tag(&row.tag) {
+        if let Ok(qrow) = store::queue::get_row(c, &job) {
+            let body = store::queue::task_body(&qrow);
+            if !body.trim().is_empty() {
+                return (Some(body), "queue brief (submitted)");
+            }
+        }
     }
     if let (Some(base), Some(rel)) = (row.baseline_head.as_deref(), file_tag_rel(&row.tag, ws)) {
         if is_hex(base, 4) {
@@ -1531,6 +1543,64 @@ mod tests {
             assert_eq!(o.verdict, Verdict::Passed, "{}", o.detail);
             let log = std::fs::read_to_string(o.log.unwrap()).unwrap();
             assert!(log.contains("task text: task file at baseline"), "{log}");
+        }
+
+        #[test]
+        fn queue_brief_is_the_trusted_task_text_and_a_pass_closes_the_job() {
+            // GATE-QUEUE-E2E-001: the dispatcher dispatches
+            // <home>/.fleetd/queue/<job>.md and the row carries the brief
+            // written once at submit — the checker trusts that snapshot (a
+            // queue path can never resolve at a git baseline, and the
+            // on-disk fallback is untrusted by GATE-SPEC-SNAPSHOT-001), and
+            // its pass closes the queue job with the same evidence.
+            let f = Fixture::new("queuebrief");
+            f.c.execute_batch(store::queue::ddl()).unwrap();
+            let qfile = f.root.join(".fleetd/queue").join("j1.md");
+            f.c
+                .execute(
+                    "INSERT INTO task_queue (id, repo, task_file, status, created_at, task_brief)
+                     VALUES ('j1', 'r', ?1, 'delivered', 1, ?2)",
+                    rusqlite::params![qfile.to_str().unwrap(), "do the thing\nverify: true\n"],
+                )
+                .unwrap();
+            let id = f.dispatch(qfile.to_str().unwrap());
+            // No file on disk at all — only the submit-time snapshot exists.
+            let head = f.commit(&[("work.txt", b"w\n")]);
+            f.push();
+            f.stop(&head, 0);
+            assert_eq!(f.row(id).0, "review");
+            let o = auto_tick(&f.c, Some(id), &f.opts())
+                .unwrap()
+                .outcomes
+                .pop()
+                .unwrap();
+            assert_eq!(o.verdict, Verdict::Passed, "{}", o.detail);
+            let log = std::fs::read_to_string(o.log.unwrap()).unwrap();
+            assert!(log.contains("task text: queue brief (submitted)"), "{log}");
+            // The gate pass mirrored onto the queue row: same evidence as
+            // the dispatch's, note carrying the dispatch (= attempt) id.
+            let dev: String = f
+                .c
+                .query_row(
+                    "SELECT evidence_path FROM dispatches WHERE id=?1",
+                    rusqlite::params![id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let (qst, qev, note): (String, Option<String>, Option<String>) = f
+                .c
+                .query_row(
+                    "SELECT status, evidence_path, note FROM task_queue WHERE id='j1'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(qst, "done");
+            assert_eq!(qev.as_deref(), Some(dev.as_str()));
+            assert!(
+                note.unwrap_or_default().contains(&format!("dispatch {id}")),
+                "note lost the dispatch id"
+            );
         }
 
         #[test]

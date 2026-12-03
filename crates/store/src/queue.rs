@@ -952,6 +952,49 @@ pub fn request_done(
     }
 }
 
+/// DISPATCH→GATE linkage (GATE-QUEUE-E2E-001): the queue's dispatch writes
+/// the brief to `<fleetd-home>/queue/<id>.md` and dispatches exactly that
+/// path as the tag — a gate verdict on such a tag maps back to its job id.
+/// Structural match (a `queue` dir inside a `.fleetd` dir) so scratch-home
+/// rigs resolve the same way the real one does.
+pub fn id_from_gate_tag(tag: &str) -> Option<String> {
+    let p = std::path::Path::new(tag.trim());
+    let parent = p.parent()?;
+    if parent.file_name().and_then(|n| n.to_str()) != Some("queue") {
+        return None;
+    }
+    if parent.parent()?.file_name().and_then(|n| n.to_str()) != Some(".fleetd") {
+        return None;
+    }
+    let name = p.file_name()?.to_str()?;
+    let id = name.strip_suffix(".md")?;
+    (!id.is_empty()).then(|| id.to_string())
+}
+
+/// The gate pass mirrors onto the queue row (GATE-QUEUE-E2E-001): the
+/// checker's pass on the dispatch closes the job — evidence = the gate's
+/// own reference, note carries the dispatch id so the attempt stays
+/// traceable. Claimed/delivered rows only: rows handed to the queue's own
+/// review flow (status='review') belong to `review()`, and a settled row
+/// is nobody's to close twice.
+pub fn gate_pass(c: &rusqlite::Connection, id: &str, dispatch_id: i64, evidence: &str) -> Result<()> {
+    let n = c.execute(
+        "UPDATE task_queue SET status='done', evidence_path=?1, completed_at=?2,
+             note=?3 WHERE id=?4 AND status IN ('claimed','delivered')",
+        rusqlite::params![
+            evidence,
+            now_secs(),
+            format!("gate pass (dispatch {dispatch_id})"),
+            id
+        ],
+    )?;
+    if n > 0 {
+        bump_writes();
+        crate::seatqueue::finish_task(c, id, "done")?;
+    }
+    Ok(())
+}
+
 /// The orchestrator's review face: pass a job (evidence required — the
 /// safe gate again) or fail it back to failed.
 pub fn review(c: &rusqlite::Connection, id: &str, pass: bool, note: Option<&str>) -> Result<()> {

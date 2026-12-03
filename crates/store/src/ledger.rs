@@ -1571,7 +1571,28 @@ pub fn review_pass(c: &Connection, id: i64, evidence: &str) -> Result<()> {
             "state conflict: dispatch {id} left review before the verdict landed; the stale pass is refused"
         );
     }
+    // GATE-QUEUE-E2E-001: a queue-dispatched job's gate pass IS the job's
+    // done — the queue row closes with the same evidence, the note keeps
+    // the dispatch id traceable. Best effort: the dispatch verdict stands
+    // even if the mirror hits a snag (it is reported, never swallowed).
+    if let Ok(tag) = dispatch_tag(c, id) {
+        if let Some(job) = crate::queue::id_from_gate_tag(&tag) {
+            if let Err(e) = crate::queue::gate_pass(c, &job, id, evidence.trim()) {
+                eprintln!("queue gate-sync: job {job} not closed ({e:#})");
+            }
+        }
+    }
     Ok(())
+}
+
+/// The dispatch row's tag (the task file path a queue dispatch rode in on).
+fn dispatch_tag(c: &Connection, id: i64) -> Result<String> {
+    c.query_row(
+        "SELECT tag FROM dispatches WHERE id=?1",
+        [id],
+        |r| r.get(0),
+    )
+    .context(format!("no such dispatch {id}"))
 }
 
 /// Fail a review: bounce the dispatch back to the seat — state becomes
@@ -1629,6 +1650,21 @@ pub fn review_fail(c: &Connection, id: i64, reason: &str) -> Result<bool> {
                 "dispatch {id} rejected {rejects} times; orchestrator must intervene"
             )),
         )?;
+    }
+    // GATE-QUEUE-E2E-001: the bounce shows on the queue row too — status
+    // stays claimed/delivered (the seat keeps the work; the reopened
+    // dispatch re-classifies on the seat's next stop), the note says why.
+    if let Ok(tag) = dispatch_tag(c, id) {
+        if let Some(job) = crate::queue::id_from_gate_tag(&tag) {
+            let _ = c.execute(
+                "UPDATE task_queue SET note=?2 WHERE id=?1
+                 AND status IN ('claimed','delivered')",
+                rusqlite::params![
+                    job,
+                    format!("gate bounce (dispatch {id}, reject {rejects}): {}", reason.trim())
+                ],
+            );
+        }
     }
     Ok(escalated)
 }
@@ -1994,6 +2030,121 @@ mod tests {
             .unwrap();
         assert!(finished.is_some(), "the attempt closed");
         assert_eq!(reviews, 1, "the gate ran once, not once per replay");
+    }
+
+    #[test]
+    fn a_gate_pass_closes_the_queue_job_with_the_evidence() {
+        let c = mem();
+        // A queue-dispatched job: row delivered, dispatch tag = the queue
+        // brief path (structural: any .fleetd/queue dir resolves).
+        let tag = "/tmp/rig-home/.fleetd/queue/q7.md".to_string();
+        c.execute_batch(crate::queue::ddl()).unwrap();
+        c.execute_batch(crate::seatqueue::ddl()).unwrap();
+        c.execute(
+            "INSERT INTO task_queue (id, repo, task_file, priority, preemptible,
+                status, claimed_by, claimed_at, attempt, created_at, source, requires)
+             VALUES ('q7', 'fleetd', 'orig.md', 5, 1, 'delivered', 'kode', 1, 1, 1, 'user', '[]')",
+            [],
+        )
+        .unwrap();
+        let id = record_dispatch(&c, "kode", &tag, Some("aaa")).unwrap();
+        ingest(
+            &c,
+            &SeatEvent {
+                seat: "kode".into(),
+                head: Some("bbb".into()),
+                open: Some(0),
+                blocked: Some(0),
+                dirty: Some(0),
+                kind: "stop".into(),
+                attempt: Some(id),
+            },
+        )
+        .unwrap();
+        let ev = std::env::temp_dir().join("gate-sync-evidence.txt");
+        std::fs::write(&ev, b"verify log").unwrap();
+        let evidence = ev.display().to_string();
+        review_pass(&c, id, &evidence).unwrap();
+        let (status, ev_path, note): (String, String, String) = c
+            .query_row(
+                "SELECT status, evidence_path, note FROM task_queue WHERE id='q7'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(status, "done", "the gate pass is the job's done");
+        assert_eq!(ev_path, evidence, "the same evidence rides");
+        assert!(note.contains(&format!("dispatch {id}")), "{note}");
+        let _ = std::fs::remove_file(&ev);
+    }
+
+    #[test]
+    fn a_gate_bounce_marks_the_note_but_keeps_the_work() {
+        let c = mem();
+        let tag = "/tmp/rig-home/.fleetd/queue/q8.md".to_string();
+        c.execute_batch(crate::queue::ddl()).unwrap();
+        c.execute_batch(crate::seatqueue::ddl()).unwrap();
+        c.execute(
+            "INSERT INTO task_queue (id, repo, task_file, priority, preemptible,
+                status, claimed_by, claimed_at, attempt, created_at, source, requires)
+             VALUES ('q8', 'fleetd', 'orig.md', 5, 1, 'delivered', 'kode', 1, 1, 1, 'user', '[]')",
+            [],
+        )
+        .unwrap();
+        let id = record_dispatch(&c, "kode", &tag, Some("aaa")).unwrap();
+        ingest(
+            &c,
+            &SeatEvent {
+                seat: "kode".into(),
+                head: Some("bbb".into()),
+                open: Some(0),
+                blocked: Some(0),
+                dirty: Some(0),
+                kind: "stop".into(),
+                attempt: Some(id),
+            },
+        )
+        .unwrap();
+        review_fail(&c, id, "verify: red").unwrap();
+        let (status, note): (String, Option<String>) = c
+            .query_row(
+                "SELECT status, note FROM task_queue WHERE id='q8'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(status, "delivered", "the seat keeps the work");
+        let note = note.unwrap_or_default();
+        assert!(note.contains("gate bounce"), "the bounce is visible: {note}");
+    }
+
+    #[test]
+    fn a_gate_pass_without_a_queue_tag_touches_no_queue_row() {
+        let c = mem();
+        c.execute_batch(crate::queue::ddl()).unwrap();
+        let id = record_dispatch(&c, "kode", "plain-tag", Some("aaa")).unwrap();
+        ingest(
+            &c,
+            &SeatEvent {
+                seat: "kode".into(),
+                head: Some("bbb".into()),
+                open: Some(0),
+                blocked: Some(0),
+                dirty: Some(0),
+                kind: "stop".into(),
+                attempt: Some(id),
+            },
+        )
+        .unwrap();
+        let ev = std::env::temp_dir().join("gate-sync-evidence2.txt");
+        std::fs::write(&ev, b"log").unwrap();
+        // No task_queue rows exist; the pass must go through untouched.
+        review_pass(&c, id, &ev.display().to_string()).unwrap();
+        let n: i64 = c
+            .query_row("SELECT COUNT(*) FROM task_queue", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+        let _ = std::fs::remove_file(&ev);
     }
 
     #[test]
