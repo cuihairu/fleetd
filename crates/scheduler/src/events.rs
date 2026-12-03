@@ -725,6 +725,62 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
                 }
             }
         }
+        // Queue dispatch (SEAT-DISPATCH-MCP-001, 2026-12-03 user order): the
+        // write face for tray/dashboard dispatch buttons and hub agents —
+        // the same submit the MCP fleet_dispatch tool and the CLI run.
+        // Loopback gate (strict, same as /v1/review). Body:
+        // {repo, task, priority?, source?} → {"ok":true,"id":...}.
+        Some("POST") if request_line.contains("/v1/dispatch") => {
+            if !loopback_peer(stream) {
+                (403, r#"{"error":"loopback only"}"#.to_string())
+            } else {
+                match serde_json::from_str::<serde_json::Value>(&body) {
+                    Err(_) => (400, r#"{"error":"invalid json body"}"#.to_string()),
+                    Ok(v) => {
+                        let repo = v.get("repo").and_then(|x| x.as_str()).unwrap_or("");
+                        let task = v.get("task").and_then(|x| x.as_str()).unwrap_or("");
+                        if repo.is_empty() || task.is_empty() {
+                            (400, r#"{"error":"repo and task required"}"#.to_string())
+                        } else {
+                            let result = (|| -> anyhow::Result<String> {
+                                let c = store::ledger::open().map_err(|e| anyhow::anyhow!("{e}"))?;
+                                if store::ledger::is_disabled(&c, repo)? {
+                                    anyhow::bail!("{repo} is GATED — fleetd seat enable {repo} first");
+                                }
+                                let priority =
+                                    v.get("priority").and_then(|x| x.as_i64()).unwrap_or(2);
+                                let source = v
+                                    .get("source")
+                                    .and_then(|x| x.as_str())
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or("http");
+                                Ok(store::queue::submit_with(
+                                    &c,
+                                    store::queue::SubmitOpts {
+                                        task_file: "inline://http-dispatch",
+                                        repo,
+                                        priority,
+                                        preemptible: false,
+                                        source,
+                                        kind: None,
+                                        dedup_key: None,
+                                        body: Some(task),
+                                        note: None,
+                                    },
+                                )?)
+                            })();
+                            match result {
+                                Ok(id) => (
+                                    200,
+                                    format!(r#"{{"ok":true,"id":"{id}","repo":"{repo}"}}"#),
+                                ),
+                                Err(e) => (400, format!(r#"{{"error":"{}"}}"#, e)),
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // Presence face (FLEETD-PRESENCE-001): the reconciled liveness of
         // every tmux seat, as written by the 60 s presence watch. Loopback
         // gate only (same as /v1/status; no --public face was chartered).
