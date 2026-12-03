@@ -5,8 +5,10 @@
 //! `#[tool_handler(router=...)]` + `#[tool_router(router=tool_router)]` + `#[tool(...)]`
 //! with `Json<T>` parameters and plain `String` returns.
 //! Read-mostly surface: agents inspect dispatch status, seats, job stats; job
-//! registration replaces hand-editing crontab. Task dispatching stays with the
-//! control plane — agents never fire tasks at each other.
+//! registration replaces hand-editing crontab. Dispatch is now one honest
+//! write face — `fleet_dispatch` submits into task_queue (SEAT-DISPATCH-MCP-001,
+//! 2026-12-03 user order: agents dispatch via MCP, never tmux send-keys);
+//! pkgmgr source switching rides the same rule (`pkgmgr_set_source`).
 //!
 //! Run with `fleetd mcp` (stdio transport); register with:
 //!   claude mcp add fleetd -- /home/cui/workspaces/fleetd/target/release/fleetd mcp
@@ -687,6 +689,98 @@ impl FleetMcp {
         }
     }
 
+    /// Dispatch a natural-language task into the task queue (SEAT-DISPATCH-MCP-001,
+    /// 2026-12-03 user order: agents dispatch via MCP, not tmux send-keys).
+    /// The row lands like any user-source submit; the dispatcher assigns it to
+    /// the repo's seat, the seat claims it and reports via queue heartbeat/done.
+    #[tool(
+        name = "fleet_dispatch",
+        description = "Dispatch a natural-language task into the task queue (task_queue) for a repo/seat. The dispatcher assigns it; the seat sees the [fleetd-job] id and reports via queue heartbeat/done. Params: repo, task, priority (0 highest..9 lowest, default 2), source (default mcp). Gated seats are refused."
+    )]
+    pub async fn fleet_dispatch(&self, Parameters(q): Parameters<DispatchQuery>) -> String {
+        exec_face_text(move || {
+            let c = open_ledger().map_err(|e| anyhow::anyhow!("{}", ledger_error_text(&e)))?;
+            if store::ledger::is_disabled(&c, &q.repo)
+                .unwrap_or(false)
+            {
+                anyhow::bail!(
+                    "{} is GATED — fleetd seat enable {} first",
+                    q.repo,
+                    q.repo
+                );
+            }
+            let id = store::queue::submit_with(
+                &c,
+                store::queue::SubmitOpts {
+                    task_file: "inline://mcp-dispatch",
+                    repo: &q.repo,
+                    priority: q.priority.unwrap_or(2),
+                    preemptible: false,
+                    source: q.source.as_deref().unwrap_or("mcp"),
+                    kind: None,
+                    dedup_key: None,
+                    body: Some(&q.task),
+                    note: None,
+                },
+            )
+            .map_err(|e| anyhow::anyhow!("submit failed: {e}"))?;
+            Ok(format!(
+                "queued {id} (repo {}, pri {}) — the seat claims it via queue claim; \
+                 track with fleet_queue_list, finish with queue heartbeat/done",
+                q.repo,
+                q.priority.unwrap_or(2)
+            ))
+        })
+    }
+
+    /// pkgmgr set-source over MCP (SEAT-DISPATCH-MCP-001 缺面): same
+    /// backup → apply → verify-read-back face as the CLI, over the hostexec
+    /// transport. Switch or --restore; the verified post-state comes back.
+    #[tool(
+        name = "pkgmgr_set_source",
+        description = "Switch a package manager's source on a fleet host to a built-in mirror (backup + apply + verify via read-back), or restore=true to roll back from the pre-change backup. Same face as `fleetd pkgmgr set-source`. Params: host, mgr, mirror (catalog name like npmmirror; required unless restore), restore."
+    )]
+    pub async fn pkgmgr_set_source(&self, Parameters(q): Parameters<SetSourceQuery>) -> String {
+        exec_face_text(move || {
+            let cfg = FleetConfig::load(None)?;
+            let host = fleetd_core::hostexec::resolve(&cfg, &q.host)?;
+            let os = host.os.clone();
+            let run = |cmd: &str| -> Result<String, String> {
+                let out = fleetd_core::hostexec::run_checked(
+                    &host,
+                    cmd,
+                    fleetd_core::hostexec::DEFAULT_TIMEOUT_SECS,
+                )
+                .map_err(|e| e.to_string())?;
+                let exit = out
+                    .exit_code
+                    .map(|c| c as i64)
+                    .unwrap_or(if out.timed_out { 124 } else { 1 });
+                if exit != 0 {
+                    return Err(format!(
+                        "exit {exit}: {}\n--- stderr ---\n{}",
+                        out.stdout, out.stderr
+                    ));
+                }
+                Ok(out.stdout)
+            };
+            let summary = if q.restore {
+                pkgmgr::setsource::apply_restore(&os, &q.mgr, run)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?
+            } else {
+                let mirror = q.mirror.as_deref().ok_or_else(|| {
+                    anyhow::anyhow!("mirror is required unless restore=true")
+                })?;
+                pkgmgr::setsource::apply_set_source(&os, &q.mgr, mirror, run)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?
+            };
+            let _ = open_ledger().and_then(|c| {
+                store::oplog::record(&c, &host.name, "pkgmgr_set_source", &q.mgr, &summary, 0, 0)
+            });
+            Ok(summary)
+        })
+    }
+
     /// Run statistics for one job (or all jobs).
     #[tool(
         name = "job_stats",
@@ -999,6 +1093,38 @@ fn cap_text(s: &str) -> (String, bool) {
         s.len()
     ));
     (head, true)
+}
+
+/// Queue dispatch over MCP (SEAT-DISPATCH-MCP-001, 2026-12-03 user order:
+/// agents dispatch through this face instead of tmux send-keys).
+#[derive(Deserialize, serde::Serialize, rmcp::schemars::JsonSchema)]
+pub struct DispatchQuery {
+    /// Repo/seat the task targets (seat == repo name in the fleet convention).
+    pub repo: String,
+    /// Natural-language task body; the seat reads it verbatim as its brief.
+    pub task: String,
+    /// 0 (highest) .. 9 (lowest); default 2 (the user-source default).
+    #[serde(default)]
+    pub priority: Option<i64>,
+    /// Row source tag (default "mcp").
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+/// pkgmgr set-source over MCP (SEAT-DISPATCH-MCP-001 缺面补齐): the same
+/// backup → apply → verify(-read-back) face as `fleetd pkgmgr set-source`.
+#[derive(Deserialize, serde::Serialize, rmcp::schemars::JsonSchema)]
+pub struct SetSourceQuery {
+    /// Registered host name (fleetd host hosts lists them; "local" runs direct).
+    pub host: String,
+    /// Package manager (npm/pip/cargo/winget/scoop/... as pkgmgr detect reports).
+    pub mgr: String,
+    /// Built-in mirror name to switch to (e.g. npmmirror, tsinghua); omit with restore=true.
+    #[serde(default)]
+    pub mirror: Option<String>,
+    /// Restore from the pre-change backup instead of switching.
+    #[serde(default)]
+    pub restore: bool,
 }
 
 /// Argument structs for the host execution tools.

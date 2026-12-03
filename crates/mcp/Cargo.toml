@@ -12,6 +12,8 @@ fleetd-core = { path = "../core" }
 register = { path = "../register" }
 # iroh_exec tool (IROH-002): the exec channel's dial face lives in scheduler::iroh_face
 scheduler = { path = "../scheduler" }
+# pkgmgr_set_source tool (SEAT-DISPATCH-MCP-001): the backup/apply/verify faces
+pkgmgr = { path = "../pkgmgr" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
