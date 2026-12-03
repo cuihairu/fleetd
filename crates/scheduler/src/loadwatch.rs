@@ -159,11 +159,15 @@ pub fn record_and_gate(
 ) -> Result<GateState> {
     let now = now_secs();
     let prev = loadsample::latest(c, host)?.map(|(_, g)| g);
+    // Load enough history for the sparse-cadence recovery fallback: it needs
+    // the closest sample BEFORE the sustain window, so the fetch window must
+    // cover at least one extra sampling interval. (imac samples every ~315s;
+    // a 180s+120s window yields a single sample and the fallback starves.)
     let window = gcfg
         .recover_sustain_secs
         .max(gcfg.cpu_sustain_secs)
         .max(gcfg.sample_max_age_secs)
-        + 120;
+        + 600;
     let mut hist = loadsample::recent(c, host, window, now)?;
     hist.sort_by_key(|s| s.sampled_at);
     let prev_sample = hist.last().cloned();
