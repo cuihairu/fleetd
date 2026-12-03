@@ -1,0 +1,24 @@
+# scratch serve :3797, FLEETD_DB=/tmp/sse-home (torn down after capture)
+
+## sse tail burst + live increment + pings (curl -sN --max-time 5, appended mid-stream)
+11 data: events; includes:
+data: --- turn 1 (2026-12-04 04:00:00) resume=fresh ---
+data: » fire task one
+data: ◆ did the thing
+data: ■ result success dur=1200ms
+data: ◆ live line appended during the stream
+data: : ping  (x many)
+
+## unknown seat (executor defaults tmux)
+data: seat no-such-seat-xyz runs on the tmux executor - no stream channel (read-only board: attach via tmux)
+
+## tmux-executor seat row (kode)
+data: seat kode runs on the tmux executor - no stream channel (read-only board: attach via tmux)
+
+## charset gate
+/v1/seats/foo%2Fbar/stream -> {"error":"bad seat"}
+/v1/seats/foo.bar/stream   -> {"error":"bad seat"}
+/v1/seats/../etc/stream    -> curl normalizes to /etc/stream -> {"error":"not found"}
+
+## board bundle (curl / | grep -a -c 'SeatStreamView\|/v1/seats/')
+2
