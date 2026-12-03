@@ -1,0 +1,29 @@
+单B 接口面收口 acceptance — 2026-12-03
+HEAD at deploy: aff2a14 (built a686712 + comment-only fix; binary delta: comment only)
+
+1) MCP 派单闭环 (88daec3, scratch DB live-fire, prior session):
+   dispatch → review_list → review_decide pass(evidence) → done + GATED refusal; pkgmgr_set_source npm↔npmmirror read-back idempotent. Commits 88daec3, b1f63b7 pushed.
+
+2) clap front door (a686712/aff2a14):
+   - fleetd --help / seat --help / review pass (missing --evidence) live UX verified
+     (command list + "the following required arguments were not provided").
+   - cargo test -p fleetd cli:: → 3 passed (routes_table / parses_each_subcommand_shape
+     / missing_required_args_are_clean_errors).
+   - FLEETD_CONFIG + --config both resolve; missing file = clean error either way.
+   - i18n gate: OK (aff2a14 fixes the one CJK comment a686712 leaked).
+
+3) libtmux production (25916c3):
+   - new real-server test: libtmux_pane_capture_and_alive_probe_on_real_server
+     (capture == `capture-pane -p -S -12` byte-trimmed; alive probe true/ghost false;
+     ghost capture = Err). fleetd-core 252 passed; scheduler 169 passed.
+   - windows-gnu check: fleetd-core OK, scheduler OK, fleetd OK.
+
+4) HTTP write faces on live serve (restart 2026-12-03, PID exe = target/release/fleetd):
+   GET /v1/load 200  GET /v1/fleet 200  GET /v1/status 200
+   POST /v1/dispatch {"repo":"beacon",...} → {"error":"beacon is GATED — fleetd seat enable beacon first"}
+   POST /v1/review  pass id=999999       → {"error":"no such dispatch 999999"}
+   (loopback gate + routing + ledger lookup verified; positive dispatch path proven
+   via MCP live-fire; real dispatches untouched.)
+
+5) serve: systemctl --user restart fleetd → active, MainPID exe =
+   /home/cui/workspaces/fleetd/target/release/fleetd; db schema 17 up to date.
