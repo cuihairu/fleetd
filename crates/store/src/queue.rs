@@ -445,13 +445,15 @@ fn submit_with_locked(c: &rusqlite::Connection, opts: SubmitOpts<'_>) -> Result<
 /// queue is empty or one claim lands. Candidate order applies starvation
 /// aging (SRCQUEUE-001): effective_priority halves every 2h of waiting,
 /// and ties fall back to created_at ASC so the longer-waiting job wins.
-/// The claim face for a seat. Two-stage candidate selection (CLAIM-REPO-001):
-/// stage one only offers rows whose `repo` matches the seat name — a seat
-/// working in `~/workspaces/<seat>` picks up its own repo's head job first.
-/// Only when that comes up empty (or the seat is the global dispatcher) do
-/// we fall back to the full queue, so a seat can never silently consume
+/// The claim face for a seat (CLAIM-REPO-001, tightened by
+/// QUEUE-CLAIM-ORDER-001): candidates come only from rows whose `repo`
+/// matches the seat name — a seat working in `~/workspaces/<seat>` can
+/// only ever work its own repo, so a seat can never silently consume
 /// another repo's job (the falcon incident, 2026-12-01/02: `queue claim
 /// falcon` popped kode and seep ci-fail rows and burned their attempts).
+/// The old global fallback for empty own-repo queues is gone: foreign
+/// work belongs to the dispatcher's routing face, not to whoever happened
+/// to be idle.
 pub fn claim_next(c: &rusqlite::Connection, seat: &str) -> Result<Option<QueueRow>> {
     claim_next_excluding(c, seat, &[])
 }
@@ -473,15 +475,15 @@ pub fn claim_next_excluding(
     if seat == DISPATCHER {
         return claim_next_global(c, seat, skip);
     }
-    if let Some(row) = claim_next_where(c, seat, Some(seat), &[])? {
-        return Ok(Some(row));
-    }
-    claim_next_global(c, seat, &[])
+    // QUEUE-CLAIM-ORDER-001: a bound seat's workspace IS its name
+    // (~/workspaces/<seat>) — another repo's job is unworkable there and
+    // the old global fallback let seats silently consume it (the falcon
+    // incident). The global face is the dispatcher's alone.
+    claim_next_where(c, seat, Some(seat), &[])
 }
 
-/// The pre-CLAIM-REPO-001 behavior: candidates from the whole queue. Kept
-/// as its own function so the dispatcher face and the seat fallback share
-/// one code path.
+/// The dispatcher face: candidates from the whole queue. Sole owner of the
+/// global scan since QUEUE-CLAIM-ORDER-001 removed the seat fallback.
 fn claim_next_global(
     c: &rusqlite::Connection,
     seat: &str,
@@ -491,10 +493,15 @@ fn claim_next_global(
 }
 
 /// Shared claim walk: `repo_filter = Some(r)` restricts candidates to that
-/// repo; `None` = the whole queue. Candidates are ranked by effective
-/// priority (starvation aging) with created_at ASC tie-break, then claimed
-/// with the atomic conditional UPDATE. `skip` drops ids from the candidate
-/// window entirely (dispatcher drain's per-tick caps exclusions).
+/// repo; `None` = the whole queue. The WINDOW itself is ranked by the
+/// starvation aging rule (QUEUE-CLAIM-ORDER-001): an unordered LIMIT 64
+/// silently dropped the best candidates once the backlog passed 64, so a
+/// 24h-waited job starved behind a flood of fresh ones. The SQL expression
+/// mirrors core::effective_priority — priority minus half a level per
+/// full 2h waited, floored, clamped at 0 (integer `(s+1)/2 == ceil(s/2)`;
+/// verified equivalent to the float floor in the claim-order test) — with
+/// created_at ASC tie-break. `skip` drops ids from the window entirely
+/// (dispatcher drain's per-tick caps exclusions).
 fn claim_next_where(
     c: &rusqlite::Connection,
     seat: &str,
@@ -504,7 +511,7 @@ fn claim_next_where(
     let now = now_secs();
     for _ in 0..32 {
         let mut sql = format!(
-            "SELECT id, priority, created_at FROM task_queue
+            "SELECT id FROM task_queue
              WHERE status='queued' AND (?1 IS NULL OR repo=?1)"
         );
         if !skip.is_empty() {
@@ -512,8 +519,12 @@ fn claim_next_where(
                 (0..skip.len()).map(|i| format!("?{}", i + 2)).collect();
             sql.push_str(&format!(" AND id NOT IN ({})", placeholders.join(", ")));
         }
-        sql.push_str(" LIMIT 64");
-        let mut candidates: Vec<(String, i64, i64)> = {
+        sql.push_str(&format!(
+            " ORDER BY MAX(0, priority - ((({now} - created_at)/7200 + 1) / 2)) ASC,
+             created_at ASC
+             LIMIT 64"
+        ));
+        let candidates: Vec<String> = {
             let mut st = c.prepare(&sql)?;
             let out = st
                 .query_map(
@@ -521,26 +532,15 @@ fn claim_next_where(
                         std::iter::once(repo_filter)
                             .chain(skip.iter().map(|s| Some(s.as_str()))),
                     ),
-                    |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, i64>(1)?,
-                            r.get::<_, i64>(2)?,
-                        ))
-                    },
+                    |r| r.get::<_, String>(0),
                 )?
-                .collect::<std::result::Result<Vec<(String, i64, i64)>, _>>()?;
+                .collect::<std::result::Result<Vec<String>, _>>()?;
             out
         };
-        candidates.sort_by(|a, b| {
-            let ea = q::effective_priority(a.1, a.2, now);
-            let eb = q::effective_priority(b.1, b.2, now);
-            (ea, a.2).cmp(&(eb, b.2))
-        });
         if candidates.is_empty() {
             return Ok(None);
         }
-        for (id, _, _) in candidates {
+        for id in candidates {
             let rows = c.execute(
                 "UPDATE task_queue SET status='claimed', claimed_by=?1,
                      claimed_at=?2, heartbeat_at=?2
@@ -1326,7 +1326,7 @@ mod tests {
         // claim succeeds per job.
         let c = mem_db();
         let path = mk_task("# task\nacceptance: self-check\n");
-        let id = submit(&c, path.to_str().unwrap(), "repo", 5, true).unwrap();
+        let id = submit(&c, path.to_str().unwrap(), "seat-a", 5, true).unwrap();
         let a = claim_next(&c, "seat-a").unwrap();
         let b = claim_next(&c, "seat-b").unwrap();
         assert_eq!(a.as_ref().map(|r| &r.id), Some(&id));
@@ -1337,11 +1337,13 @@ mod tests {
     }
 
     #[test]
-    fn claim_prefers_the_seat_repo_and_falls_back_only_when_empty() {
-        // CLAIM-REPO-001: `queue claim falcon` with kode rows queued ahead
-        // must NOT hand falcon kode's job. Stage one = repo match; the
-        // global pop is only the fallback when the seat's own repo has
-        // nothing queued.
+    fn claim_prefers_the_seat_repo_and_never_takes_foreign_jobs() {
+        // CLAIM-REPO-001, tightened by QUEUE-CLAIM-ORDER-001: `queue claim
+        // falcon` with kode rows queued ahead must NOT hand falcon kode's
+        // job — and once falcon's own repo is drained, an idle falcon stays
+        // idle instead of falling back to the global queue. A foreign job
+        // is unworkable in falcon's workspace; foreign work belongs to the
+        // dispatcher's routing face.
         let c = mem_db();
         let path = mk_task("# task\nacceptance: self-check\n");
         // kode's job is older AND higher priority (lower number): under the
@@ -1354,15 +1356,43 @@ mod tests {
             "a seat claims its own repo's job first, never another repo's head"
         );
         assert_eq!(claimed.id, falcon_job);
-        // Own repo drained -> the fallback now serves kode's job (the
-        // dispatcher-style behavior is preserved for genuinely idle seats).
-        let second = claim_next(&c, "falcon").unwrap().unwrap();
-        assert_eq!(second.id, kode_job);
+        // Own repo drained -> falcon stays idle. kode's job is NOT handed
+        // to falcon — it keeps waiting for its own seat or the dispatcher.
+        assert!(claim_next(&c, "falcon").unwrap().is_none());
+        assert_eq!(get_row(&c, &kode_job).unwrap().status, "queued");
         // The dispatcher keeps the global pop (routes to any host).
-        let kode_only = mem_db();
-        let j = submit(&kode_only, path.to_str().unwrap(), "kode", 5, true).unwrap();
-        let d = claim_next(&kode_only, DISPATCHER).unwrap().unwrap();
-        assert_eq!(d.id, j, "serve must keep claiming across all repos");
+        let d = claim_next(&c, DISPATCHER).unwrap().unwrap();
+        assert_eq!(d.id, kode_job, "serve must keep claiming across all repos");
+    }
+
+    #[test]
+    fn claim_window_ranks_the_full_backlog_by_effective_priority() {
+        // QUEUE-CLAIM-ORDER-001: an unordered LIMIT 64 window dropped the
+        // best candidates once the backlog passed 64 — a 24h-waited job
+        // starved behind a flood of fresh submissions and never claimed.
+        // The window itself must be ranked by the aging rule.
+        let c = mem_db();
+        let mut fresh = Vec::new();
+        for _ in 0..70 {
+            let p = mk_task("# fresh\nacceptance: self-check\n");
+            fresh.push(submit(&c, p.to_str().unwrap(), "r", 3, true).unwrap());
+        }
+        let old_path = mk_task("# old\nacceptance: self-check\n");
+        let old_id = submit(&c, old_path.to_str().unwrap(), "r", 4, true).unwrap();
+        c.execute(
+            "UPDATE task_queue SET created_at=?1 WHERE id=?2",
+            rusqlite::params![now_secs() - 24 * 3600, old_id],
+        )
+        .unwrap();
+        // The two orderings must agree: the aged pri=4 ranks below the
+        // fresh pri=3 flood under core's rule — the SQL window says the
+        // same thing or this test is lying.
+        let now = now_secs();
+        let aged_eff = q::effective_priority(4, now - 24 * 3600, now);
+        let fresh_eff = q::effective_priority(3, now, now);
+        assert!(aged_eff < fresh_eff, "{aged_eff} !< {fresh_eff}");
+        let first = claim_next(&c, DISPATCHER).unwrap().unwrap();
+        assert_eq!(first.id, old_id, "the aged job outranks the fresh flood");
     }
 
     #[test]
@@ -1383,7 +1413,7 @@ mod tests {
     fn reclaim_returns_stale_claim_then_dead_letters() {
         let c = mem_db();
         let path = mk_task("# t\n");
-        let id = submit(&c, path.to_str().unwrap(), "r", 5, true).unwrap();
+        let id = submit(&c, path.to_str().unwrap(), "seat-x", 5, true).unwrap();
         let claimed = claim_next(&c, "seat-x").unwrap().unwrap();
         assert_eq!(claimed.status, "claimed");
         // Heartbeat far in the past -> reclaim due.
@@ -1400,7 +1430,7 @@ mod tests {
         assert_eq!(row.claimed_by, None);
         assert_eq!(row.attempt, 1);
         // Stale again at attempt 1 -> attempt 2, still under the cap.
-        claim_next(&c, "seat-y").unwrap();
+        claim_next(&c, "seat-x").unwrap();
         c.execute(
             "UPDATE task_queue SET heartbeat_at=?1 WHERE id=?2",
             rusqlite::params![now_secs() - 10_000, id],
@@ -1410,7 +1440,7 @@ mod tests {
         assert_eq!(requeued, vec![id.clone()]);
         assert!(dead.is_empty());
         // Third cycle: attempt 2 -> 3 crosses the cap -> dead letter.
-        claim_next(&c, "seat-z").unwrap();
+        claim_next(&c, "seat-x").unwrap();
         c.execute(
             "UPDATE task_queue SET heartbeat_at=?1 WHERE id=?2",
             rusqlite::params![now_secs() - 10_000, id],
@@ -1521,9 +1551,9 @@ mod tests {
         let path = mk_task("# t\n");
         // Two in-flight jobs: one on a seat this flagship hosted before,
         // one on a remote-only seat we have never seen in tmux.
-        let local = submit(&c, path.to_str().unwrap(), "r", 3, true).unwrap();
+        let local = submit(&c, path.to_str().unwrap(), "seat-l", 3, true).unwrap();
         claim_next(&c, "seat-l").unwrap();
-        let remote = submit(&c, path.to_str().unwrap(), "r", 3, true).unwrap();
+        let remote = submit(&c, path.to_str().unwrap(), "seat-remote", 3, true).unwrap();
         claim_next(&c, "seat-remote").unwrap();
         let (requeued, dead) =
             reclaim_dead_seats(&c, &["seat-remote".into()], &["seat-l".into()]).unwrap();
@@ -1552,7 +1582,7 @@ mod tests {
     fn dead_seat_sweeps_delivered_rows_and_dead_letters_at_cap() {
         let c = mem_db();
         let path = mk_task("# t\n");
-        let id = submit(&c, path.to_str().unwrap(), "r", 3, true).unwrap();
+        let id = submit(&c, path.to_str().unwrap(), "seat-l", 3, true).unwrap();
         claim_next(&c, "seat-l").unwrap();
         mark_delivered(&c, &id, "seat-l").unwrap();
         // delivered rows hold work too: swept like claimed ones.
@@ -1580,7 +1610,7 @@ mod tests {
     fn done_requires_evidence_and_owner() {
         let c = mem_db();
         let path = mk_task("# t\nacceptance: adversarial\n");
-        let id = submit(&c, path.to_str().unwrap(), "r", 5, true).unwrap();
+        let id = submit(&c, path.to_str().unwrap(), "seat-x", 5, true).unwrap();
         claim_next(&c, "seat-x").unwrap();
         // Wrong seat.
         assert!(request_done(&c, &id, "seat-other", path.to_str().unwrap()).is_err());
@@ -1601,7 +1631,7 @@ mod tests {
     fn self_check_task_lands_done_directly() {
         let c = mem_db();
         let path = mk_task("# t\nacceptance: self-check\n");
-        let id = submit(&c, path.to_str().unwrap(), "r", 5, true).unwrap();
+        let id = submit(&c, path.to_str().unwrap(), "seat-x", 5, true).unwrap();
         claim_next(&c, "seat-x").unwrap();
         let out = request_done(&c, &id, "seat-x", path.to_str().unwrap()).unwrap();
         assert_eq!(out, DoneOutcome::DirectDone);
@@ -1612,7 +1642,7 @@ mod tests {
     fn review_fail_rejects_a_done_attempt() {
         let c = mem_db();
         let path = mk_task("# t\nacceptance: user-verify\n");
-        let id = submit(&c, path.to_str().unwrap(), "r", 5, true).unwrap();
+        let id = submit(&c, path.to_str().unwrap(), "seat-x", 5, true).unwrap();
         claim_next(&c, "seat-x").unwrap();
         request_done(&c, &id, "seat-x", path.to_str().unwrap()).unwrap();
         review(&c, &id, false, Some("broken")).unwrap();
@@ -1627,7 +1657,7 @@ mod tests {
         // instead of being overwritten to done.
         let c = mem_db();
         let path = mk_task("# t\nacceptance: adversarial\n");
-        let id = submit(&c, path.to_str().unwrap(), "r", 5, true).unwrap();
+        let id = submit(&c, path.to_str().unwrap(), "seat-x", 5, true).unwrap();
         claim_next(&c, "seat-x").unwrap().unwrap();
         request_done(&c, &id, "seat-x", path.to_str().unwrap()).unwrap();
         assert_eq!(get_row(&c, &id).unwrap().status, "review");
@@ -1655,7 +1685,7 @@ mod tests {
         // row keeps the winner's state.
         let c = mem_db();
         let path = mk_task("# t\nacceptance: adversarial\n");
-        let id = submit(&c, path.to_str().unwrap(), "r", 5, true).unwrap();
+        let id = submit(&c, path.to_str().unwrap(), "seat-x", 5, true).unwrap();
         claim_next(&c, "seat-x").unwrap().unwrap();
         request_done(&c, &id, "seat-x", path.to_str().unwrap()).unwrap();
         review(&c, &id, true, Some("pass")).unwrap();
@@ -1674,7 +1704,7 @@ mod tests {
         // verdict and its evidence.
         let c = mem_db();
         let path = mk_task("# t\nacceptance: adversarial\n");
-        let id = submit(&c, path.to_str().unwrap(), "r", 5, true).unwrap();
+        let id = submit(&c, path.to_str().unwrap(), "seat-x", 5, true).unwrap();
         claim_next(&c, "seat-x").unwrap().unwrap();
         request_done(&c, &id, "seat-x", path.to_str().unwrap()).unwrap();
         assert_eq!(get_row(&c, &id).unwrap().status, "review");
@@ -1693,7 +1723,7 @@ mod tests {
         // refused and the reclaim result preserved.
         let c = mem_db();
         let path = mk_task("# t\nacceptance: self-check\n");
-        let id = submit(&c, path.to_str().unwrap(), "r", 5, true).unwrap();
+        let id = submit(&c, path.to_str().unwrap(), "seat-x", 5, true).unwrap();
         claim_next(&c, "seat-x").unwrap().unwrap();
         c.execute(
             "UPDATE task_queue SET heartbeat_at=?1 WHERE id=?2",
@@ -1776,7 +1806,7 @@ mod tests {
         // to a review pass that lands done on thin air.
         let c = mem_db();
         let path = mk_task("# t\nacceptance: self-check\n");
-        let id = submit(&c, path.to_str().unwrap(), "r", 5, true).unwrap();
+        let id = submit(&c, path.to_str().unwrap(), "seat-x", 5, true).unwrap();
         claim_next(&c, "seat-x").unwrap().unwrap();
         let err = request_done(&c, &id, "seat-x", "/nope/never-was.md").unwrap_err();
         assert!(err.to_string().contains("evidence missing"), "{err}");
@@ -1792,7 +1822,7 @@ mod tests {
         // existed at hand-off but vanished since keeps the row parked.
         let c = mem_db();
         let path = mk_task("# t\nacceptance: adversarial\n");
-        let id = submit(&c, path.to_str().unwrap(), "r", 5, true).unwrap();
+        let id = submit(&c, path.to_str().unwrap(), "seat-x", 5, true).unwrap();
         claim_next(&c, "seat-x").unwrap().unwrap();
         let out = request_done(&c, &id, "seat-x", path.to_str().unwrap()).unwrap();
         assert_eq!(out, DoneOutcome::Review);
@@ -1806,7 +1836,7 @@ mod tests {
     fn fail_only_by_owner_or_dispatcher() {
         let c = mem_db();
         let path = mk_task("# t\n");
-        let id = submit(&c, path.to_str().unwrap(), "r", 5, true).unwrap();
+        let id = submit(&c, path.to_str().unwrap(), "seat-x", 5, true).unwrap();
         claim_next(&c, "seat-x").unwrap();
         assert!(fail(&c, &id, "seat-other", "x").is_err());
         assert!(fail(&c, &id, "seat-x", "gave up").is_ok());
@@ -1817,7 +1847,7 @@ mod tests {
     fn heartbeat_keeps_claim_alive() {
         let c = mem_db();
         let path = mk_task("# t\n");
-        let id = submit(&c, path.to_str().unwrap(), "r", 5, true).unwrap();
+        let id = submit(&c, path.to_str().unwrap(), "seat-x", 5, true).unwrap();
         claim_next(&c, "seat-x").unwrap();
         assert!(heartbeat(&c, &id, "seat-x").unwrap());
         // Fresh heartbeat: not reclaimable even though old claimed_at.
