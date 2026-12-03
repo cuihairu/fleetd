@@ -1,0 +1,10 @@
+GATEWAY
+  bifrost        UP      
+  litellm        DOWN    
+
+--- infra-check round ---
+infra-check: all hosts unchanged
+--- events rows ---
+litellm|gateway_down|down|2026-12-04 05:11:33
+--- state file ---
+{"bifrost":"up","litellm":"down"}
