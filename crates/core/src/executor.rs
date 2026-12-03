@@ -6,12 +6,23 @@
 //! native / vm are registered facts — the dispatch router knows how to route
 //! them, the delivery paths land with the container pilot ticket.
 //!
-//! libtmux (pin =0.1.2, D5 survey): new code may use this typed API for tmux
-//! queries; the existing `agent::tmux_run` call sites stay untouched (the two
-//! faces coexist, migration is per-call-site over time). Control-mode is NOT
-//! compiled in: the local daemon (3.6a) predates the 3.7 requirement, so the
-//! `control-mode` feature stays off — the basic subprocess object model is
-//! what ships.
+//! libtmux (pin =0.1.2, D5 survey): the typed API is now production for the
+//! read faces (LIBTMUX-PROD-001, 2026-12-03): `tmux_session_names`,
+//! `tmux_session_alive`, `tmux_pane_capture` serve presence reconcile, attach
+//! routing/snapshot and the CLI capture helper. Deliberately still CLI (each
+//! with a reason, revisit per site):
+//! - send-keys / paste-buffer injection — write faces stay on the tmux CLI
+//!   (the injection paths predate the typed API and are being superseded by
+//!   MCP dispatch anyway);
+//! - presence `tmux_seats_checked` — its "no server running" → zero
+//!   sessions special case is load-bearing for the dead-seat sweep
+//!   (DEAD-SEAT-001) and libtmux does not surface that distinct exit;
+//! - presence `pane_death` (`display-message #{pane_dead_status}`) —
+//!   libtmux decodes that field as u8, which would mangle signal exit
+//!   codes (e.g. -15) the classifier preserves.
+//! Control-mode is NOT compiled in: the local daemon (3.6a) predates the 3.7
+//! requirement, so the `control-mode` feature stays off — the basic
+//! subprocess object model is what ships.
 
 use anyhow::{Context, Result};
 
@@ -52,6 +63,22 @@ impl Executor {
     }
 }
 
+/// Shared setup for the typed faces: server handle + single-threaded
+/// blocking runtime (one runtime per call — these are short one-shot
+/// queries, not long-lived control-mode sessions).
+#[cfg(unix)]
+fn tmux_server(
+    socket_name: Option<&str>,
+) -> Result<(libtmux::Server, libtmux::blocking::Runtime)> {
+    let mut builder = libtmux::Server::builder();
+    if let Some(name) = socket_name {
+        builder = builder.socket_name(name);
+    }
+    let server = builder.build().context("build libtmux server handle")?;
+    let runtime = libtmux::blocking::Runtime::new().context("start libtmux blocking runtime")?;
+    Ok((server, runtime))
+}
+
 /// Typed tmux session names via the libtmux object model (the pilot's real
 /// call face). `socket_name` maps to tmux `-L` (None = the default socket).
 /// Errors propagate — an unreachable tmux server must never read as "no
@@ -62,12 +89,7 @@ impl Executor {
 /// this face follows.
 #[cfg(unix)]
 pub fn tmux_session_names(socket_name: Option<&str>) -> Result<Vec<String>> {
-    let mut builder = libtmux::Server::builder();
-    if let Some(name) = socket_name {
-        builder = builder.socket_name(name);
-    }
-    let server = builder.build().context("build libtmux server handle")?;
-    let runtime = libtmux::blocking::Runtime::new().context("start libtmux blocking runtime")?;
+    let (server, runtime) = tmux_server(socket_name)?;
     let sessions = runtime
         .run(server.sessions())
         .context("libtmux list sessions")?;
@@ -75,6 +97,78 @@ pub fn tmux_session_names(socket_name: Option<&str>) -> Result<Vec<String>> {
         .iter()
         .map(|s| s.name().to_string_lossy().into_owned())
         .collect())
+}
+
+/// Typed liveness probe (LIBTMUX-PROD-001): true when a session with this
+/// exact name exists (tmux targeting is exact — never a prefix match).
+/// Errors propagate; callers that want best-effort false map `.ok()` ==
+/// `Some(false)` themselves. One query, same cost as `has-session -t`.
+#[cfg(unix)]
+pub fn tmux_session_alive(socket_name: Option<&str>, seat: &str) -> Result<bool> {
+    Ok(tmux_session_names(socket_name)?.iter().any(|n| n == seat))
+}
+
+/// Typed pane capture (LIBTMUX-PROD-001): the seat session's active window's
+/// active pane — the exact object `capture-pane -p -t <session>` reads —
+/// with the visible screen plus `lines` lines of scrollback above it
+/// (None = visible screen only, the same span `-S` leaves unset). Lines are
+/// newline-terminated like the CLI's stdout. Errors propagate: a gone seat
+/// is an Err here, and callers decide whether that reads as None/default.
+#[cfg(unix)]
+pub fn tmux_pane_capture(
+    socket_name: Option<&str>,
+    seat: &str,
+    lines: Option<usize>,
+) -> Result<String> {
+    use libtmux::CaptureOptions;
+
+    let (server, runtime) = tmux_server(socket_name)?;
+    let seat = seat.to_string();
+    runtime.run(async move {
+        let session = server
+            .sessions()
+            .await?
+            .into_iter()
+            .find(|s| *s.name().to_string_lossy() == *seat)
+            .with_context(|| format!("tmux session {seat:?} not found"))?;
+        let window = session
+            .active_window()
+            .await?
+            .with_context(|| format!("tmux session {seat:?} has no window"))?;
+        let pane = window
+            .active_pane()
+            .await?
+            .with_context(|| format!("active window of {seat:?} has no pane"))?;
+        let options = match lines {
+            Some(n) => CaptureOptions::visible().start(-(n as i32)),
+            None => CaptureOptions::visible(),
+        };
+        let texts = pane.capture_with(options).await?;
+        let mut out = String::new();
+        for text in &texts {
+            out.push_str(&text.to_string_lossy());
+            out.push('\n');
+        }
+        Ok(out)
+    })
+}
+
+/// Windows compile-alikes (windows CI builds `-p fleetd`, which pulls this
+/// crate transitively): the same signatures, a clean runtime error instead
+/// of a real answer — windows has no tmux server, and today's shell-outs
+/// only ever failed there too.
+#[cfg(not(unix))]
+pub fn tmux_session_alive(_socket_name: Option<&str>, _seat: &str) -> Result<bool> {
+    anyhow::bail!("tmux session probe is unix-only")
+}
+
+#[cfg(not(unix))]
+pub fn tmux_pane_capture(
+    _socket_name: Option<&str>,
+    _seat: &str,
+    _lines: Option<usize>,
+) -> Result<String> {
+    anyhow::bail!("tmux pane capture is unix-only")
 }
 
 #[cfg(test)]
@@ -165,5 +259,83 @@ mod tests {
         let mut typed = tmux_session_names(None).expect("libtmux default-socket list");
         typed.sort();
         assert_eq!(typed, cli, "typed API and live tmux ls disagree");
+    }
+
+    /// Typed pane capture + liveness probe against a real isolated server
+    /// (LIBTMUX-PROD-001 acceptance): the capture must show the marker the
+    /// probe session echoed and match `capture-pane -p -S -12` byte-for-byte
+    /// (trimmed), the alive probe must answer true for the session and false
+    /// for a ghost, and a ghost capture must be an Err — never a fake empty
+    /// answer. The echo needs a moment to land, so the read is bounded-retry.
+    #[test]
+    #[cfg(unix)] // libtmux dep is unix-gated in Cargo.toml (windows ci)
+    fn libtmux_pane_capture_and_alive_probe_on_real_server() {
+        let sock = "fleetd-libtmux-capture";
+        let run = |args: &[&str]| {
+            std::process::Command::new("tmux")
+                .args(["-L", sock])
+                .args(args)
+                .output()
+                .expect("spawn tmux")
+        };
+        let _ = run(&["kill-server"]); // leftover from a crashed prior run
+        let created = run(&[
+            "new-session",
+            "-d",
+            "-s",
+            "cap-probe",
+            "-x",
+            "80",
+            "-y",
+            "24",
+            "sh -c 'echo libtmux-capture-marker; sleep 30'",
+        ]);
+        assert!(
+            created.status.success(),
+            "tmux new-session failed: {created:?}"
+        );
+
+        // liveness: exact-name true, ghost false
+        assert!(
+            tmux_session_alive(Some(sock), "cap-probe").expect("alive probe"),
+            "probe session not found by the typed probe"
+        );
+        assert!(
+            !tmux_session_alive(Some(sock), "cap-probe-ghost").expect("ghost probe"),
+            "ghost session answered alive"
+        );
+
+        // capture: retry until the marker shows (echo lands within ~1s)
+        let mut text = String::new();
+        for _ in 0..20 {
+            text = tmux_pane_capture(Some(sock), "cap-probe", Some(12))
+                .expect("typed pane capture");
+            if text.contains("libtmux-capture-marker") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+        assert!(
+            text.contains("libtmux-capture-marker"),
+            "typed capture never showed the marker: {text:?}"
+        );
+
+        // ground truth: the CLI reading the same span must agree
+        let cli = run(&["capture-pane", "-p", "-S", "-12", "-t", "cap-probe"]);
+        assert!(cli.status.success(), "cli capture failed: {cli:?}");
+        let cli_body = String::from_utf8_lossy(&cli.stdout);
+        assert_eq!(
+            text.trim(),
+            cli_body.trim(),
+            "typed capture diverges from capture-pane -p -S -12"
+        );
+
+        // a gone seat is an error, never a fake empty capture
+        assert!(
+            tmux_pane_capture(Some(sock), "cap-probe-ghost", Some(12)).is_err(),
+            "ghost capture should have failed"
+        );
+
+        let _ = run(&["kill-server"]);
     }
 }

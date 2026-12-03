@@ -75,12 +75,10 @@ fn count_claude(h: &Host) -> Result<usize> {
 /// Uncommitted-change count in a seat's workspace repo (the review checker's
 /// ground truth helper). None when the workspace is missing or not a repo —
 /// off-host seats report "-" rather than a fake zero.
+/// Pure-read face on the typed libtmux path (LIBTMUX-PROD-001); the
+/// injection flows' captures stay CLI (write faces stay tmux CLI per order).
 fn tmux_capture(seat: &str, lines: usize) -> anyhow::Result<String> {
-    let out = std::process::Command::new("tmux")
-        .args(["capture-pane", "-p", "-S", &format!("-{lines}"), "-t", seat])
-        .output()
-        .context("tmux capture-pane")?;
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    fleetd_core::executor::tmux_pane_capture(None, seat, Some(lines))
 }
 
 fn tmux_paste(seat: &str, text: &str) -> anyhow::Result<()> {

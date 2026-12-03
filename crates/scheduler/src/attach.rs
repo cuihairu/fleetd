@@ -34,17 +34,11 @@ pub enum Route {
 }
 
 /// True when a tmux session with this exact name exists (never matches a
-/// prefix — tmux session targeting is exact).
+/// prefix — tmux session targeting is exact). Typed libtmux probe
+/// (LIBTMUX-PROD-001); best-effort: an unreachable tmux routes the target
+/// on to the headless-run check, as the old shell-out's false did.
 fn tmux_has_session(name: &str) -> bool {
-    let out = std::process::Command::new("tmux")
-        .args(["list-sessions", "-F", "#{session_name}"])
-        .output();
-    match out {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .any(|l| l.trim() == name),
-        _ => false,
-    }
+    fleetd_core::executor::tmux_session_alive(None, name).unwrap_or(false)
 }
 
 /// Route one target name: interactive session first (a live session outranks
@@ -72,16 +66,10 @@ pub fn attach_command(session: &str) -> String {
 }
 
 /// `--snapshot <seat>`: clean single-frame text of the pane's current screen
-/// (capture-pane -p is already plain text — no ANSI passthrough).
+/// (capture-pane -p is already plain text — no ANSI passthrough). Typed
+/// libtmux capture (LIBTMUX-PROD-001), visible screen only.
 pub fn snapshot(seat: &str) -> Option<String> {
-    let out = std::process::Command::new("tmux")
-        .args(["capture-pane", "-p", "-t", seat])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stdout).to_string())
+    fleetd_core::executor::tmux_pane_capture(None, seat, None).ok()
 }
 
 /// Newest transcript for a seat, via the presence layer (same newest-by-mtime

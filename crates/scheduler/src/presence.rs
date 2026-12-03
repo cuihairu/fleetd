@@ -51,15 +51,10 @@ pub fn tmux_seats_checked() -> anyhow::Result<Vec<String>> {
 }
 
 /// Capture the last 12 pane lines for a seat (None when the pane is gone).
+/// Typed libtmux face (LIBTMUX-PROD-001): same span as
+/// `capture-pane -p -S -12 -t <seat>`; any refusal reads as gone.
 fn capture_pane(seat: &str) -> Option<String> {
-    let out = std::process::Command::new("tmux")
-        .args(["capture-pane", "-p", "-S", "-12", "-t", seat])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stdout).to_string())
+    fleetd_core::executor::tmux_pane_capture(None, seat, Some(12)).ok()
 }
 
 /// tmux ground truth for one seat's pane: `Some(exit_code)` when the pane's
