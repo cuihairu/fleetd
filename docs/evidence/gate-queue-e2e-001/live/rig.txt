@@ -1,0 +1,25 @@
+rigseat | BOOTSTRAPPED channel=stream agent=claude dir=/tmp/gq-rig/home/workspaces/rigseat ch=/tmp/gq-rig/home/.fleetd/seats/rigseat (turns: fleetd seat fire rigseat "<task>")
+=== fire j1796331878rigseat ===
+rigseat | DELIVERED stream runner exited 0 inside the grace window (dispatch 1 dir /tmp/gq-rig/home/.fleetd/seats/rigseat)
+  gate state: review
+=== fire j1796331878rigseat-2 ===
+rigseat | DELIVERED stream runner exited 0 inside the grace window (dispatch 2 dir /tmp/gq-rig/home/.fleetd/seats/rigseat)
+  gate state: review
+=== fire j1796331878rigseat-2-3 ===
+rigseat | DELIVERED stream runner exited 0 inside the grace window (dispatch 3 dir /tmp/gq-rig/home/.fleetd/seats/rigseat)
+  gate state: review
+=== review auto (the checker tick) ===
+dispatch 1 (rigseat): passed — 1 verify command(s) green, 0 screenshot(s) present [/tmp/gq-rig/home/.fleetd/checks/1.log]
+dispatch 2 (rigseat): failed — `test -f rig-never.txt` exited 1 [/tmp/gq-rig/home/.fleetd/checks/2.log]
+dispatch 3 (rigseat): skipped — user-verify: the user checks in person
+review auto: 1 passed, 1 failed, 1 skipped, 0 deferred
+=== faces ===
+id|status|evidence_path|note
+j1796331878rigseat|done|/tmp/gq-rig/home/.fleetd/checks/1.log|gate pass (dispatch 1)
+j1796331878rigseat-2|delivered||gate bounce (dispatch 2, reject 1): auto-check: `test -f rig-never.txt` exited 1 (log /tmp/gq-rig/home/.fleetd/checks/2.log)
+j1796331878rigseat-2-3|delivered||
+id|tag|state|outcome|reject_count
+1|/tmp/gq-rig/home/.fleetd/queue/j1796331878rigseat.md|done|completed|0
+2|/tmp/gq-rig/home/.fleetd/queue/j1796331878rigseat-2.md|review_failed||1
+3|/tmp/gq-rig/home/.fleetd/queue/j1796331878rigseat-2-3.md|review|completed|0
+RIG DONE
