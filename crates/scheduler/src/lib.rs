@@ -6,6 +6,7 @@ pub mod afunix_win;
 pub mod attach;
 pub mod callback;
 pub mod events;
+pub mod fleet_health;
 pub mod gateway;
 pub mod headless;
 pub mod health;

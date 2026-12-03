@@ -2831,6 +2831,15 @@ fn main() -> Result<()> {
             }
         }
         // --- resource plane (hosts/tools/devices facts) ---
+        Some("health") => {
+            // Seat health face (TRAY-SEATS-EMPTY): the serve's answer first
+            // (what the tray's seats block reads — mirror merge included),
+            // the local ledger only when no serve is listening.
+            let body = scheduler::events::fetch_health_via_socket()
+                .or_else(|| scheduler::health::health_json().ok())
+                .context("no fleetd serve on this machine and no local ledger")?;
+            println!("{body}");
+        }
         Some("blocked") => {
             // blocked — list every seat's blocked todo items so the user can
             // pick one, resolve it interactively (attach / provide creds /
@@ -5492,6 +5501,12 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
     // Presence watch (FLEETD-PRESENCE-001): reconcile seat liveness into the
     // presence table every 60 s, independent of the job scheduler flag.
     std::thread::spawn(move || scheduler::presence::watch_forever(port));
+    // Fleet health mirror (TRAY-SEATS-EMPTY): a ship pulls the flagship's
+    // /v1/health into ~/.fleetd/fleet-health.json every 60 s so the tray
+    // seats block and `fleetd health` show the whole fleet. Not configured
+    // as a ship (no FLEETD_FLAGSHIP_URL) = this serve IS the flagship, its
+    // health is already fleet-wide — the loop idles.
+    std::thread::spawn(|| scheduler::fleet_health::mirror_loop());
     // Machine pool (FLEETD-SCHED-MACHINE-001): the CSP runtime face. One
     // resident pool per serve process; the scheduler select loop keeps the
     // /v1/machines snapshot fresh on its reconcile tick (job/event sources

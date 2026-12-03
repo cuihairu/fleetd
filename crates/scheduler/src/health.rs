@@ -461,10 +461,52 @@ pub fn health_json() -> anyhow::Result<String> {
     let c = store::ledger::open()?;
     let now = store::loadsample::now_secs();
     let self_host = crate::iroh_face::self_host();
-    let (seats, alerts) = health_rows(&c, &self_host, now)?;
+    health_json_with(
+        &c,
+        &self_host,
+        now,
+        Some(&crate::fleet_health::state_path()),
+    )
+}
+
+/// The injectable core of `health_json` (tests drive an in-memory ledger
+/// and a temp mirror file; the production wrapper only opens the ledger).
+/// Local rows first, then fresh mirror rows (`mirror` = the fleet-health
+/// state file, `None` skips the merge) for seats the local ledger does
+/// not know — a ship's health shows the whole fleet, not just local
+/// presence (TRAY-SEATS-EMPTY).
+pub fn health_json_with(
+    c: &rusqlite::Connection,
+    self_host: &str,
+    now: i64,
+    mirror: Option<&std::path::Path>,
+) -> anyhow::Result<String> {
+    let (seats, alerts) = health_rows(c, self_host, now)?;
+    let mut seat_vals: Vec<serde_json::Value> = seats
+        .iter()
+        .map(|s| serde_json::to_value(s).expect("seat serializes"))
+        .collect();
+    let mut known: std::collections::HashSet<String> =
+        seats.iter().map(|s| s.seat.clone()).collect();
+    if let Some(path) = mirror {
+        for row in
+            crate::fleet_health::fresh_seats_at(path, now, crate::fleet_health::MIRROR_STALE_SECS)
+        {
+            let name = row
+                .get("seat")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            // Local wins on a name collision: presence beats a pulled copy
+            // by construction, and a duplicated seat row would render twice.
+            if !name.is_empty() && known.insert(name) {
+                seat_vals.push(row);
+            }
+        }
+    }
     Ok(serde_json::json!({
         "self_host": self_host,
-        "seats": seats,
+        "seats": seat_vals,
         "alerts": alerts,
         "generated_at": now,
     })
@@ -781,5 +823,78 @@ mod tests {
             serde_json::from_str(&seat_detail_body(&c, "ghost", now).unwrap()).unwrap();
         assert_eq!(empty["seat"], "ghost");
         assert!(empty["task"].is_null());
+    }
+
+    /// A ship's empty presence must not mean an empty seats block: fresh
+    /// mirror rows fill the fleet in (TRAY-SEATS-EMPTY, empty to non-empty).
+    #[test]
+    fn mirror_seats_fill_a_ships_empty_health() {
+        let c = db();
+        let now = store::loadsample::now_secs();
+        let path =
+            std::env::temp_dir().join(format!("fleetd-health-merge-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        // RED ground: no mirror file, an empty ledger reads no seats.
+        let body: serde_json::Value =
+            serde_json::from_str(&health_json_with(&c, "imac", now, Some(&path)).unwrap()).unwrap();
+        assert_eq!(body["seats"].as_array().unwrap().len(), 0);
+
+        crate::fleet_health::apply_flagship_body(
+            r#"{"self_host":"flagship","seats":[
+                 {"seat":"falcon","host":"flagship","level":"busy","session_alive":true,
+                  "state":null,"idle_min":null,"inflight":1,"stuck_review":0,
+                  "open":2,"blocked":0,"load_gate":"open","reasons":[]},
+                 {"seat":"beacon","host":"cuihaitao","level":"idle","session_alive":true,
+                  "state":null,"idle_min":null,"inflight":0,"stuck_review":0,
+                  "open":0,"blocked":0,"load_gate":"open","reasons":[]}],
+               "alerts":[],"generated_at":1}"#,
+            now,
+            "http://flagship:3790",
+            &path,
+        )
+        .unwrap();
+
+        let body: serde_json::Value =
+            serde_json::from_str(&health_json_with(&c, "imac", now, Some(&path)).unwrap()).unwrap();
+        let seats = body["seats"].as_array().unwrap();
+        assert_eq!(seats.len(), 2, "mirror rows surface on a ship: {body}");
+        assert!(seats.iter().any(|s| s["seat"] == "beacon"));
+        assert!(seats.iter().any(|s| s["seat"] == "falcon"));
+
+        // Local wins on a collision: a local falcon row stays the local
+        // one (host = this serve), and the name appears exactly once.
+        c.execute(
+            "INSERT INTO presence (seat, state, last_output_ts, blocked_todos, open_todos, updated_at)
+             VALUES ('falcon', 'idle', ?1, 0, 0, ?2)",
+            rusqlite::params![now - 30, now],
+        )
+        .unwrap();
+        let body: serde_json::Value =
+            serde_json::from_str(&health_json_with(&c, "imac", now, Some(&path)).unwrap()).unwrap();
+        let falcons: Vec<&serde_json::Value> = body["seats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["seat"] == "falcon")
+            .collect();
+        assert_eq!(falcons.len(), 1, "no duplicate falcon row: {body}");
+        assert_eq!(falcons[0]["host"], "imac", "local row wins: {body}");
+
+        // Past the freshness horizon the whole mirror drops: stale fleet
+        // data must not read as live seats.
+        let body: serde_json::Value = serde_json::from_str(
+            &health_json_with(
+                &c,
+                "imac",
+                now + crate::fleet_health::MIRROR_STALE_SECS + 1,
+                Some(&path),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let seats = body["seats"].as_array().unwrap();
+        assert_eq!(seats.len(), 1, "stale mirror drops out: {body}");
+        assert_eq!(seats[0]["seat"], "falcon", "local rows survive: {body}");
+        let _ = std::fs::remove_file(&path);
     }
 }

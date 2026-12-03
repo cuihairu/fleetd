@@ -57,6 +57,30 @@ pub fn fetch_machines_via_socket() -> Option<Vec<MachineStat>> {
     None // windows named-pipe face lands with the windows service build
 }
 
+/// CLI side of the health face (`fleetd health`): the serve's own answer
+/// over the flagship socket — the same body the tray's seats block reads,
+/// mirror merge included, so a CLI cannot disagree with the tray.
+#[cfg(unix)]
+pub fn fetch_health_via_socket() -> Option<String> {
+    use std::os::unix::net::UnixStream;
+    let mut s = UnixStream::connect(flagship_socket_path()).ok()?;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(3)))
+        .ok()?;
+    s.write_all(b"GET /v1/health HTTP/1.1\r\nHost: fleetd\r\nConnection: close\r\n\r\n")
+        .ok()?;
+    let mut buf = Vec::new();
+    let _ = s.read_to_end(&mut buf);
+    let raw = String::from_utf8_lossy(&buf).to_string();
+    let body = raw.split("\r\n\r\n").nth(1)?.trim().to_string();
+    serde_json::from_str::<serde_json::Value>(&body).ok()?;
+    Some(body)
+}
+
+#[cfg(not(unix))]
+pub fn fetch_health_via_socket() -> Option<String> {
+    None // windows CLI reads the local ledger (the tray keeps its AF_UNIX face)
+}
+
 /// Wall clock in whole seconds, the only form the ledger and the adopted
 /// registry use. One helper so call sites stay honest about the unit.
 pub fn now_secs() -> i64 {
