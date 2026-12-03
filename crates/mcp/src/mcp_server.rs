@@ -733,7 +733,7 @@ impl FleetMcp {
         })
     }
 
-    /// pkgmgr set-source over MCP (SEAT-DISPATCH-MCP-001 缺面): same
+    /// pkgmgr set-source over MCP (SEAT-DISPATCH-MCP-001 missing face): same
     /// backup → apply → verify-read-back face as the CLI, over the hostexec
     /// transport. Switch or --restore; the verified post-state comes back.
     #[tool(
@@ -1111,7 +1111,7 @@ pub struct DispatchQuery {
     pub source: Option<String>,
 }
 
-/// pkgmgr set-source over MCP (SEAT-DISPATCH-MCP-001 缺面补齐): the same
+/// pkgmgr set-source over MCP (SEAT-DISPATCH-MCP-001 face filled in): the same
 /// backup → apply → verify(-read-back) face as `fleetd pkgmgr set-source`.
 #[derive(Deserialize, serde::Serialize, rmcp::schemars::JsonSchema)]
 pub struct SetSourceQuery {
