@@ -415,63 +415,56 @@ fn store_agent_bundle_for(
 /// Generic over Read+Write: HTTP parsing only reads and writes, so the
 /// UnixListener and socket faces reuse the same path (2026-11-27 UNIX
 /// socket default face split).
-/// The board's seat stream face (SEAT-CHANNEL-STREAM slice 3): GET
-/// /v1/seats/<seat>/stream answers `text/event-stream`, replays the last
-/// tail lines of the channel transcript, then follows it — one `data:`
-/// event per transcript line, an SSE comment ping keeping idle proxies
-/// honest. Bounded at 30 minutes so a forgotten tab cannot hold a thread
-/// forever; EventSource reconnects on close and replays the tail. A seat
-/// without a stream channel gets one honest line instead of an empty
-/// stream (an EventSource would just spin retrying a seat that will never
-/// produce one).
-fn seat_stream_sse<S: Read + Write + PeerAddr>(stream: &mut S, seat: &str) -> Result<()> {
-    // Seat names are identifiers, never paths — one strict charset check
-    // before the name touches any file system path.
-    if seat.is_empty() || !seat.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+/// Replay a transcript tail, then follow it using resumable SSE cursors.
+fn seat_stream_sse<S: Write>(stream: &mut S, seat: &str, last_event_id: Option<&str>) -> Result<()> {
+    if seat.is_empty()
+        || seat.len() > 128
+        || !seat.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
-        stream.write_all(
-            b"HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 23\r\n\r\n{\"error\":\"bad seat\"}\n",
-        )?;
+        let body = r#"{"error":"bad seat"}"#;
+        write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len())?;
         return Ok(());
     }
     let transcript = crate::seatstream::channel_dir(seat).join("transcript.txt");
     stream.write_all(
-        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
     )?;
-    let mut emit = |s: &mut S, line: &str| -> std::io::Result<()> {
-        write!(s, "data: {line}\n\n")?;
-        s.flush()
-    };
-    if !transcript.is_file() {
-        let executor = store::ledger::open()
-            .and_then(|c| store::ledger::executor_of(&c, seat))
-            .unwrap_or_else(|_| "tmux".to_string());
-        let note = if executor == "stream" {
-            "no turns yet - the channel opens on the first `fleetd seat fire`".to_string()
-        } else {
-            format!(
-                "seat {seat} runs on the {executor} executor - no stream channel (read-only board: attach via tmux)"
-            )
-        };
-        let _ = emit(stream, &note);
-        return Ok(());
-    }
-    let tail = crate::seatstream::tail_file(&transcript, 200);
-    for line in tail.lines() {
-        let _ = emit(stream, line);
-    }
-    let mut offset = std::fs::metadata(&transcript).map(|m| m.len()).unwrap_or(0);
+    let mut cursor = last_event_id.and_then(crate::transcript::Cursor::parse);
+    let mut resume = last_event_id.is_some();
+    let mut ready = false;
+    let mut waiting = false;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30 * 60);
     while std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(800));
-        for line in crate::seatstream::new_lines_since(&transcript, &mut offset) {
-            if emit(stream, &line).is_err() {
-                return Ok(()); // client hung up
+        match std::fs::File::open(&transcript) {
+            Ok(file) => {
+                if !ready {
+                    stream.write_all(b"event: ready\ndata: connected\n\n")?;
+                    ready = true;
+                    waiting = false;
+                }
+                crate::transcript::write_batch(file, stream, &mut cursor, resume)?;
+                resume = false;
             }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if !waiting {
+                    let executor = store::ledger::open()
+                        .and_then(|c| store::ledger::executor_of(&c, seat))
+                        .unwrap_or_else(|_| "tmux".to_string());
+                    if executor != "stream" {
+                        write!(stream, "event: unavailable\ndata: Seat {seat} has no stream channel.\n\n")?;
+                        stream.flush()?;
+                        return Ok(());
+                    }
+                    stream.write_all(b"event: waiting\ndata: Waiting for a transcript.\n\n")?;
+                    ready = false;
+                    waiting = true;
+                }
+            }
+            Err(e) => return Err(e.into()),
         }
-        if emit(stream, ": ping").is_err() {
-            return Ok(());
-        }
+        stream.write_all(b": ping\n\n")?;
+        stream.flush()?;
+        std::thread::sleep(std::time::Duration::from_millis(800));
     }
     Ok(())
 }
@@ -546,8 +539,13 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
     if let Some(seat) = req_path
         .strip_prefix("/v1/seats/")
         .and_then(|r| r.strip_suffix("/stream"))
+        .filter(|_| request_line.starts_with("GET "))
     {
-        return seat_stream_sse(stream, seat);
+        let last_event_id = head.lines().filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case("last-event-id"))
+            .map(|(_, value)| value.trim())
+            .filter(|value| !value.is_empty());
+        return seat_stream_sse(stream, seat, last_event_id);
     }
 
     // The oplog full-text face (/v1/oplog/<id>.log) answers text/plain —
@@ -1215,26 +1213,39 @@ fn schema_write_guard() -> Option<(u16, String)> {
     })
 }
 
-pub fn status_json() -> String {
-    // VERSION-NEGOT-001 / graceful-upgrade faces: the drain flag, the
-    // schema mode and the incompatible-ship list ride every status
-    // answer. An unopenable ledger degrades each to a safe default —
-    // this face must answer even when the ledger cannot.
-    let drain = store::ledger::open()
-        .and_then(|c| store::queue::drain_since(&c))
-        .unwrap_or(None);
-    let schema = match store::ledger::schema_degraded() {
-        Some((db, binary)) => serde_json::json!({
-            "db": db, "binary": binary, "mode": "read_only",
-        }),
-        None => serde_json::json!({
-            "db": store::ledger::SCHEMA_VERSION,
-            "binary": store::ledger::SCHEMA_VERSION,
-            "mode": "normal",
-        }),
+fn status_schema(c: &rusqlite::Connection) -> Result<serde_json::Value> {
+    let db = store::ledger::schema_version(c)?;
+    let binary = store::ledger::SCHEMA_VERSION;
+    let query_only: bool = c.pragma_query_value(None, "query_only", |row| row.get(0))?;
+    let mode = if db > binary || query_only || c.is_readonly(rusqlite::DatabaseName::Main)? {
+        "read_only"
+    } else if db == binary {
+        "normal"
+    } else {
+        "unavailable"
     };
-    let incompatible: Vec<serde_json::Value> = store::ledger::open()
-        .and_then(|c| store::iroh::incompatible_list(&c))
+    Ok(serde_json::json!({ "db": db, "binary": binary, "mode": mode }))
+}
+
+pub fn status_json() -> String {
+    // Keep answering even when the ledger cannot open, but report that
+    // condition so update readiness checks can fail closed.
+    let ledger = store::ledger::open();
+    let drain = ledger
+        .as_ref()
+        .ok()
+        .and_then(|c| store::queue::drain_since(c).ok().flatten());
+    let schema = ledger
+        .as_ref()
+        .ok()
+        .and_then(|c| status_schema(c).ok())
+        .unwrap_or_else(|| serde_json::json!({
+            "db": null, "binary": store::ledger::SCHEMA_VERSION, "mode": "unavailable"
+        }));
+    let incompatible: Vec<serde_json::Value> = ledger
+        .as_ref()
+        .ok()
+        .and_then(|c| store::iroh::incompatible_list(c).ok())
         .unwrap_or_default()
         .into_iter()
         .map(|m| {
@@ -1248,6 +1259,7 @@ pub fn status_json() -> String {
         .collect();
     serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
+        "build_hash": crate::selfupdate::BUILD_HASH,
         "in_flight": store::ledger::in_flight_count(),
         "drain": drain,
         "schema": schema,

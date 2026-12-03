@@ -18,8 +18,7 @@ use rusqlite::OptionalExtension;
 
 pub const QUEUE_TABLE: &str = "task_queue";
 
-/// The current (post-v7) task_queue shape, for in-place rebuilds after a
-/// corruption recovery drops the damaged table.
+/// Current task queue schema used for in-place recovery.
 pub fn ddl() -> &'static str {
     "CREATE TABLE IF NOT EXISTS task_queue (
         id TEXT PRIMARY KEY,
@@ -40,10 +39,13 @@ pub fn ddl() -> &'static str {
         dedup_key TEXT,
         task_brief TEXT,
         completed_at INTEGER,
-        requires TEXT NOT NULL DEFAULT '[]'
+        requires TEXT NOT NULL DEFAULT '[]',
+        review_at INTEGER
     );
     CREATE INDEX IF NOT EXISTS idx_task_queue_ready
         ON task_queue(status, priority, created_at);
+    CREATE INDEX IF NOT EXISTS idx_task_queue_repo_ready
+        ON task_queue(repo, status, priority, created_at);
     CREATE INDEX IF NOT EXISTS idx_task_queue_dedup
         ON task_queue(dedup_key, status);"
 }
@@ -84,7 +86,6 @@ pub fn ci_pending_arm(
              updated_at=excluded.updated_at, tries=0",
         rusqlite::params![repo, due_at, sha, now],
     )?;
-    bump_writes();
     Ok(())
 }
 
@@ -108,7 +109,6 @@ pub fn ci_pending_rearm(
              updated_at=excluded.updated_at, tries=excluded.tries",
         rusqlite::params![repo, due_at, sha, now, tries],
     )?;
-    bump_writes();
     Ok(())
 }
 
@@ -137,7 +137,6 @@ pub fn ci_pending_due(
 /// due date exactly once; a re-arm inserts a fresh row).
 pub fn ci_pending_delete(c: &rusqlite::Connection, repo: &str) -> Result<()> {
     c.execute("DELETE FROM ci_check_pending WHERE repo=?1", [repo])?;
-    bump_writes();
     Ok(())
 }
 
@@ -216,21 +215,26 @@ pub fn task_body(row: &QueueRow) -> String {
     std::fs::read_to_string(&row.task_file).unwrap_or_default()
 }
 
-/// Mutation counter for the RDB-style snapshot trigger (persistence
-/// increment ②): every queue state change bumps it; the snapshot job fires
-/// after 50 bumps or 300s, whichever first. In-process only — after a
-/// serve restart the wall-clock condition covers the gap.
-static QUEUE_WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-pub(crate) fn bump_writes() {
-    use std::sync::atomic::Ordering::Relaxed;
-    QUEUE_WRITES.fetch_add(1, Relaxed);
+/// Count committed queue row changes across all connections and processes.
+pub(crate) fn install_write_counter(c: &rusqlite::Connection) -> Result<()> {
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS task_queue_writes (
+             singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+             writes INTEGER NOT NULL
+         );
+         INSERT OR IGNORE INTO task_queue_writes VALUES (1, 0);
+         CREATE TRIGGER IF NOT EXISTS task_queue_count_insert AFTER INSERT ON task_queue
+         BEGIN UPDATE task_queue_writes SET writes = writes + 1 WHERE singleton = 1; END;
+         CREATE TRIGGER IF NOT EXISTS task_queue_count_update AFTER UPDATE ON task_queue
+         BEGIN UPDATE task_queue_writes SET writes = writes + 1 WHERE singleton = 1; END;
+         CREATE TRIGGER IF NOT EXISTS task_queue_count_delete AFTER DELETE ON task_queue
+         BEGIN UPDATE task_queue_writes SET writes = writes + 1 WHERE singleton = 1; END;",
+    )?;
+    Ok(())
 }
 
-/// Total queue mutations since process start (snapshot trigger input).
-pub fn queue_writes() -> u64 {
-    use std::sync::atomic::Ordering::Relaxed;
-    QUEUE_WRITES.load(Relaxed)
+pub(crate) fn queue_writes(c: &rusqlite::Connection) -> Result<u64> {
+    Ok(c.query_row("SELECT writes FROM task_queue_writes WHERE singleton = 1", [], |r| r.get(0))?)
 }
 
 pub fn get_row(c: &rusqlite::Connection, id: &str) -> Result<QueueRow> {
@@ -435,7 +439,6 @@ fn submit_with_locked(c: &rusqlite::Connection, opts: SubmitOpts<'_>) -> Result<
             requires
         ],
     )?;
-    bump_writes();
     Ok(id)
 }
 
@@ -548,7 +551,6 @@ fn claim_next_where(
                 rusqlite::params![seat, now, id],
             )?;
             if rows == 1 {
-                bump_writes();
                 return Ok(Some(get_row(c, &id)?));
             }
             // Lost the race on this id; try the next candidate.
@@ -614,7 +616,6 @@ pub fn reclaim_dead_seats(
                  WHERE id=?3",
                 rusqlite::params![next, now_secs(), id],
             )?;
-            bump_writes();
             dead.push(id);
         } else {
             c.execute(
@@ -624,7 +625,6 @@ pub fn reclaim_dead_seats(
                  WHERE id=?2",
                 rusqlite::params![next, id],
             )?;
-            bump_writes();
             requeued.push(id);
         }
     }
@@ -643,7 +643,6 @@ pub fn mark_delivered(c: &rusqlite::Connection, id: &str, seat: &str) -> Result<
          WHERE id=?1 AND status IN ('claimed','delivered')",
         rusqlite::params![id, seat, now_secs()],
     )?;
-    bump_writes();
     // Pull semantics (TRAY-HEALTH-001): the handoff IS the local pull — the
     // seat now holds the task as `pending` until its first progress report.
     crate::seatqueue::pull_pending(c, seat, id)?;
@@ -685,7 +684,6 @@ pub fn requeue_after_failure(c: &rusqlite::Connection, id: &str, reason: &str) -
             rusqlite::params![attempt, reason, id],
         )?;
     }
-    bump_writes();
     Ok(())
 }
 
@@ -734,7 +732,6 @@ pub fn preempt_kill(c: &rusqlite::Connection, id: &str, reason: &str) -> Result<
          WHERE id=?4",
         rusqlite::params![attempt + 1, now_secs(), reason, id],
     )?;
-    bump_writes();
     crate::seatqueue::finish_task(c, id, "killed")?;
     Ok(true)
 }
@@ -777,7 +774,6 @@ pub fn reclaim_stale(c: &rusqlite::Connection) -> Result<(Vec<String>, Vec<Strin
                  WHERE id=?3",
                 rusqlite::params![next, now_secs(), id],
             )?;
-            bump_writes();
             dead.push(id);
         } else {
             c.execute(
@@ -787,7 +783,6 @@ pub fn reclaim_stale(c: &rusqlite::Connection) -> Result<(Vec<String>, Vec<Strin
                  WHERE id=?2",
                 rusqlite::params![next, id],
             )?;
-            bump_writes();
             requeued.push(id);
         }
     }
@@ -817,7 +812,6 @@ pub fn reclaim_stale(c: &rusqlite::Connection) -> Result<(Vec<String>, Vec<Strin
                  WHERE id=?3",
                 rusqlite::params![next, now_secs(), id],
             )?;
-            bump_writes();
             dead.push(id);
         } else {
             c.execute(
@@ -827,7 +821,6 @@ pub fn reclaim_stale(c: &rusqlite::Connection) -> Result<(Vec<String>, Vec<Strin
                  WHERE id=?2",
                 rusqlite::params![next, id],
             )?;
-            bump_writes();
             requeued.push(id);
         }
     }
@@ -913,7 +906,6 @@ pub fn request_done(
                     row.status
                 );
             }
-            bump_writes();
             // The local mirror settles only here — report_done on the
             // global queue is what "done" means for the seat's row too.
             crate::seatqueue::finish_task(c, id, "done")?;
@@ -938,7 +930,6 @@ pub fn request_done(
                     row.status
                 );
             }
-            bump_writes();
             // In review the seat no longer holds the work — the mirror
             // leaves the active set (done lands when review passes).
             crate::seatqueue::finish_task(c, id, "done")?;
@@ -989,7 +980,6 @@ pub fn gate_pass(c: &rusqlite::Connection, id: &str, dispatch_id: i64, evidence:
         ],
     )?;
     if n > 0 {
-        bump_writes();
         crate::seatqueue::finish_task(c, id, "done")?;
     }
     Ok(())
@@ -1034,7 +1024,6 @@ pub fn review(c: &rusqlite::Connection, id: &str, pass: bool, note: Option<&str>
         }
         crate::seatqueue::finish_task(c, id, "expired")?;
     }
-    bump_writes();
     Ok(())
 }
 
@@ -1064,7 +1053,6 @@ pub fn fail(c: &rusqlite::Connection, id: &str, seat: &str, reason: &str) -> Res
         );
     }
     crate::seatqueue::finish_task(c, id, "expired")?;
-    bump_writes();
     Ok(())
 }
 
@@ -1077,7 +1065,6 @@ pub fn mark_skipped(c: &rusqlite::Connection, id: &str, note: &str) -> Result<()
          WHERE id=?3 AND status IN ('queued','claimed','delivered')",
         rusqlite::params![now_secs(), note, id],
     )?;
-    bump_writes();
     Ok(())
 }
 
@@ -1092,7 +1079,6 @@ pub fn release_waiting(c: &rusqlite::Connection, id: &str, note: &str) -> Result
          WHERE id=?2 AND status='claimed'",
         rusqlite::params![note, id],
     )?;
-    bump_writes();
     Ok(())
 }
 
@@ -1325,7 +1311,6 @@ pub fn archive_due(c: &rusqlite::Connection, cutoff: i64) -> Result<usize> {
            AND completed_at IS NOT NULL AND completed_at < {cutoff};
          COMMIT;"
     ))?;
-    bump_writes();
     Ok(ids.len())
 }
 

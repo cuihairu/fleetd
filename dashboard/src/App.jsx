@@ -14,24 +14,31 @@ function Bar({ label, value }) {
   );
 }
 
-function usePoll(load, interval = REFRESH_MS) {
-  const [data, setData] = useState(null);
-  const [error, setError] = useState('');
+function usePoll(url, interval = REFRESH_MS) {
+  const [snapshot, setSnapshot] = useState({ url, data: null, error: '' });
   useEffect(() => {
-    let alive = true;
+    const controller = new AbortController();
+    let timer;
     const tick = async () => {
       try {
-        const v = await load();
-        if (alive) { setData(v); setError(''); }
-      } catch (e) {
-        if (alive) setError(String(e.message || e));
+        const data = await get(url, { signal: controller.signal });
+        if (!controller.signal.aborted) setSnapshot({ url, data, error: '' });
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setSnapshot((previous) => ({
+            url,
+            data: previous.url === url ? previous.data : null,
+            error: String(error.message || error),
+          }));
+        }
+      } finally {
+        if (!controller.signal.aborted) timer = setTimeout(tick, interval);
       }
     };
     tick();
-    const id = setInterval(tick, interval);
-    return () => { alive = false; clearInterval(id); };
-  }, [interval]);
-  return { data, error };
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [url, interval]);
+  return snapshot.url === url ? snapshot : { data: null, error: '' };
 }
 
 function ViaBadge({ via }) {
@@ -104,13 +111,13 @@ function TaskTable({ rows }) {
   );
 }
 
-function TasksView({ onWatch }) {
-  const { data: queue } = usePoll(() => get('/v1/queue'));
-  const { data: summary } = usePoll(() => get('/v1/fleet/summary'));
-  const { data: loads } = usePoll(() => get('/v1/load'));
-  const { data: machines } = usePoll(() => get('/v1/machines'));
-  const { data: resources } = usePoll(() => get('/v1/resources'));
-  const { data: routes } = usePoll(() => get('/v1/routes'));
+function TasksView({ onWatch, onPick }) {
+  const { data: queue } = usePoll('/v1/queue');
+  const { data: summary } = usePoll('/v1/fleet/summary');
+  const { data: loads } = usePoll('/v1/load');
+  const { data: machines } = usePoll('/v1/machines');
+  const { data: resources } = usePoll('/v1/resources');
+  const { data: routes } = usePoll('/v1/routes');
   const [repo, setRepo] = useState('');
   const [status, setStatus] = useState('');
   const [source, setSource] = useState('');
@@ -122,7 +129,7 @@ function TasksView({ onWatch }) {
     <>
       <section className="panel">
         <h2>Machine resources</h2>
-        <MachineGrid loads={loads} machines={machines} resources={resources} routes={routes} onPick={(h) => setParams('host', h)} />
+        <MachineGrid loads={loads} machines={machines} resources={resources} routes={routes} onPick={onPick} />
       </section>
       <section className="panel">
         <h2>Task pipeline {queue?.counts ? JSON.stringify(queue.counts) : ''}</h2>
@@ -156,7 +163,7 @@ function TasksView({ onWatch }) {
 }
 
 function HostView({ host, onBack }) {
-  const { data, error } = usePoll(() => get(`/v1/host/${encodeURIComponent(host)}`));
+  const { data, error } = usePoll(`/v1/host/${encodeURIComponent(host)}`);
   return (
     <>
       <button className="back" onClick={onBack}>← all hosts</button>
@@ -197,10 +204,10 @@ function HostView({ host, onBack }) {
 }
 
 function HostOverview({ onPick }) {
-  const { data: loads } = usePoll(() => get('/v1/load'));
-  const { data: machines } = usePoll(() => get('/v1/machines'));
-  const { data: resources } = usePoll(() => get('/v1/resources'));
-  const { data: routes } = usePoll(() => get('/v1/routes'));
+  const { data: loads } = usePoll('/v1/load');
+  const { data: machines } = usePoll('/v1/machines');
+  const { data: resources } = usePoll('/v1/resources');
+  const { data: routes } = usePoll('/v1/routes');
   return <MachineGrid loads={loads} machines={machines} resources={resources} routes={routes} onPick={onPick} />;
 }
 
@@ -253,7 +260,7 @@ function HealthGrid({ seats, selfHost, onWatch }) {
 }
 
 function HealthView({ onWatch }) {
-  const { data, error } = usePoll(() => get('/v1/health'));
+  const { data, error } = usePoll('/v1/health');
   return (
     <>
       <HealthBanner alerts={data?.alerts} seats={data?.seats} />
@@ -273,16 +280,39 @@ function HealthView({ onWatch }) {
 // (and `seat fire`), the board only watches.
 function SeatStreamView({ seat, onBack }) {
   const [lines, setLines] = useState([]);
-  const [live, setLive] = useState(false);
+  const [connection, setConnection] = useState('connecting…');
+  const [notice, setNotice] = useState('');
   const boxRef = useRef(null);
-  const { data: summary } = usePoll(() => get('/v1/fleet/summary'));
+  const { data: summary } = usePoll('/v1/fleet/summary');
   const me = (summary?.seats || []).find((s) => s.seat === seat);
   useEffect(() => {
     setLines([]);
-    setLive(false);
+    setConnection('connecting…');
+    setNotice('');
     const es = new EventSource(`/v1/seats/${encodeURIComponent(seat)}/stream`);
-    es.onopen = () => setLive(true);
-    es.onmessage = (e) => setLines((prev) => [...prev.slice(-800), e.data]);
+    es.onopen = () => setConnection('connected');
+    es.onerror = () => setConnection('reconnecting…');
+    es.onmessage = (event) => {
+      setConnection('live');
+      setLines((previous) => [...previous.slice(-799), event.data]);
+    };
+    es.addEventListener('waiting', (event) => {
+      setConnection('waiting');
+      setNotice(event.data);
+    });
+    es.addEventListener('ready', () => {
+      setConnection('live');
+      setNotice((previous) => previous.startsWith('Transcript gap') ? previous : '');
+    });
+    es.addEventListener('gap', (event) => {
+      setNotice(event.data);
+      setLines([]);
+    });
+    es.addEventListener('unavailable', (event) => {
+      setConnection('unavailable');
+      setNotice(event.data);
+      es.close();
+    });
     return () => es.close();
   }, [seat]);
   useEffect(() => {
@@ -296,8 +326,9 @@ function SeatStreamView({ seat, onBack }) {
         <h2>
           seat {seat}
           {me && <span className={`badge ${me.status}`}>{me.status}</span>}
-          <span className={`badge via ${live ? 'ok' : ''}`}>{live ? 'live' : 'connecting…'}</span>
+          <span className={`badge via ${connection === 'live' ? 'ok' : ''}`}>{connection}</span>
         </h2>
+        {notice && <p role="status">{notice}</p>}
         <pre className="stream" ref={boxRef}>{lines.join('\n')}</pre>
         <p className="barlbl">
           <span>sse /v1/seats/{seat}/stream · tail 200 then follow</span>
@@ -344,7 +375,7 @@ export default function App() {
         <div className="meta">auto-refresh 30s · {hm(Date.now() / 1000)}</div>
       </header>
       <main>
-        {view === 'tasks' ? <TasksView onWatch={watch} /> : view === 'health' ? <HealthView onWatch={watch} /> : view === 'seat' && seat ? <SeatStreamView seat={seat} onBack={() => switchView('tasks')} /> : host ? <HostView host={host} onBack={() => switchView('tasks')} /> : <HostOverview onPick={pick} />}
+        {view === 'tasks' ? <TasksView onWatch={watch} onPick={pick} /> : view === 'health' ? <HealthView onWatch={watch} /> : view === 'seat' && seat ? <SeatStreamView seat={seat} onBack={() => switchView('tasks')} /> : host ? <HostView host={host} onBack={() => switchView('tasks')} /> : <HostOverview onPick={pick} />}
       </main>
     </>
   );

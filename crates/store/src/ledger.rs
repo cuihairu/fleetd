@@ -86,7 +86,7 @@ pub const META_SCHEMA_VERSION: &str = "schema_version";
 pub const META_SCHEMA_HISTORY: &str = "schema_history";
 
 /// Latest schema version this binary knows how to write and read.
-pub const SCHEMA_VERSION: i64 = 20;
+pub const SCHEMA_VERSION: i64 = 21;
 
 /// The ledger is newer than this binary — the refusal `migrate` gives an
 /// old build. Typed rather than a formatted string (MCP-SCHEMA-STALE) so a
@@ -570,6 +570,14 @@ fn m8_load_samples(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Repair queue tables previously restored using the pre-v16 schema.
+fn m21_queue_snapshot_counter(c: &Connection) -> Result<()> {
+    m15_task_queue_repo_index(c)?;
+    m16_task_queue_review_at(c)?;
+    crate::queue::install_write_counter(c)?;
+    set_meta(c, "queue_snapshot_writes_base", "0")
+}
+
 /// The ordered migration list. New schema changes append entries with
 /// version = previous + 1; existing entries are frozen history.
 static MIGRATIONS: &[Migration] = &[
@@ -673,6 +681,11 @@ static MIGRATIONS: &[Migration] = &[
         version: 20,
         description: "tasks: kind/payload/result columns for exec requests (AGENT-F2)",
         up: m20_tasks_exec,
+    },
+    Migration {
+        version: 21,
+        description: "task_queue: persistent write counter for snapshots",
+        up: m21_queue_snapshot_counter,
     },
 ];
 

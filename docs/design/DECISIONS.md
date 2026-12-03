@@ -68,7 +68,8 @@
   终态 done/failed/dead/skipped 释放 key
 - 老化：每等 2h 有效优先级升半级(floor 语义, 只影响排序不减到负)，饿单最终插队
 - 正文内联 task_brief 列，submit 即写，dispatch 读库不读外部文件(外部文件仅来源备注)；NULL 回退读文件兼容存量
-- 双层持久化：300s 或 50 写 dump 全表快照(bgsave 临时文件+原子 rename)；serve 启动探主库损坏(查表 b-tree 非 COUNT)自动恢复，深损把库改名 .corrupt-<ts> 旁置重建
+- 双层持久化：每 300 秒或累计 50 次已提交的队列行变更发布全表快照，SQLite 计数跨进程和重启保留，快照通过临时文件原子发布并记录来源账本。默认账本仍用 `~/.fleetd/queue-snapshot.db`，其他账本用各自的 `<账本文件名>.queue-snapshot.db`。
+- serve 启动读队列表以检测损坏。浅层恢复在一个事务中重建队列表和索引并回填数据，深层恢复保留损坏账本和随附文件，再发布预建的完整账本。快照缺失、不可用或来源不匹配时，启动报错并保留原账本。旧版默认快照没有来源标记，正常启动后由新快照替换。若仅剩旧快照可用于恢复，确认其确属默认账本后，可设置 `FLEETD_TRUST_LEGACY_QUEUE_SNAPSHOT=1` 运行一次恢复。
 - 归档：终态写 completed_at(INTEGER epoch, 与 created_at 家族一致)；archive job 每 1h 迁超 24h 终态行入 task_archive(事务内)；queue list 默认活跃 --archive 翻归档，stats 按 repo×source×日 汇总两表合计
 
 ## D-12 机器资源水位闸 LOADGUARD-001（有效 2026-11-30）

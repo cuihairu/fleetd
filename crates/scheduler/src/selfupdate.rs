@@ -359,7 +359,7 @@ pub(crate) fn tick_plan(up_to_date: bool, live: Option<(u64, u64)>, dirty: bool)
 /// `update_local` under the tick's rollback rule: the three steps as
 /// closures, so the rule itself is testable without touching a binary.
 fn update_local_guarded(restart: bool) -> Result<String, String> {
-    update_local_guarded_at(&built_binary(), restart)
+    update_local_guarded_at(&built_binary(), restart).map(|swap| format!("updated {}", swap.line()))
 }
 
 /// [`update_local_guarded`] against an explicit active path: the path is
@@ -370,7 +370,7 @@ fn update_local_guarded(restart: bool) -> Result<String, String> {
 /// leave the corrupt image live (observed in the drain acceptance,
 /// 2026-12-03: the restore landed on `fleetd.good`, the empty file stayed
 /// active). The caller's capture is the truth.
-fn update_local_guarded_at(active: &std::path::Path, restart: bool) -> Result<String, String> {
+fn update_local_guarded_at(active: &std::path::Path, restart: bool) -> Result<Swap, String> {
     let bak = active.with_extension("bak");
     let active = active.to_path_buf();
     guarded_rollback(
@@ -391,14 +391,14 @@ fn guarded_rollback(
     backup: impl FnOnce() -> Result<()>,
     update: impl FnOnce() -> Result<Swap>,
     rollback: impl FnOnce() -> Result<()>,
-) -> Result<String, String> {
+) -> Result<Swap, String> {
     if let Err(e) = backup() {
         return Err(format!(
             "update failed before the backup, binary untouched: {e:#}"
         ));
     }
     match update() {
-        Ok(swap) => Ok(format!("updated {}", swap.line())),
+        Ok(swap) => Ok(swap),
         Err(e) => match rollback() {
             Ok(()) => Err(format!("update failed, rolled back: {e:#}")),
             Err(rb) => Err(format!("update failed AND rollback failed: {e:#} | {rb:#}")),
@@ -494,33 +494,45 @@ pub fn wait_drained_on<F: Fn() -> i64>(
     }
 }
 
-/// One GET /v1/load answered 200 (serve alive, ledger readable)? Plain
-/// std TCP: no client dependency, one-shot probe.
-fn http_load_ok(port: u16) -> bool {
+/// Read one response from the local health interfaces.
+fn http_health_body(port: u16, path: &str) -> Option<String> {
     use std::io::{Read, Write};
-    let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", port)) else {
-        return false;
-    };
-    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(3)));
-    let req = "GET /v1/load HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
-    if s.write_all(req.as_bytes()).is_err() {
-        return false;
+    let timeout = std::time::Duration::from_secs(3);
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = std::net::TcpStream::connect_timeout(&addr, timeout).ok()?;
+    stream.set_read_timeout(Some(timeout)).ok()?;
+    stream.set_write_timeout(Some(timeout)).ok()?;
+    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut response = String::new();
+    stream.take(4 * 1024 * 1024).read_to_string(&mut response).ok()?;
+    let (headers, body) = response.split_once("\r\n\r\n")?;
+    let mut status = headers.lines().next()?.split_whitespace();
+    match (status.next(), status.next()) {
+        (Some("HTTP/1.0" | "HTTP/1.1"), Some("200")) => Some(body.to_string()),
+        _ => None,
     }
-    let mut buf = Vec::new();
-    if s.read_to_end(&mut buf).is_err() {
-        return false;
-    }
-    let text = String::from_utf8_lossy(&buf);
-    text.starts_with("HTTP/1.0 200") || text.starts_with("HTTP/1.1 200")
 }
 
-/// Post-swap health probe: within `window`, the restarted serve must be
-/// alive (FLEETD_ALIVE_CMD, default the systemd unit) AND answer
-/// /v1/load with 200 (implies the ledger opened and migrated without
-/// error). Port override: FLEETD_HEALTH_PORT (an isolated serve under
-/// test). Both must hold — a serve that is up but cannot open its
-/// ledger is exactly the case this probe exists to catch.
-pub fn health_probe(window: std::time::Duration) -> Result<(), String> {
+fn http_load_ok(port: u16) -> bool {
+    http_health_body(port, "/v1/load").is_some()
+}
+
+fn status_matches(body: &str, expected: &str) -> bool {
+    let Ok(status) = serde_json::from_str::<serde_json::Value>(body) else {
+        return false;
+    };
+    let schema = &status["schema"];
+    expected != "?"
+        && expected != "unknown"
+        && status["build_hash"].as_str() == Some(expected)
+        && schema["mode"].as_str() == Some("normal")
+        && schema["db"].as_i64().is_some()
+        && schema["db"] == schema["binary"]
+}
+
+/// A healthy restart serves the expected build and a read-write ledger.
+fn health_probe(window: std::time::Duration, expected: &str) -> Result<(), String> {
     let port: u16 = std::env::var("FLEETD_HEALTH_PORT")
         .ok()
         .and_then(|p| p.parse().ok())
@@ -535,16 +547,18 @@ pub fn health_probe(window: std::time::Duration) -> Result<(), String> {
             .output()
             .map(|o| o.status.success())
             .unwrap_or(false);
-        let http = http_load_ok(port);
-        if alive && http {
+        let status = http_health_body(port, "/v1/status");
+        let correct = status.as_deref().is_some_and(|body| status_matches(body, expected));
+        let load = correct && http_load_ok(port);
+        if alive && load {
             return Ok(());
         }
         if std::time::Instant::now() >= deadline {
             return Err(format!(
-                "health probe: alive={alive} /v1/load 200={http} (port {port})"
+                "health probe (port {port}): alive={alive}, expected build={expected}, matching build and writable schema={correct}, /v1/load healthy={load}"
             ));
         }
-        std::thread::sleep(std::time::Duration::from_secs(3));
+        std::thread::sleep(std::time::Duration::from_secs(3).min(deadline.saturating_duration_since(std::time::Instant::now())));
     }
 }
 
@@ -575,10 +589,11 @@ pub fn update_local_drained(drain_timeout_secs: u64, restart: bool) -> Result<St
         // The guarded update already rolled itself back on its own
         // failure; without a restart there is no new process to probe.
         let _ = set_drain(false);
-        return outcome;
+        return outcome.map(|swap| format!("updated {}", swap.line()));
     }
-    let line = outcome?;
-    match health_probe(std::time::Duration::from_secs(HEALTH_PROBE_WINDOW_SECS)) {
+    let swap = outcome?;
+    let line = format!("updated {}", swap.line());
+    match health_probe(std::time::Duration::from_secs(HEALTH_PROBE_WINDOW_SECS), &swap.pushed) {
         Ok(()) => {
             note("update_healthy", &format!("{} (probe passed)", line));
             Ok(line)
@@ -589,7 +604,7 @@ pub fn update_local_drained(drain_timeout_secs: u64, restart: bool) -> Result<St
                 &format!("{probe}; swapping the .bak back"),
             );
             match rollback_at(&active, true) {
-                Ok(()) => match health_probe(std::time::Duration::from_secs(HEALTH_PROBE_WINDOW_SECS))
+                Ok(()) => match health_probe(std::time::Duration::from_secs(HEALTH_PROBE_WINDOW_SECS), &swap.remote_before)
                 {
                     Ok(()) => Err(format!(
                         "update unhealthy after swap, rolled back, serve healthy again: {probe}"
@@ -1610,7 +1625,7 @@ mod tests {
         assert_eq!(out, "update failed AND rollback failed: pull failed | no .bak");
         // Success: the swap line, no rollback.
         let out = guarded_rollback(|| Ok(()), swap, roll_back).unwrap();
-        assert_eq!(out, "updated pushed 1111111, remote 0000000 -> 1111111");
+        assert_eq!(out.line(), "pushed 1111111, remote 0000000 -> 1111111");
         assert_eq!(rolled.get(), 1);
     }
 
@@ -1659,6 +1674,23 @@ mod tests {
         assert!(cleared.is_none(), "clear removes the flag: {cleared:?}");
         std::env::remove_var("FLEETD_DB");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restart_health_requires_expected_build_and_writable_schema() {
+        let mut status = serde_json::json!({
+            "build_hash": "abc1234",
+            "schema": {"db": 21, "binary": 21, "mode": "normal"}
+        });
+        assert!(status_matches(&status.to_string(), "abc1234"));
+        assert!(!status_matches(&status.to_string(), "ffc4321"));
+        status["schema"]["mode"] = "read_only".into();
+        assert!(!status_matches(&status.to_string(), "abc1234"));
+        status["schema"]["mode"] = "normal".into();
+        status["schema"]["db"] = 22.into();
+        assert!(!status_matches(&status.to_string(), "abc1234"));
+        status["schema"]["db"] = serde_json::Value::Null;
+        assert!(!status_matches(&status.to_string(), "abc1234"));
     }
 
     /// The health probe's HTTP half: a listener answering 200 on /v1/load

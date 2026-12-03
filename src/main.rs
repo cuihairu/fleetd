@@ -5220,7 +5220,7 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
     match store::queue_snapshot::restore_if_corrupt() {
         Ok(true) => eprintln!("fleetd serve: task queue recovered from snapshot"),
         Ok(false) => {}
-        Err(e) => eprintln!("fleetd serve: queue corruption probe skipped: {e:#}"),
+        Err(e) => return Err(e.context("fleetd serve: queue recovery failed")),
     }
     // Drain flag is a crash-survivable byproduct, never a wish: a serve
     // that (re)starts always resumes dispatch. The pre-restart drain

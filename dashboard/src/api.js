@@ -1,8 +1,8 @@
 // Shared data plumbing: one JSON fetcher plus small helpers. Every view
 // polls the read faces only — no write surface exists in the board.
 
-export async function get(url) {
-  const r = await fetch(url);
+export async function get(url, options) {
+  const r = await fetch(url, options);
   if (!r.ok) throw new Error(`${r.status} ${url}`);
   return r.json();
 }

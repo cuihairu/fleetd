@@ -184,7 +184,6 @@ pub fn expire_stale(c: &Connection) -> Result<(Vec<String>, Vec<(String, String)
                      WHERE id=?3",
                     rusqlite::params![next, now, task_id],
                 )?;
-                crate::queue::bump_writes();
             } else {
                 c.execute(
                     "UPDATE task_queue SET status='queued', attempt=?1,
@@ -193,7 +192,6 @@ pub fn expire_stale(c: &Connection) -> Result<(Vec<String>, Vec<(String, String)
                      WHERE id=?2",
                     rusqlite::params![next, task_id],
                 )?;
-                crate::queue::bump_writes();
                 requeued.push(task_id.clone());
             }
         }
