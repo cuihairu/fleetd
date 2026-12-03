@@ -804,6 +804,19 @@ fn status(cfg: &FleetConfig) -> Result<()> {
     } else {
         println!("\nALL HOSTS AT CAPACITY (or none reachable)");
     }
+    // VAULT-004: the LLM gateway stack's live health (litellm and the
+    // gateway class of tools), one row per registered service. DOWN rows
+    // are the red face; the svc-watch round (infra-check's 5m job) records
+    // the gateway_down/gateway_up events behind them.
+    println!("\nGATEWAY");
+    for svc in scheduler::svcwatch::REGISTERED_SERVICES {
+        let word = if scheduler::svcwatch::probe_service(svc) {
+            "UP"
+        } else {
+            "DOWN"
+        };
+        println!("  {:<14} {:<8}", svc.name, word);
+    }
     Ok(())
 }
 
@@ -4295,6 +4308,12 @@ fn main() -> Result<()> {
                 for (host, kind) in &written {
                     println!("infra-check: {host} -> {kind}");
                 }
+            }
+            // VAULT-004: the gateway stack rides the same 5m watch —
+            // gateway_down/gateway_up events, state in svc-watch.json.
+            let svc_written = scheduler::svcwatch::check_round(&scheduler::svcwatch::state_path())?;
+            for (svc, kind) in &svc_written {
+                println!("infra-check: {svc} -> {kind}");
             }
         }
         Some("kb") => {

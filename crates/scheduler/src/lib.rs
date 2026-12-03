@@ -20,6 +20,7 @@ pub mod review_check;
 pub mod route_state;
 pub mod scheduler;
 pub mod seatstream;
+pub mod svcwatch;
 pub mod selfupdate;
 pub mod sources;
 pub mod watch;
