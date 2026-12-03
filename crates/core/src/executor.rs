@@ -27,8 +27,9 @@
 use anyhow::{Context, Result};
 
 /// Which environment a seat's agent process runs in. Wire names are the
-/// lowercase forms (`tmux` / `container` / `native` / `vm`); `tmux` is the
-/// default for every seat that never registered an explicit environment.
+/// lowercase forms (`tmux` / `container` / `native` / `vm` / `stream`);
+/// `tmux` is the default for every seat that never registered an explicit
+/// environment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Executor {
     /// tmux session pane (today's every seat).
@@ -40,6 +41,10 @@ pub enum Executor {
     Native,
     /// virtual machine.
     Vm,
+    /// SEAT-CHANNEL-STREAM: fleetd spawns `claude -p --output-format
+    /// stream-json` per turn and reads the JSONL event stream — no tmux
+    /// anywhere (also the Windows-node face, item ⑤).
+    Stream,
 }
 
 impl Executor {
@@ -49,6 +54,7 @@ impl Executor {
             Executor::Container => "container",
             Executor::Native => "native",
             Executor::Vm => "vm",
+            Executor::Stream => "stream",
         }
     }
 
@@ -58,6 +64,7 @@ impl Executor {
             "container" => Some(Executor::Container),
             "native" => Some(Executor::Native),
             "vm" => Some(Executor::Vm),
+            "stream" => Some(Executor::Stream),
             _ => None,
         }
     }
@@ -177,7 +184,7 @@ mod tests {
 
     #[test]
     fn executor_wire_names_roundtrip() {
-        for name in ["tmux", "container", "native", "vm"] {
+        for name in ["tmux", "container", "native", "vm", "stream"] {
             let e = Executor::from_str(name).unwrap_or_else(|| panic!("{name} parses"));
             assert_eq!(e.as_str(), name);
         }

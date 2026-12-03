@@ -26,6 +26,7 @@ pub mod queue;
 pub mod reviewer;
 pub mod route;
 pub mod schedule;
+pub mod seatstream;
 pub mod singleinstance;
 pub mod targets;
 pub mod topology;
