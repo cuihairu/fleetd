@@ -558,6 +558,14 @@ fn feed_in(
 ) -> Result<Option<String>> {
     std::fs::create_dir_all(dir).with_context(|| format!("mkdir {}", dir.display()))?;
     if busy(dir) {
+        // The inbox turn still counts as a dispatch: its stop event needs a
+        // baseline to classify against, or it reads untracked and the
+        // continuation chain dies after one fed turn (caught live
+        // 2026-12-04: the scratch loop went stalled -> completed ->
+        // untracked, and a third todo item would have starved there).
+        if let Some(c) = c {
+            store::ledger::record_dispatch(c, seat, "auto-feed", None)?;
+        }
         let mut f = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -808,6 +816,41 @@ mod tests {
             inbox.contains("todo.md"),
             "the continuation order rides verbatim: {inbox}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn feed_to_a_busy_seat_records_the_dispatch_row() {
+        let dir = temp("feedbusyrow");
+        let st = RunState::running(std::process::id(), 1);
+        st.write(&dir).unwrap();
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE dispatches (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                seat TEXT NOT NULL, tag TEXT NOT NULL, fired_at INTEGER NOT NULL,
+                baseline_head TEXT, finished_at INTEGER, outcome TEXT,
+                head_at_finish TEXT, open_at_finish INTEGER, dirty_at_finish INTEGER, note TEXT,
+                state TEXT NOT NULL DEFAULT 'active', acceptance TEXT,
+                evidence_path TEXT, review_note TEXT,
+                reject_count INTEGER NOT NULL DEFAULT 0,
+                env_spec TEXT, data_spec TEXT);
+             CREATE TABLE seats (seat TEXT PRIMARY KEY, cwd TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'idle', current_tag TEXT,
+                baseline_head TEXT, updated_at INTEGER NOT NULL DEFAULT 0,
+                stopped_by TEXT, stopped_at INTEGER,
+                executor TEXT NOT NULL DEFAULT 'tmux');",
+        )
+        .unwrap();
+        let how = feed_in(&dir, Some(&c), "feed-seat").unwrap().unwrap();
+        assert_eq!(how, "inbox");
+        let n: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM dispatches WHERE tag='auto-feed'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1, "the inbox turn needs a baseline row");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
