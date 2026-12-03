@@ -448,6 +448,17 @@ fn check_one(c: &Connection, row: &ReviewRow, opts: &Options) -> Result<Outcome>
             }
         }
     }
+    // GATE-EVIDENCE-001: the log IS the evidence for an auto-pass — if its
+    // writes silently failed, the recorded path points at a hollow file
+    // and the pass must bounce instead of landing done.
+    if let Some(err) = log.write_error.clone() {
+        return Ok(fail(
+            c,
+            row,
+            &mut log,
+            &format!("evidence log write failed: {err}"),
+        ));
+    }
     let evidence = log.path.display().to_string();
     ledger::review_pass(c, row.id, &evidence)?;
     let note = format!(
@@ -711,6 +722,10 @@ impl Drop for Scratch {
 struct Log {
     path: PathBuf,
     file: std::fs::File,
+    /// GATE-EVIDENCE-001: first write failure, if any. A log that could
+    /// not actually be written is not evidence — the checker must refuse
+    /// to auto-pass on it instead of recording a hollow file.
+    write_error: Option<String>,
 }
 
 impl Log {
@@ -726,6 +741,7 @@ impl Log {
         Ok(Log {
             path: path.to_path_buf(),
             file,
+            write_error: None,
         })
     }
 
@@ -744,7 +760,11 @@ impl Log {
     }
 
     fn line(&mut self, s: &str) {
-        let _ = writeln!(self.file, "{s}");
+        if let Err(e) = writeln!(self.file, "{s}") {
+            // Keep the first failure; later lines likely fail the same way
+            // and the detail of the first one is the diagnosis.
+            self.write_error.get_or_insert(e.to_string());
+        }
     }
 
     /// A section heading for one step.
@@ -914,6 +934,29 @@ mod tests {
         assert!(body.contains("bytes cut"), "{body:.200}");
         assert!(body.ends_with("after\n"));
         assert!(body.starts_with("[stdout]\né"));
+    }
+
+    #[test]
+    fn log_write_failure_is_recorded_not_swallowed() {
+        // GATE-EVIDENCE-001: a log that cannot actually be written is not
+        // evidence — the failure must surface (the check_one gate refuses
+        // to auto-pass on it) instead of `let _ =` swallowing it.
+        let dir = std::env::temp_dir().join(format!(
+            "fleetd-check-logfail-{}-{}",
+            std::process::id(),
+            now_secs()
+        ));
+        let mut log = Log::open(&dir.join("x.log")).unwrap();
+        assert!(log.write_error.is_none());
+        log.line("writes fine");
+        assert!(log.write_error.is_none());
+        // Swap in a read-only handle: every subsequent write fails (EBADF).
+        log.file = std::fs::File::open(&log.path).unwrap();
+        log.line("this one fails");
+        log.line("so does this");
+        let err = log.write_error.expect("the first failure is kept");
+        assert!(!err.is_empty(), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

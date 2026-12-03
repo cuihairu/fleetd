@@ -1435,6 +1435,10 @@ pub fn review_pass(c: &Connection, id: i64, evidence: &str) -> Result<()> {
         !evidence.trim().is_empty(),
         "evidence required: review pass without evidence is refused"
     );
+    // GATE-EVIDENCE-001: a non-empty string is not evidence — the
+    // reference must resolve (local file/dir) or be an explicit
+    // cross-machine/URL reference before a dispatch lands done.
+    crate::queue::validate_evidence_reference(evidence)?;
     // GATE-STATE-RACE-001: the UPDATE re-checks the state the verdict was
     // made on — a concurrent pass/reject (or a reopen) between the check
     // and this write must surface as a conflict, not overwrite it.
@@ -2521,10 +2525,20 @@ mod tests {
         assert_eq!(dispatch_col(&c, id, "state"), "review");
     }
 
+    /// GATE-EVIDENCE-001: evidence references must resolve, so tests that
+    /// pass a real path materialize it first.
+    fn touch_evidence(path: &str) {
+        if let Some(dir) = std::path::Path::new(path).parent() {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(path, "evidence body").unwrap();
+    }
+
     #[test]
     fn review_pass_records_evidence_and_done() {
         let c = mem();
         let id = dispatch_in_review(&c, "kode", "kode-x-001");
+        touch_evidence("/tmp/fleetd-e2e/proof.txt");
         review_pass(&c, id, "/tmp/fleetd-e2e/proof.txt").unwrap();
         assert_eq!(dispatch_col(&c, id, "state"), "done");
         assert_eq!(
@@ -2615,6 +2629,9 @@ mod tests {
         let c = mem();
         let id = dispatch_in_review(&c, "kode", "kode-x-001");
         review_fail(&c, id, "tests do not compile").unwrap();
+        // The reference resolves: the refusal is the CAS conflict, not a
+        // missing file.
+        touch_evidence("/tmp/late-pass.txt");
         assert!(review_pass(&c, id, "/tmp/late-pass.txt").is_err());
         assert_eq!(dispatch_col(&c, id, "state"), "review_failed");
         assert_eq!(dispatch_col(&c, id, "review_note"), "tests do not compile");
@@ -2636,6 +2653,7 @@ mod tests {
         // verdict that never applied.
         let c = mem();
         let id = dispatch_in_review(&c, "kode", "kode-x-001");
+        touch_evidence("/tmp/fleetd-e2e/proof.txt");
         review_pass(&c, id, "/tmp/fleetd-e2e/proof.txt").unwrap();
         assert!(review_fail(&c, id, "late reject").is_err());
         assert_eq!(dispatch_col(&c, id, "state"), "done");

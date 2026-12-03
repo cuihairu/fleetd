@@ -784,6 +784,41 @@ pub fn reclaim_stale(c: &rusqlite::Connection) -> Result<(Vec<String>, Vec<Strin
     Ok((requeued, dead))
 }
 
+/// GATE-EVIDENCE-001: evidence must be verifiable before anything closes.
+/// Three accepted shapes: an existing readable local file or directory, an
+/// explicit http(s):// reference, or an scp-style `<host>:<path>`
+/// cross-machine reference (single-letter "host" = a Windows drive letter,
+/// so `C:\...` stays a local path). A bare path that resolves to nothing
+/// cannot close a job — "no evidence, no done" extends to evidence that
+/// does not exist. Both closing faces use this: request_done at hand-off
+/// and review/ledger review_pass at verdict time (a file deleted between
+/// the two is caught at the verdict).
+pub fn validate_evidence_reference(evidence: &str) -> Result<()> {
+    let e = evidence.trim();
+    if e.is_empty() {
+        bail!("no evidence, no done (GATE-001 safe gate)");
+    }
+    if e.starts_with("http://") || e.starts_with("https://") {
+        return Ok(());
+    }
+    if let Some((host, path)) = e.split_once(':') {
+        let cross_machine = host.len() > 1
+            && !host.contains('/')
+            && !host.contains('\\')
+            && !path.is_empty();
+        if cross_machine {
+            return Ok(());
+        }
+    }
+    let md = std::fs::metadata(e)
+        .with_context(|| format!("evidence missing or unreadable: {e}"))?;
+    if md.is_dir() {
+        return Ok(());
+    }
+    std::fs::File::open(e).with_context(|| format!("evidence not readable: {e}"))?;
+    Ok(())
+}
+
 /// A seat reports completion. GATE linkage (user ③: done must be marked explicitly,
 /// and GATE-001's rule — no evidence, no done — applies to jobs too):
 /// self-check tasks land done directly; undeclared/adversarial/user-
@@ -805,9 +840,9 @@ pub fn request_done(
         bail!("status {} is not claimable for completion", row.status);
     }
     let evidence = evidence_path.trim();
-    if evidence.is_empty() {
-        bail!("no evidence, no done (GATE-001 safe gate)");
-    }
+    // GATE-EVIDENCE-001: the path itself is verified here — a reference to
+    // nothing cannot hand off.
+    validate_evidence_reference(evidence)?;
     let text = task_body(&row);
     let spec = TaskSpec::from_task_text(&text);
     match gate(Verdict::Completed, &spec) {
@@ -878,6 +913,9 @@ pub fn review(c: &rusqlite::Connection, id: &str, pass: bool, note: Option<&str>
         if row.evidence_path.as_deref().unwrap_or("").trim().is_empty() {
             bail!("review pass requires evidence on the job (GATE-001)");
         }
+        // GATE-EVIDENCE-001: re-verify at verdict time — evidence that
+        // existed at hand-off but vanished since cannot close the job.
+        validate_evidence_reference(row.evidence_path.as_deref().unwrap_or(""))?;
         // GATE-STATE-RACE-001: re-check 'review' in the UPDATE itself —
         // the review-stale sweep may have requeued the row between the
         // read above and this write; the stale pass must be a conflict,
@@ -1392,7 +1430,7 @@ mod tests {
         let path = mk_task("# t\nacceptance: adversarial\n");
         let id = submit(&c, path.to_str().unwrap(), "r", 3, true).unwrap();
         claim_next(&c, "serve").unwrap();
-        request_done(&c, &id, "serve", "/ev").unwrap();
+        request_done(&c, &id, "serve", path.to_str().unwrap()).unwrap();
         assert_eq!(get_row(&c, &id).unwrap().status, "review");
         // A verdict one hour old is pending, not lost: untouched.
         c.execute(
@@ -1459,7 +1497,7 @@ mod tests {
         let path = mk_task("# t\nacceptance: adversarial\n");
         let id = submit(&c, path.to_str().unwrap(), "r", 3, true).unwrap();
         claim_next(&c, "serve").unwrap();
-        request_done(&c, &id, "serve", "/ev").unwrap();
+        request_done(&c, &id, "serve", path.to_str().unwrap()).unwrap();
         // One more stale reclaim would increment past MAX_ATTEMPTS.
         c.execute(
             "UPDATE task_queue SET attempt=2, review_at=?1 WHERE id=?2",
@@ -1545,11 +1583,11 @@ mod tests {
         let id = submit(&c, path.to_str().unwrap(), "r", 5, true).unwrap();
         claim_next(&c, "seat-x").unwrap();
         // Wrong seat.
-        assert!(request_done(&c, &id, "seat-other", "/ev").is_err());
+        assert!(request_done(&c, &id, "seat-other", path.to_str().unwrap()).is_err());
         // No evidence.
         assert!(request_done(&c, &id, "seat-x", "  ").is_err());
         // Evidence on an adversarial task -> review, not done.
-        let out = request_done(&c, &id, "seat-x", "/path/ev.md").unwrap();
+        let out = request_done(&c, &id, "seat-x", path.to_str().unwrap()).unwrap();
         assert_eq!(out, DoneOutcome::Review);
         assert_eq!(get_row(&c, &id).unwrap().status, "review");
         // Review pass without evidence can never happen (evidence is
@@ -1565,7 +1603,7 @@ mod tests {
         let path = mk_task("# t\nacceptance: self-check\n");
         let id = submit(&c, path.to_str().unwrap(), "r", 5, true).unwrap();
         claim_next(&c, "seat-x").unwrap();
-        let out = request_done(&c, &id, "seat-x", "/ev").unwrap();
+        let out = request_done(&c, &id, "seat-x", path.to_str().unwrap()).unwrap();
         assert_eq!(out, DoneOutcome::DirectDone);
         assert_eq!(get_row(&c, &id).unwrap().status, "done");
     }
@@ -1576,7 +1614,7 @@ mod tests {
         let path = mk_task("# t\nacceptance: user-verify\n");
         let id = submit(&c, path.to_str().unwrap(), "r", 5, true).unwrap();
         claim_next(&c, "seat-x").unwrap();
-        request_done(&c, &id, "seat-x", "/ev").unwrap();
+        request_done(&c, &id, "seat-x", path.to_str().unwrap()).unwrap();
         review(&c, &id, false, Some("broken")).unwrap();
         assert_eq!(get_row(&c, &id).unwrap().status, "failed");
     }
@@ -1591,7 +1629,7 @@ mod tests {
         let path = mk_task("# t\nacceptance: adversarial\n");
         let id = submit(&c, path.to_str().unwrap(), "r", 5, true).unwrap();
         claim_next(&c, "seat-x").unwrap().unwrap();
-        request_done(&c, &id, "seat-x", "/path/ev.md").unwrap();
+        request_done(&c, &id, "seat-x", path.to_str().unwrap()).unwrap();
         assert_eq!(get_row(&c, &id).unwrap().status, "review");
         c.execute(
             "UPDATE task_queue SET review_at=?1 WHERE id=?2",
@@ -1619,7 +1657,7 @@ mod tests {
         let path = mk_task("# t\nacceptance: adversarial\n");
         let id = submit(&c, path.to_str().unwrap(), "r", 5, true).unwrap();
         claim_next(&c, "seat-x").unwrap().unwrap();
-        request_done(&c, &id, "seat-x", "/path/ev.md").unwrap();
+        request_done(&c, &id, "seat-x", path.to_str().unwrap()).unwrap();
         review(&c, &id, true, Some("pass")).unwrap();
         let err = review(&c, &id, false, Some("late reject")).unwrap_err();
         assert!(err.to_string().contains("not awaiting review"), "{err}");
@@ -1638,13 +1676,13 @@ mod tests {
         let path = mk_task("# t\nacceptance: adversarial\n");
         let id = submit(&c, path.to_str().unwrap(), "r", 5, true).unwrap();
         claim_next(&c, "seat-x").unwrap().unwrap();
-        request_done(&c, &id, "seat-x", "/path/ev.md").unwrap();
+        request_done(&c, &id, "seat-x", path.to_str().unwrap()).unwrap();
         assert_eq!(get_row(&c, &id).unwrap().status, "review");
         let err = fail(&c, &id, "seat-x", "changed my mind").unwrap_err();
         assert!(err.to_string().contains("state conflict"), "{err}");
         let row = get_row(&c, &id).unwrap();
         assert_eq!(row.status, "review", "the parked verdict stands");
-        assert_eq!(row.evidence_path.as_deref(), Some("/path/ev.md"));
+        assert_eq!(row.evidence_path.as_deref(), Some(path.to_str().unwrap()));
         assert_eq!(row.completed_at, None);
     }
 
@@ -1664,7 +1702,7 @@ mod tests {
         .unwrap();
         let (requeued, dead) = reclaim_stale(&c).unwrap();
         assert_eq!(requeued, vec![id.clone()]);
-        assert!(request_done(&c, &id, "seat-x", "/path/ev.md").is_err());
+        assert!(request_done(&c, &id, "seat-x", path.to_str().unwrap()).is_err());
         let row = get_row(&c, &id).unwrap();
         assert_eq!(row.status, "queued", "the reclaim result stands");
         assert_eq!(row.evidence_path, None);
@@ -1710,6 +1748,58 @@ mod tests {
         // exclusions (different caller, own window).
         let seat_take = claim_next(&c, "r").unwrap().unwrap();
         assert_eq!(seat_take.id, good_id, "seat face ignores tick exclusions");
+    }
+
+    #[test]
+    fn evidence_reference_shapes() {
+        // GATE-EVIDENCE-001: the accepted reference shapes — a resolvable
+        // local path, an explicit URL, an scp-style cross-machine
+        // reference; a bare path to nothing is refused.
+        let real = mk_task("# evidence\n");
+        let p = real.to_str().unwrap();
+        assert!(validate_evidence_reference(p).is_ok());
+        assert!(validate_evidence_reference("https://host/evidence/x.md").is_ok());
+        assert!(validate_evidence_reference("work-runner:/var/log/ev.md").is_ok());
+        assert!(validate_evidence_reference("imac:C:\\ev\\x.md").is_ok());
+        // A directory counts (non-empty is the watchdog's probe, not ours).
+        assert!(validate_evidence_reference("/tmp").is_ok());
+        // Windows drive letter stays a local path — refused when missing.
+        assert!(validate_evidence_reference("C:\\nope\\x.md").is_err());
+        assert!(validate_evidence_reference("/nope/never-was.md").is_err());
+        assert!(validate_evidence_reference("   ").is_err());
+    }
+
+    #[test]
+    fn evidence_that_resolves_to_nothing_cannot_close_a_job() {
+        // GATE-EVIDENCE-001: the whole cited hole — `queue done` with a
+        // nonexistent path must be refused at hand-off, not waved through
+        // to a review pass that lands done on thin air.
+        let c = mem_db();
+        let path = mk_task("# t\nacceptance: self-check\n");
+        let id = submit(&c, path.to_str().unwrap(), "r", 5, true).unwrap();
+        claim_next(&c, "seat-x").unwrap().unwrap();
+        let err = request_done(&c, &id, "seat-x", "/nope/never-was.md").unwrap_err();
+        assert!(err.to_string().contains("evidence missing"), "{err}");
+        assert_eq!(get_row(&c, &id).unwrap().status, "claimed");
+        // The same reference to a real file closes.
+        let out = request_done(&c, &id, "seat-x", path.to_str().unwrap()).unwrap();
+        assert_eq!(out, DoneOutcome::DirectDone);
+    }
+
+    #[test]
+    fn evidence_deleted_after_done_cannot_pass_review() {
+        // GATE-EVIDENCE-001: the verdict re-verifies — evidence that
+        // existed at hand-off but vanished since keeps the row parked.
+        let c = mem_db();
+        let path = mk_task("# t\nacceptance: adversarial\n");
+        let id = submit(&c, path.to_str().unwrap(), "r", 5, true).unwrap();
+        claim_next(&c, "seat-x").unwrap().unwrap();
+        let out = request_done(&c, &id, "seat-x", path.to_str().unwrap()).unwrap();
+        assert_eq!(out, DoneOutcome::Review);
+        std::fs::remove_file(&path).unwrap();
+        let err = review(&c, &id, true, Some("late pass")).unwrap_err();
+        assert!(err.to_string().contains("evidence missing"), "{err}");
+        assert_eq!(get_row(&c, &id).unwrap().status, "review", "row stays parked");
     }
 
     #[test]
@@ -1761,7 +1851,7 @@ mod tests {
         assert_eq!(active_count(&c).unwrap(), 1);
         mark_delivered(&c, &id, "serve").unwrap();
         assert_eq!(running_rows(&c).unwrap().len(), 1);
-        request_done(&c, &id, "serve", "/ev").unwrap();
+        request_done(&c, &id, "serve", path.to_str().unwrap()).unwrap();
         // self-check lands done immediately: no longer active.
         assert_eq!(active_count(&c).unwrap(), 0);
         assert_eq!(list(&c, None, 10).unwrap().len(), 1);
@@ -1823,7 +1913,7 @@ mod tests {
         assert_eq!(list(&c, None, 10).unwrap().len(), 1);
         // Terminal state frees the key: a re-submit enqueues a new row.
         claim_next(&c, "serve").unwrap();
-        request_done(&c, &id, "serve", "/ev").unwrap();
+        request_done(&c, &id, "serve", path.to_str().unwrap()).unwrap();
         // No acceptance header = adversarial gate: the verdict parks in
         // review, and review (like every in-flight state) blocks dedup.
         assert_eq!(get_row(&c, &id).unwrap().status, "review");
@@ -1865,7 +1955,7 @@ mod tests {
         };
         let id = submit_with(&c, opts("r|todo|rv")).unwrap();
         claim_next(&c, "serve").unwrap();
-        request_done(&c, &id, "serve", "/ev").unwrap();
+        request_done(&c, &id, "serve", path.to_str().unwrap()).unwrap();
         assert_eq!(get_row(&c, &id).unwrap().status, "review");
         // review is in-flight: the pending verdict must not be duplicated.
         let again = submit_with(&c, opts("r|todo|rv")).unwrap();
@@ -1982,7 +2072,7 @@ mod tests {
         // Entering review parks the verdict: the capacity slot must free up
         // or parked review rows starve the queue (33 stale review rows filled
         // every slot and left queued jobs unclaimed, 2026-12-02).
-        request_done(&c, &id, "serve", "/path/ev.md").unwrap();
+        request_done(&c, &id, "serve", path.to_str().unwrap()).unwrap();
         assert_eq!(get_row(&c, &id).unwrap().status, "review");
         assert_eq!(active_count(&c).unwrap(), 0);
     }
@@ -2015,7 +2105,7 @@ mod tests {
             let path = mk_task("# t\nacceptance: self-check\n");
             let id = submit(&c, path.to_str().unwrap(), "repo-a", 1, true).unwrap();
             claim_next(&c, "serve").unwrap();
-            request_done(&c, &id, "serve", "/ev").unwrap();
+            request_done(&c, &id, "serve", path.to_str().unwrap()).unwrap();
             id
         };
         {
