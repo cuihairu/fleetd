@@ -1,0 +1,4 @@
+[config] /tmp/ds3-home/cfgA.toml
+DISPATCH repo=beacon -> machine=work-runner (running 0/2 load 0.50 os=linux workdir=/home/cui/workspaces/beacon)
+LEDGER id=1796321599-beacon host=work-runner state=dispatched
+fleetd: flagship socket unavailable; dashboard running count will not include job j1796321598

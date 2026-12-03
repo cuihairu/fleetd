@@ -1,0 +1,11 @@
+== ship receipt (captured 2026-12-03T18:15:56Z, ship local: Thu Dec  3 01:15:56 PM EST 2026) ==
+-- probe log /tmp/fleetd/fleetd-beacon.log:
+Claude Code doesn't recognize the model "glm-5.3-flash", so it assumes a context window of 200k tokens. Update Claude Code, or see https://code.claude.com/docs/en/model-config#correct-the-window-for-a-gateway-or-custom-model-id to set the window.
+[claude-code:unrecognized_model] {"model":"glm-5.3-flash","query_source":"sdk"}
+OK
+-- log stat:
+size=330 mtime_epoch=1796321621
+-- now epoch: 1796321756; ship tz: -0500
+-- claude procs still alive:
+1041131 bash -c echo "== ship receipt (captured $(date -u +%FT%TZ), ship local: $(date)) =="; echo "-- probe log /tmp/fleetd/fleetd-beacon.log:"; cat /tmp/fleetd/fleetd-beacon.log; echo "-- log stat:"; stat -c "size=%s mtime_epoch=%Y" /tmp/fleetd/fleetd-beacon.log; echo "-- now epoch: $(date +%s); ship tz: $(date +%z)"; echo "-- claude procs still alive:"; pgrep -af "claude .*probe.md" || echo "(none - both probe runs exited cleanly)"
+(no claude probe processes - both probe runs exited cleanly)

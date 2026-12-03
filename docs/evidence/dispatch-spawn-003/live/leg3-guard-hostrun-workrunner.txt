@@ -1,0 +1,9 @@
+[config] /home/cui/.fleetd/fleet.toml
+Error: exit 127 on work-runner: cd '/tmp' || exit 1; bin=$(command -v fleetd-no-such-bin || echo "$HOME/.local/bin/fleetd-no-such-bin"); [ -x "$bin" ] || { echo 'fleetd-no-such-bin not found on PATH or in ~/.local/bin' >&2; exit 127; }; nohup "$bin" -p guard > /dev/null 2>&1 &
+stdout:
+
+stderr:
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+fleetd-no-such-bin not found on PATH or in ~/.local/bin

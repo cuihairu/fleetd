@@ -1,0 +1,4 @@
+[config] /tmp/ds3-home/cfgB.toml
+fleetd: machine route unavailable (no machine accepted the job (all backpressured or unreachable)); legacy path
+DISPATCH repo=beacon -> host=work-runner (running 0/2 load 0.00 os=linux workdir=/home/cui/workspaces/beacon)
+LEDGER id=1796321619-beacon host=work-runner state=dispatched

@@ -1,0 +1,1 @@
+fleetd-no-such-bin not found on PATH or in ~/.local/bin
