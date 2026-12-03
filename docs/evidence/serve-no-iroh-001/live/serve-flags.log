@@ -1,0 +1,13 @@
+fleetd serve: fleet config not loaded (config not found: tried /tmp/ni-rig/home/.fleetd/fleet.toml, /tmp/ni-rig/home/.hermes/fleet.toml)
+job saved: queue-snapshot (every 1m)
+job saved: queue-archive (every 60m)
+job saved: load-sample (every 1m)
+fleetd: tmux death-awareness skipped (--no-tmux-hooks)
+fleetd: iroh faces skipped (--no-iroh)
+fleetd gateway: no FLEETD_FLAGSHIP_URL, ship face idle
+fleetd flagship socket: "/tmp/ni-rig/home/.fleetd/flagship.sock" (local tray face)
+job queue-snapshot: exit=0
+job queue-archive: exit=0
+presence: reconciled 44 seat(s)
+job load-sample: exit=0
+scheduler: ran 3 job(s)

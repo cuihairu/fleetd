@@ -1,0 +1,20 @@
+=== rig layout: scratch HOME=/tmp/ni-rig/home, scratch FLEETD_DB, poisoned XDG_RUNTIME_DIR; production serve untouched ===
+
+=== A. flags (env form FLEETD_NO_IROH=1 FLEETD_NO_TMUX_HOOKS=1) ===
+fleetd: tmux death-awareness skipped (--no-tmux-hooks)
+fleetd: iroh faces skipped (--no-iroh)
+
+=== B. flags (CLI form --no-iroh --no-tmux-hooks), mid-run ===
+face lines in log:
+0
+fleetd: tmux death-awareness skipped (--no-tmux-hooks)
+fleetd: iroh faces skipped (--no-iroh)
+listen diff mid-run:
+(identical: zero new TCP listeners)
+iroh UDP sockets: 0
+
+=== C. contrast: same scratch serve WITHOUT flags ===
+fleetd: tmux death-awareness installed (remain-on-exit, pane-died hooks)
+fleetd iroh face: 0 pinned peer(s) from config/env
+fleetd iroh face: listening as f6a3b22b12dab0b2ea5a86c74cd0db3a8428d4332e9c1585a40b7b1f30ef2579 bound=[0.0.0.0:40969, [::]:44698]
+fleetd iroh liveness: no FLEETD_FLAGSHIP_URL, ship-side loop idle
