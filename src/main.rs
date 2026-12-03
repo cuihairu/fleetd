@@ -4072,8 +4072,35 @@ fn main() -> Result<()> {
             // Version reconciliation face (FLEETD-SELFBUILD-001, T3): this
             // build vs origin, then every configured host's installed
             // binary — the same `.fleetd` paths update_remote_* manages.
-            if args.get(2).map(String::as_str) != Some("status") {
-                anyhow::bail!("usage: fleetd selfupdate <status>");
+            // `channel` (DIST-SH-WINGET ④, 2026-12-04): the installed-node
+            // face — download the rolling nightly, verify sha256, swap in
+            // place with one .bak. No checkout, no cargo.
+            match args.get(2).map(String::as_str) {
+                Some("channel") => {
+                    let mut check = false;
+                    let mut base = scheduler::selfupdate::DEFAULT_CHANNEL_BASE.to_string();
+                    let mut rest = args.iter().skip(3);
+                    while let Some(a) = rest.next() {
+                        match a.as_str() {
+                            "--check" => check = true,
+                            "--base" => {
+                                base = rest.next().context("--base needs a URL")?.clone();
+                            }
+                            other => anyhow::bail!(
+                                "usage: fleetd selfupdate channel [--check] [--base <url>] (unknown {other})"
+                            ),
+                        }
+                    }
+                    println!("{}", scheduler::selfupdate::channel_self_update(&base, check)?);
+                }
+                None | Some("status") => {}
+                other => anyhow::bail!(
+                    "usage: fleetd selfupdate <status|channel [--check] [--base <url>]> (unknown {:?})",
+                    other
+                ),
+            }
+            if args.get(2).map(String::as_str) == Some("channel") {
+                return Ok(());
             }
             println!("{:<14} {:<30} {}", "HOST", "VERSION", "STATE");
             match scheduler::selfupdate::check() {

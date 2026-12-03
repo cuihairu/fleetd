@@ -1030,9 +1030,176 @@ fn rollback_remote(host: &str, restart: bool) -> Result<()> {
     Ok(())
 }
 
+/// The rolling nightly channel (DIST-SH-WINGET ④, 2026-12-04): what
+/// `install.sh` installs from, `selfupdate` updates from — download,
+/// verify sha256 against the published manifest, swap in place with one
+/// `.bak`. No checkout and no cargo: this is the installed-node face;
+/// the build-based `update` stays the flagship/dev face.
+pub const DEFAULT_CHANNEL_BASE: &str =
+    "https://github.com/cuihairu/fleetd/releases/download/nightly";
+
+/// The asset names for this machine shape (the artifacts the dist and
+/// windows workflows publish).
+fn channel_assets() -> (&'static str, &'static str) {
+    if cfg!(windows) {
+        ("fleetd.exe", "SHA256SUMS-windows.txt")
+    } else {
+        ("fleetd-linux-gnu.tar.gz", "SHA256SUMS-linux.txt")
+    }
+}
+
+/// The manifest line for `asset`: `<hash>  <name>`; None when the
+/// manifest does not carry it (a manifest that names nothing for us is
+/// a refusal, never a skip).
+pub fn sums_find(sums: &str, asset: &str) -> Option<String> {
+    for line in sums.lines() {
+        let mut parts = line.splitn(2, char::is_whitespace);
+        let hash = parts.next()?.trim().to_string();
+        let name = parts.next()?.trim();
+        if name == asset && hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Some(hash);
+        }
+    }
+    None
+}
+
+/// sha256 of `path` through the platform tool (no crypto dep for one
+/// hash: `sha256sum` on linux, PowerShell Get-FileHash on windows).
+fn sha256_of(path: &std::path::Path) -> Result<String> {
+    let out = if cfg!(windows) {
+        Command::new("powershell")
+            .args(["-NoProfile", "-Command", &format!(
+                "(Get-FileHash -Algorithm SHA256 '{}').Hash.ToLower()",
+                path.display()
+            )])
+            .output()?
+    } else {
+        Command::new("sha256sum").arg(path).output()?
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let hash = text.split_whitespace().next().unwrap_or("").to_string();
+    if hash.len() != 64 {
+        bail!("sha256 probe of {} produced no hash", path.display());
+    }
+    Ok(hash)
+}
+
+fn channel_fetch(base: &str, file: &str, dest: &std::path::Path) -> Result<()> {
+    let url = format!("{base}/{file}");
+    let out = Command::new("curl")
+        .args(["-fsSL", &url, "-o"])
+        .arg(dest)
+        .output()
+        .context("run curl")?;
+    if !out.status.success() {
+        bail!(
+            "download {url} failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+/// One channel selfupdate. `Ok(summary)` carries the before → after
+/// version line (or the check-only verdict).
+pub fn channel_self_update(base: &str, check_only: bool) -> Result<String> {
+    let exe = std::env::current_exe().context("resolve the running binary")?;
+    let (asset, sums_name) = channel_assets();
+    let tmp = std::env::temp_dir().join(format!(
+        "fleetd-selfupdate-{}-{}",
+        std::process::id(),
+        now_nanos()
+    ));
+    std::fs::create_dir_all(&tmp).context("create selfupdate temp dir")?;
+    channel_fetch(base, asset, &tmp.join(asset))?;
+    channel_fetch(base, sums_name, &tmp.join(sums_name))?;
+    let sums = std::fs::read_to_string(tmp.join(sums_name)).context("read the sums manifest")?;
+    let want = sums_find(&sums, asset)
+        .with_context(|| format!("manifest {sums_name} does not carry {asset}"))?;
+    let got = sha256_of(&tmp.join(asset))?;
+    if want != got {
+        bail!("sha256 mismatch for {asset}: manifest {want}, downloaded {got}");
+    }
+    let packed = if cfg!(windows) { None } else {
+        let st = Command::new("tar")
+            .args(["-xzf"])
+            .arg(tmp.join(asset))
+            .arg("-C")
+            .arg(&tmp)
+            .status()
+            .context("run tar")?;
+        if !st.success() {
+            bail!("tar extract failed ({})", st);
+        }
+        Some(tmp.join("fleetd"))
+    };
+    let new_bin = if cfg!(windows) { tmp.join(asset) } else {
+        packed.with_context(|| "linux asset must unpack to fleetd")?
+    };
+    let after_probe = version_of(&new_bin);
+    if check_only {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Ok(format!(
+            "check: channel {base} offers {after_probe} (this binary: {})",
+            version_of(&exe)
+        ));
+    }
+    let before = version_of(&exe);
+    let bak = exe.with_extension("bak");
+    // One .bak, then the rename dance: the window where the binary is
+    // missing is one rename (unix both steps; windows renames a running
+    // exe fine). A new binary that cannot even say --version rolls back.
+    if cfg!(unix) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&new_bin, std::fs::Permissions::from_mode(0o755))
+            .context("chmod the new binary")?;
+    }
+    let probed_ok = after_probe != "?";
+    std::fs::rename(&exe, &bak).with_context(|| format!("move {} to .bak", exe.display()))?;
+    let swapped = std::fs::rename(&new_bin, &exe);
+    if let Err(e) = swapped {
+        let _ = std::fs::rename(&bak, &exe);
+        bail!("place the new binary: {e:#} (old binary restored)");
+    }
+    if !probed_ok || version_of(&exe) == "?" {
+        let _ = std::fs::rename(&exe, &new_bin);
+        let _ = std::fs::rename(&bak, &exe);
+        bail!("new binary failed the --version probe — rolled back to {before}");
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    let hint = if cfg!(windows) {
+        " (windows: restart the service to run it — `fleetd serve uninstall && fleetd serve install`, or sc stop/start FleetD)"
+    } else {
+        " (linux: restart the unit if one points here — `fleetd serve install` idempotent)"
+    };
+    Ok(format!("selfupdate: {before} -> {} from {base}{hint}", version_of(&exe)))
+}
+
+fn now_nanos() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sums_find_picks_the_asset_line_and_refuses_junk() {
+        let sums = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  fleetd-linux-gnu.tar.gz\n\
+                    bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  SHA256SUMS-linux.txt\n";
+        assert_eq!(
+            sums_find(sums, "fleetd-linux-gnu.tar.gz").as_deref(),
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
+        assert_eq!(sums_find(sums, "SHA256SUMS-linux.txt").as_deref(), Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"));
+        assert_eq!(sums_find(sums, "no-such-asset"), None);
+        // A wrong-length hash is junk, not a match.
+        let short = "abc  fleetd-linux-gnu.tar.gz\n";
+        assert_eq!(sums_find(short, "fleetd-linux-gnu.tar.gz"), None);
+    }
 
     #[test]
     fn remote_restart_prefers_the_unit_and_never_fails_on_pkill() {

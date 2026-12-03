@@ -82,6 +82,11 @@ jobs:
       # delete+recreate moves the tag to the current SHA each run, so the
       # tags page keeps a single entry instead of a daily pile. Prerelease
       # keeps it clearly outside any formal version.
+      - name: Sum manifest (windows assets, DIST-SH-WINGET ④)
+        shell: bash
+        run: |
+          sha256sum target/release/fleetd.exe target/release/tray.exe > SHA256SUMS-windows.txt
+
       - name: Publish nightly
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         env:
@@ -96,6 +101,7 @@ jobs:
           gh release create "$TAG" \
             target/release/fleetd.exe \
             target/release/tray.exe \
+            SHA256SUMS-windows.txt \
             --target "$GITHUB_SHA" \
             --title "nightly $GITHUB_SHA" \
             --notes "Rolling daily build of fleetd.exe and tray.exe (windows msvc). Commit: $GITHUB_SHA. Version scheme: 0.1.0+g<hash> (dev builds only, no release here)." \
