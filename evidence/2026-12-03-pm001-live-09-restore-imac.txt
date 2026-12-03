@@ -1,0 +1,23 @@
+[restore: fleetd pkgmgr set-source imac npm --restore]
+SET: npm: restored from .npmrc.bak-20261203080609
+
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+#< CLIXML
+<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04"><Obj S="progress" RefId="0"><TN RefId="0"><T>System.Management.Automation.PSCustomObject</T><T>System.Object</T></TN><MS><I64 N="SourceId">1</I64><PR N="Record"><AV>准备首次使用模块。</AV><AI>0</AI><Nil /><PI>-1</PI><PC>-1</PC><T>Completed</T><SR>-1</SR><SD> </SD></PR></MS></Obj><Obj S="progress" RefId="1"><TNRef RefId="0" /><MS><I64 N="SourceId">1</I64><PR N="Record"><AV>准备首次使用模块。</AV><AI>0</AI><Nil /><PI>-1</PI><PC>-1</PC><T>Completed</T><SR>-1</SR><SD> </SD></PR></MS></Obj></Objs>; source now 'https://registry.npmjs.org'
+[external proof after restore]
+https://registry.npmjs.org
+registry=https://registry.npmjs.org
+SHA256 ~~ C:\Users\cui\.npmrc ~~:
+60376c82177672b6c6ad2f23106bff70962d8525b2bbd0dd5184d0915397bf96
+[pre-state sha for compare: 60376c82177672b6c6ad2f23106bff70962d8525b2bbd0dd5184d0915397bf96]
+
+---
+[DISCARDED first attempt, kept for the record: 08:0x run before the host-routing
+fix — that binary silently ran the whole dance on the LOCAL linux host
+(run_pkgmgr_cmd never received host=imac; trace added later proved host=local).
+Its "verified" npmmirror message described the local machine, not imac; the
+external check below it correctly showed imac still on npmjs.org.]
+seeded pre-state hash (084cd1b5...) and external read:
+https://registry.npmjs.org/

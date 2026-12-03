@@ -1,0 +1,13 @@
+Thu Dec  3 07:36:41 AM CST 2026
+$ fleetd pkgmgr set-source local npm --restore   # retry with glob fix
+SET: npm: restored from /home/cui/.npmrc.bak-20261203073544
+; source now 'https://registry.npmjs.org'
+exit=0
+
+$ npm config get registry   # after restore
+https://registry.npmjs.org
+
+backup sha (pre-switch):
+d7df4345e4d80946e2d5dd3e83bc3b9ccf8a5973dd7c4484eb877009c09bdb67
+current sha (restored):
+d7df4345e4d80946e2d5dd3e83bc3b9ccf8a5973dd7c4484eb877009c09bdb67

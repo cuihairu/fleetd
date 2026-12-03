@@ -58,7 +58,8 @@ pub fn restore_cmd(os: &str, mgr: &str) -> Option<String> {
     } else {
         let f = file.replace("~", "$HOME");
         Some(format!(
-            "b=$(ls -1t \"{f}.bak-*\" 2>/dev/null | head -n1); \
+            // glob must stay UNQUOTED or the shell never expands it
+            "b=$(ls -1t {f}.bak-* 2>/dev/null | head -n1); \
              if [ -n \"$b\" ]; then cp \"$b\" \"{f}\"; echo \"restored from $b\"; else echo 'no backup'; fi"
         ))
     }
@@ -82,9 +83,11 @@ pub fn apply_set_source(
     // 2. apply
     for cmd in set_source(os, mgr, mirror)? {
         let out = run(&cmd).map_err(|e| format!("apply failed on {mgr}: {e}"))?;
-        // non-zero exits surface as Err from the runner; state managers
-        // print here so the transcript carries their say
-        if !out.trim().is_empty() {
+        // state managers (winget/scoop) have no read face to verify against
+        // — carry their output. URL managers verify via read-back below:
+        // ssh merges transport warnings into every command's output, so
+        // raw non-empty output must NOT short-circuit the verification.
+        if src::read_cmd(os, mgr).is_none() && !out.trim().is_empty() {
             return Ok(format!("{mgr}: {out}"));
         }
     }
@@ -193,11 +196,18 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore] // debug helper: cargo test -p pkgmgr print_backup -- --ignored --nocapture
+    fn print_backup_cmd_live() {
+        let b = backup_cmd("windows", "npm").unwrap();
+        println!("FULLCMD>>{}", b);
+    }
+
+    #[test]
     fn backup_and_restore_are_timestamped_posix() {
         let b = backup_cmd("linux", "npm").unwrap();
         assert!(b.contains("cp \"$HOME/.npmrc\" \"$HOME/.npmrc.bak-$(date +%Y%m%d%H%M%S)\""), "{b}");
         let r = restore_cmd("linux", "npm").unwrap();
-        assert!(r.contains("ls -1t \"$HOME/.npmrc.bak-*\""), "{r}");
+        assert!(r.contains("ls -1t $HOME/.npmrc.bak-*"), "glob unquoted: {r}");
         assert!(r.contains("head -n1"), "{r}");
     }
 

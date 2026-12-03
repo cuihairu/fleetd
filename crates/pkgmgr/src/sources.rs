@@ -89,7 +89,10 @@ pub fn read_cmd(os: &str, mgr: &str) -> Option<String> {
             }
         }
         "scoop" => "scoop bucket list".into(),
-        "winget" => "winget source list --accept-source-agreements".into(),
+        // NB: `source list` on winget 1.29 rejects --accept-source-agreements
+        // ("当前命令无法识别参数名称", exit 2) — that flag belongs to other
+        // subcommands; the plain form lists without interaction.
+        "winget" => "winget source list".into(),
         "brew" => {
             "printf 'API=%s\\nBOTTLE=%s\\n' \"${HOMEBREW_API_DOMAIN:-}\" \"${HOMEBREW_BOTTLE_DOMAIN:-}\"".into()
         }
@@ -104,8 +107,44 @@ pub fn read_cmd(os: &str, mgr: &str) -> Option<String> {
 /// Pull the current-source string out of a read command's output. Empty =
 /// manager not installed / nothing configured (reported as-is, never
 /// guessed).
+/// Strip ANSI SGR escape sequences (PS colors scoop/winget table output:
+/// `\x1b[32;1mmain`), which would otherwise pollute token classification.
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            // CSI: the introducer '[' (0x5B) is itself a legal final byte,
+            // so consume it explicitly first, then swallow through the
+            // real final byte (@-~) — otherwise only "ESC[" disappears
+            // and the parameters ("32;1m") leak into the text.
+            if chars.peek() == Some(&'[') {
+                chars.next();
+            }
+            while let Some(&n) = chars.peek() {
+                chars.next();
+                if n.is_ascii() && ('@'..='~').contains(&n) {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 pub fn parse_source(mgr: &str, out: &str) -> String {
-    let text = out.trim();
+    // Strip ANSI SGR sequences FIRST (PS colors scoop/winget table output,
+    // so `\x1b[32;1mmain` would otherwise pollute token classification),
+    // then drop lines where an undefined cmd env var stayed literal
+    // (`echo X=%UNDEF%` prints the placeholder).
+    let text: String = strip_ansi(out)
+        .lines()
+        .filter(|l| !l.contains("%UV_INDEX_URL%") && !l.contains("%PIP_INDEX_URL%"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text = text.trim();
     match mgr {
         "npm" | "pnpm" => text.lines().next().unwrap_or("").trim().to_string(),
         "pip" | "uv" => {
@@ -191,6 +230,11 @@ pub fn parse_source(mgr: &str, out: &str) -> String {
                 if name.is_empty() || name == "Name" {
                     continue; // blank + header rows
                 }
+                // dashed header underline ("---- ----") and ssh transport
+                // warnings ("** WARNING: ...") are not bucket rows
+                if name.chars().all(|c| c == '-') || name.starts_with("**") {
+                    continue;
+                }
                 buckets.push(name.to_string());
             }
             buckets.join(" ")
@@ -233,12 +277,18 @@ pub fn parse_source(mgr: &str, out: &str) -> String {
             }
         }
         "apt" => {
-            // first deb line's URI
+            // first deb line's URI. deb822 one-line style puts options
+            // before the URI: `deb [arch=amd64 signed-by=...] <uri> suite`
             for line in text.lines() {
                 let mut it = line.split_whitespace();
                 if it.next() == Some("deb") {
-                    if let Some(uri) = it.next() {
-                        return uri.to_string();
+                    for tok in it {
+                        if tok.starts_with('[') {
+                            continue; // options block
+                        }
+                        if tok.contains("://") {
+                            return tok.to_string();
+                        }
                     }
                 }
             }
@@ -250,7 +300,11 @@ pub fn parse_source(mgr: &str, out: &str) -> String {
 
 /// A URL to measure latency against, derived from the reported source.
 fn probe_url(mgr: &str, source: &str) -> Option<String> {
-    let s = source.trim();
+    // the display suffix would make curl probe a URL with spaces
+    let s = source
+        .trim()
+        .trim_end_matches(" (official default)")
+        .trim();
     if s.is_empty() || s == "official-default" {
         return None;
     }
@@ -266,15 +320,40 @@ fn probe_url(mgr: &str, source: &str) -> Option<String> {
 
 /// One-shot HEAD latency FROM the host, 3s cap. curl ships with Windows
 /// 10 1803+ (curl.exe) so both OSes use it; a missing curl yields None
-/// (latency is optional telemetry, never a hard failure).
+/// (latency is optional telemetry, never a hard failure). The -w value
+/// stays UNQUOTED on windows: cmd passes single quotes through literally,
+/// so `-w '%{time_total}'` would make curl echo the quotes and the parse
+/// would lose the number.
 pub fn latency_cmd(os: &str, url: &str) -> String {
     let sink = if os == "windows" { "NUL" } else { "/dev/null" };
-    format!("curl -s -o {sink} -I --max-time 3 -w '%{{time_total}}' \"{url}\"")
+    let w = if os == "windows" {
+        "%{time_total}"
+    } else {
+        "'%{time_total}'"
+    };
+    format!("curl -s -o {sink} -I --max-time 3 -w {w} \"{url}\"")
 }
 
 pub fn parse_latency(out: &str) -> Option<u64> {
-    let t: f64 = out.trim().lines().last()?.trim().parse().ok()?;
-    Some((t * 1000.0).round() as u64)
+    // ssh merges stderr ahead of stdout (transport warnings land in the
+    // combined stream), so scan from the tail for the line that actually
+    // parses as a number — never trust the last line blindly.
+    out.lines()
+        .rev()
+        .find_map(|l| l.trim().parse::<f64>().ok())
+        .map(|t| (t * 1000.0).round() as u64)
+}
+
+/// The source a manager uses when no config overrides it. An INSTALLED
+/// manager with no config file is on the vendor default — that is a fact
+/// worth reporting, not a skip (cargo with no ~/.cargo/config.toml is on
+/// crates.io; pip with no pip.conf is on pypi.org).
+fn vendor_default(mgr: &str) -> Option<&'static str> {
+    match mgr {
+        "cargo" => Some("crates.io (official default)"),
+        "pip" | "uv" => Some("https://pypi.org/simple (official default)"),
+        _ => None,
+    }
 }
 
 /// Source report for one host: read → parse → classify → latency.
@@ -289,22 +368,27 @@ pub fn source_report(
         let Some(cmd) = read_cmd(os, &m.name) else {
             continue;
         };
-        let Ok(text) = run(&cmd) else {
-            continue;
-        };
-        let source = parse_source(&m.name, &text);
+        let text = run(&cmd).unwrap_or_default();
+        let mut source = parse_source(&m.name, &text);
         if source.is_empty() {
-            // not installed after all, or unreadable config: skip, do not
+            // no config on disk = vendor default for managers that have
+            // one; otherwise not installed after all — skip, do not
             // fabricate a source
-            continue;
+            match vendor_default(&m.name) {
+                Some(d) => source = d.to_string(),
+                None => continue,
+            }
         }
         let latency_ms = probe_url(&m.name, &source)
             .and_then(|u| run(&latency_cmd(os, &u)).ok())
             .and_then(|t| parse_latency(&t));
+        // classify the bare source — the "(official default)" display
+        // suffix would break token-level bucket classification
+        let classify = source.trim_end_matches(" (official default)");
         out.push(PkgSource {
             mgr: m.name.clone(),
             current_source: source.clone(),
-            is_mirror: is_mirror(&m.name, &source),
+            is_mirror: is_mirror(&m.name, classify),
             latency_ms,
         });
     }
@@ -571,9 +655,54 @@ mod tests {
             parse_source("apt", "deb http://archive.ubuntu.com/ubuntu noble main\ndeb-src x\n"),
             "http://archive.ubuntu.com/ubuntu"
         );
-        // scoop bucket names (real `scoop bucket list` leads with a header)
-        let sc = "\nName  Source\nmain  https://github.com/ScoopInstaller/Main\nextras https://github.com/ScoopInstaller/Extras\n";
+        // apt deb822 one-line style: options precede the URI
+        assert_eq!(
+            parse_source(
+                "apt",
+                "deb [arch=amd64,arm64 signed-by=/usr/share/keyrings/ubuntu.gpg] http://archive.ubuntu.com/ubuntu noble main\n"
+            ),
+            "http://archive.ubuntu.com/ubuntu"
+        );
+        // scoop bucket names (real `scoop bucket list` leads with a header
+        // and PS colors every cell)
+        let sc = "\n\u{1b}[32;1mName \u{1b}[0m \u{1b}[32;1mSource\u{1b}[0m\n\u{1b}[32;1mmain \u{1b}[0m \u{1b}[32;1mhttps://github.com/ScoopInstaller/Main\u{1b}[0m\n extras x\n";
         assert_eq!(parse_source("scoop", sc), "main extras");
+        // dashed underline + merged ssh warning lines are not bucket rows
+        let sc2 = "** WARNING: connection is not using a post-quantum key exchange algorithm.\n\
+                   ----    ----    ----\n\
+                   main    https://github.com/ScoopInstaller/Main\n\
+                   extras  x\n";
+        assert_eq!(parse_source("scoop", sc2), "main extras");
+        // undefined cmd env var stays literal — must read as unset
+        assert_eq!(parse_source("uv", "UV_INDEX_URL=%UV_INDEX_URL%\n"), "");
+        // windows curl latency format (unquoted -w)
+        assert!(
+            latency_cmd("windows", "https://x").contains("-w %{time_total}"),
+            "{}",
+            latency_cmd("windows", "https://x")
+        );
+        // ssh merges transport warnings into the stream before the number —
+        // the parser must find the numeric line, not trust the tail
+        assert_eq!(
+            parse_latency(
+                "** WARNING: connection is not using a post-quantum key exchange algorithm.\n\
+                  ** This session may be vulnerable to \"store now, decrypt later\" attacks.\n\
+                  0.226511"
+            ),
+            Some(227)
+        );
+        // winget 1.29 rejects --accept-source-agreements on `source list`
+        assert_eq!(read_cmd("windows", "winget").as_deref(), Some("winget source list"));
+        assert!(
+            latency_cmd("linux", "https://x").contains("-w '%{time_total}'"),
+            "{}",
+            latency_cmd("linux", "https://x")
+        );
+        // the display suffix never rides a latency probe URL
+        assert_eq!(
+            probe_url("pip", "https://pypi.org/simple (official default)"),
+            Some("https://pypi.org/simple".to_string())
+        );
     }
 
     #[test]
@@ -643,26 +772,34 @@ mod tests {
 
     #[test]
     fn source_report_via_mocked_runner() {
-        let mgrs = vec![mgr("npm"), mgr("apt"), mgr("dnf")];
+        let mgrs = vec![mgr("npm"), mgr("cargo"), mgr("apt"), mgr("dnf")];
         let report = source_report("linux", &mgrs, |cmd| {
             if cmd.starts_with("npm config get registry") {
                 Ok("https://registry.npmmirror.com\n".into())
             } else if cmd.starts_with("grep -h") {
-                Ok("deb http://archive.ubuntu.com/ubuntu noble main\n".into())
+                // deb822 one-line style, like ubuntu 26.04 ships
+                Ok("deb [arch=amd64,arm64 signed-by=/k.gpg] http://archive.ubuntu.com/ubuntu noble main\n".into())
             } else if cmd.starts_with("curl") {
                 Ok("0.234\n".into())
             } else {
-                Err("not installed".into()) // dnf: absent on ubuntu
+                Err("missing file".into()) // cargo: no config.toml; dnf absent
             }
         });
-        assert_eq!(report.len(), 2);
+        assert_eq!(report.len(), 3);
         let npm = &report[0];
         assert_eq!(npm.mgr, "npm");
         assert!(npm.is_mirror);
         assert_eq!(npm.latency_ms, Some(234));
-        let apt = &report[1];
+        // installed cargo with no config file = vendor default, not a skip
+        let cargo = &report[1];
+        assert_eq!(cargo.mgr, "cargo");
+        assert_eq!(cargo.current_source, "crates.io (official default)");
+        assert!(!cargo.is_mirror);
+        let apt = &report[2];
         assert_eq!(apt.current_source, "http://archive.ubuntu.com/ubuntu");
         assert!(!apt.is_mirror);
+        // dnf: absent from the report entirely
+        assert!(report.iter().all(|r| r.mgr != "dnf"));
     }
 
     #[test]

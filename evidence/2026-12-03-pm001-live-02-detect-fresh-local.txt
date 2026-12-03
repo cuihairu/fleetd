@@ -1,0 +1,12 @@
+Thu Dec  3 07:31:33 AM CST 2026
+$ fleetd pkgmgr detect --fresh   # live sweep, local linux
+detected fresh (os=linux):
+  apt       apt 3.2.1 (amd64)        present
+  dnf       not installed            missing
+  pacman    not installed            missing
+  pip       pip 25.1.1 from /usr/lib/python3/dist-packages/pip (python 3.14) present
+  uv        not installed            missing
+  npm       11.19.0                  present
+  pnpm      12.10.1                  present
+  cargo     cargo 1.100.1 (3acc79c0c 2026-11-05) present
+exit=0

@@ -1,0 +1,10 @@
+Thu Dec  3 07:35:44 AM CST 2026
+$ fleetd pkgmgr set-source local npm npmmirror   # backup + set + verify
+SET: npm: source now 'https://registry.npmmirror.com' (mirror: npmmirror, verified via read-back)
+exit=0
+
+$ npm config get registry   # after switch
+https://registry.npmmirror.com
+
+$ backups present:
+-rw------- 1 cui cui 90 Dec  3 07:35 /home/cui/.npmrc.bak-20261203073544

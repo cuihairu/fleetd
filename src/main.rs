@@ -1130,6 +1130,7 @@ fn host_os(host: &str) -> String {
 /// 8s connect). Windows hosts land in cmd.exe, so commands must be
 /// cmd-compatible or self-contained PowerShell (EncodedCommand payloads).
 fn run_pkgmgr_cmd(host: &str, cmd: &str) -> Result<String, String> {
+    let trace = std::env::var("PKGMGR_TRACE").is_ok();
     let out = if host == "local" {
         Command::new("bash").args(["-c", cmd]).output()
     } else {
@@ -1139,11 +1140,20 @@ fn run_pkgmgr_cmd(host: &str, cmd: &str) -> Result<String, String> {
             .output()
     }
     .map_err(|e| e.to_string())?;
+    // newline separator: curl -w prints without a trailing newline, so a
+    // bare concat glues the latency number onto ssh's stderr warnings
     let text = format!(
-        "{}{}",
+        "{}\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+    if trace {
+        eprintln!(
+            "[trace] host={host} cmd={cmd} exit={} out={}",
+            out.status,
+            text.trim().chars().take(400).collect::<String>()
+        );
+    }
     if !out.status.success() {
         return Err(text.chars().rev().take(300).collect::<String>().chars().rev().collect());
     }
@@ -3655,21 +3665,32 @@ fn main() -> Result<()> {
                 }
             }
             Some("set-source") => {
-                let host = args
+                let flag_host = args
                     .iter()
                     .position(|a| a == "--host")
                     .and_then(|i| args.get(i + 1))
+                    .map(String::as_str);
+                // positionals after the subcommand, flags dropped:
+                // positional form [host, mgr, mirror] / flag form [mgr, mirror]
+                let mut pos = args
+                    .iter()
+                    .skip(3)
                     .map(String::as_str)
-                    .unwrap_or("local");
+                    .filter(|a| !a.starts_with('-') && Some(*a) != flag_host)
+                    .collect::<Vec<_>>();
+                let host = flag_host.or_else(|| pos.first().copied()).unwrap_or("local");
+                if flag_host.is_none() {
+                    pos.remove(0); // positional form consumed the host slot
+                }
                 let os = host_os(host);
                 let restore = args.iter().any(|a| a == "--restore");
-                let mgr = args.get(3).context(
+                let mgr = pos.first().copied().context(
                     "usage: fleetd pkgmgr set-source <host> <mgr> <mirror> | set-source <host> <mgr> --restore",
                 )?;
                 let summary = if restore {
                     pkgmgr::setsource::apply_restore(&os, mgr, |cmd| run_pkgmgr_cmd(host, cmd)).map_err(anyhow::Error::msg)?
                 } else {
-                    let mirror = args.get(4).context("mirror name required (e.g. npmmirror, tsinghua, rsproxy); use --restore to roll back")?;
+                    let mirror = pos.get(1).copied().context("mirror name required (e.g. npmmirror, tsinghua, rsproxy); use --restore to roll back")?;
                     pkgmgr::setsource::apply_set_source(&os, mgr, mirror, |cmd| run_pkgmgr_cmd(host, cmd)).map_err(anyhow::Error::msg)?
                 };
                 println!("SET: {summary}");

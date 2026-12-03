@@ -1,0 +1,10 @@
+pkg sources on imac (os=windows):
+  mgr       current_source                                     mirror   latency_ms
+  winget    https://cdn.winget.microsoft.com/cache             no       229
+  scoop     main extras versions java                          no       -
+  npm       https://registry.npmjs.org                         no       270
+  pnpm      https://registry.npmjs.org/                        no       280
+  cargo     crates.io (official default)                       no       -
+  pip       https://pypi.org/simple (official default)         no       202
+  uv        https://pypi.org/simple (official default)         no       192
+recorded 7 pkg_source rows into resources

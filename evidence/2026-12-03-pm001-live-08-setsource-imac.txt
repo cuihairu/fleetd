@@ -1,0 +1,24 @@
+[pre-state]
+registry=https://registry.npmjs.org
+SHA256 µÄ C:\Users\cui\.npmrc ¹þÏ£:
+60376c82177672b6c6ad2f23106bff70962d8525b2bbd0dd5184d0915397bf96
+
+[switch: PKGMGR_TRACE=1 fleetd pkgmgr set-source imac npm npmmirror]
+[trace] host=imac cmd=powershell -NoProfile -EncodedCommand JABwACAAPQAgAEoAbwBpAG4ALQBQAGEAdABoACAAJABlAG4AdgA6AFUAUwBFAFIAUABSAE8ARgBJAEwARQAgACcALgBuAHAAbQByAGMAJwA7ACAAaQBmACAAKABUAGUAcwB0AC0AUABhAHQAaAAgACQAcAApACAAewAgAEMAbwBwAHkALQBJAHQAZQBtACAAJABwACAAKAAiACQAcAAuAGIAYQBrAC0AIgAgACsAIAAoAEcAZQB0AC0ARABhAHQAZQAgAC0ARgBvAHIAbQBhAHQAIAB5AHkAeQB5AE0ATQBkAGQASABIAG0AbQBzAHMAKQApACAALQBGAG8AcgBjAGUAIAB9AA== exit=exit status: 0 out=** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+#< CLIXML
+<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04"><Obj S="progress" RefId="0"><TN RefId="0"><T>System.Management.Automation.PSCustomObjec
+[trace] host=imac cmd=npm config set registry https://registry.npmmirror.com exit=exit status: 0 out=** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+[trace] host=imac cmd=npm config get registry exit=exit status: 0 out=https://registry.npmmirror.com
+
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+SET: npm: source now 'https://registry.npmmirror.com' (mirror: npmmirror, verified via read-back)
+
+[external proof: plain ssh imac npm config get registry, twice, 3s apart]
+https://registry.npmmirror.com
+https://registry.npmmirror.com

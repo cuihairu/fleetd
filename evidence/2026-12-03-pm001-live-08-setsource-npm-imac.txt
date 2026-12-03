@@ -1,0 +1,2 @@
+SET: npm: source now 'https://registry.npmmirror.com' (mirror: npmmirror, verified via read-back)
+SET: npm: source now 'https://registry.npmmirror.com' (mirror: npmmirror, verified via read-back)

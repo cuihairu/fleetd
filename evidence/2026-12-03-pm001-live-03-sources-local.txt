@@ -1,0 +1,7 @@
+pkg sources on local (os=linux):
+  mgr       current_source                                     mirror   latency_ms
+  apt       https://downloads.claude.ai/claude-desktop/apt/st… yes      995
+  pip       https://pypi.org/simple (official default)         no       -
+  npm       https://registry.npmjs.org                         no       228
+  pnpm      https://registry.npmjs.org/                        no       221
+  cargo     crates.io (official default)                       no       -

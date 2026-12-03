@@ -1,0 +1,13 @@
+Thu Dec  3 07:36:56 AM CST 2026
+$ fleetd pkgmgr detect --host imac --fresh   # windows sweep
+detected fresh (os=windows):
+  winget    v1.29.380                present
+  scoop     e09880d831 wifit3: Update to version 0.7.4 present
+  choco     not installed            missing
+  npm       11.20.0                  present
+  pnpm      12.10.1                  present
+  cargo                              present
+  pip       pip 26.0.1 from C:\Users\cui\scoop\apps\python\current\Lib\site-packages\pip (python 3.14) present
+  uv        uv 0.12.18 (01cb90c1a 2026-09-22 x86_64-pc-windows-msvc) present
+  vcpkg     vcpkg package management program version 2026-04-08-e0612b42ce44e55a0e630f2ee9d3c533a63d8bc1 present
+exit=0
