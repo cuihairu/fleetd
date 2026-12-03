@@ -287,11 +287,27 @@ pub fn face_load(host_filter: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// The configured NAME of the self host (the host whose ssh alias is
+/// "local"). Falls back to "coding" when config is unavailable.
+pub fn ledger_self_name() -> String {
+    fleetd_core::config::FleetConfig::load(None)
+        .ok()
+        .and_then(|cfg| {
+            cfg.hosts
+                .iter()
+                .find(|h| h.ssh == "local")
+                .map(|h| h.name.clone())
+        })
+        .unwrap_or_else(|| "coding".into())
+}
+
 /// `fleetd load sample`: one local sample through the gate flow.
 pub fn face_sample(gcfg: &LoadGateConfig) -> Result<()> {
     let c = ledger::open()?;
     let sample = sample_local()?;
-    let gate = record_and_gate(&c, "local", &sample, gcfg)?;
+    // Record under the configured host name, not "local" (see load_tick).
+    let self_name = ledger_self_name();
+    let gate = record_and_gate(&c, &self_name, &sample, gcfg)?;
     println!(
         "LOAD cpu={:.1} mem={:.1} disk={:.1} gate={}",
         sample.cpu_pct,
@@ -359,8 +375,18 @@ pub fn apply_overrides(gcfg: &mut LoadGateConfig, args: &[String]) {
 pub fn load_tick(cfg: &fleetd_core::config::FleetConfig, round: u64) -> Result<()> {
     let c = ledger::open()?;
     let gcfg = cfg.loadguard.gate_config();
+    // Local samples are recorded under the configured host NAME (e.g.
+    // "coding"), never the literal "local" — "local" is the SSH alias that
+    // marks a host as self-hosted, not a display name (user rule: no
+    // "local" on the board).
+    let self_name = cfg
+        .hosts
+        .iter()
+        .find(|h| h.ssh == "local")
+        .map(|h| h.name.clone())
+        .unwrap_or_else(|| "coding".into());
     let sample = sample_local()?;
-    record_and_gate(&c, "local", &sample, &gcfg)?;
+    record_and_gate(&c, &self_name, &sample, &gcfg)?;
     if round % 5 == 0 {
         for host in &cfg.hosts {
             if host.ssh == "local" {
