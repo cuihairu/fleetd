@@ -138,11 +138,16 @@ pub fn recent(
 
 /// Latest sample per host — the `fleetd load` table face.
 pub fn table(c: &Connection) -> Result<Vec<(String, LoadSample, GateState)>> {
+    // One row per host: the newest sample, ties (same-second writes from
+    // the boot sample and the cron sample) broken by rowid — a max()
+    // subquery alone matches both tied rows and the board showed the host
+    // twice (observed on the isolated drain-acceptance serve, 2026-12-03).
     let mut st = c.prepare(
         "SELECT host, sampled_at, cpu_pct, mem_pct, disk_pct, gate
          FROM load_samples
-         WHERE sampled_at = (SELECT max(sampled_at) FROM load_samples s2
-                             WHERE s2.host = load_samples.host)
+         WHERE rowid = (SELECT s2.rowid FROM load_samples s2
+                        WHERE s2.host = load_samples.host
+                        ORDER BY s2.sampled_at DESC, s2.rowid DESC LIMIT 1)
          ORDER BY host",
     )?;
     let rows = st.query_map([], |r| {

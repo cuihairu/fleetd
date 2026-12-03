@@ -32,7 +32,13 @@ pub fn db_path() -> PathBuf {
 }
 
 pub fn open() -> Result<Connection> {
-    let path = db_path();
+    open_at(&db_path())
+}
+
+/// [`open`] against an explicit path — the testable core (no env races in
+/// parallel tests; production callers never see this split).
+pub fn open_at(path: &std::path::Path) -> Result<Connection> {
+    let path = path.to_path_buf();
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("create db dir {}", dir.display()))?;
     }
@@ -41,9 +47,31 @@ pub fn open() -> Result<Connection> {
     // races the running serve (tray + CLI + serve all open the ledger);
     // waiting on the lock beats failing half-way through a migration.
     c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")?;
+    // VERSION-NEGOT-001 (schema half, 2026-12-03 user order): a database a
+    // schema version ahead of this binary no longer bricks the process —
+    // open degraded (query_only): every read face answers, every write
+    // (faces and migrations alike) fails at SQLite level with an explicit
+    // error instead of writing into a schema this binary cannot know. The
+    // downgrade that run_migrations used to refuse was the "silent" half of
+    // the same hazard; now the state is visible via `schema_degraded()`.
+    if schema_version(&c).unwrap_or(0) > SCHEMA_VERSION {
+        let db = schema_version(&c).unwrap_or(0);
+        let _ = SCHEMA_DEGRADED.set(Some((db, SCHEMA_VERSION)));
+        c.execute_batch("PRAGMA query_only = ON;")?;
+        return Ok(c);
+    }
     migrate(&c).with_context(|| format!("migrate ledger {}", path.display()))?;
     Ok(c)
 }
+
+/// The degraded read-only state `(db_version, binary_version)` this process
+/// opened into, when it did (VERSION-NEGOT-001). Once per process: a fleet
+/// cannot half-downgrade mid-run, and every face reads the same verdict.
+pub fn schema_degraded() -> Option<(i64, i64)> {
+    std::sync::OnceLock::get(&SCHEMA_DEGRADED).copied().flatten()
+}
+
+static SCHEMA_DEGRADED: std::sync::OnceLock<Option<(i64, i64)>> = std::sync::OnceLock::new();
 
 // --- schema versioning: meta table + upgrade-only migrations (FLEETD-DBMETA-001) ---
 //
@@ -2879,5 +2907,39 @@ mod migration_tests {
         let versions: Vec<i64> = history.iter().map(|r| r.version).collect();
         let expected: Vec<i64> = MIGRATIONS.iter().map(|m| m.version).collect();
         assert_eq!(versions, expected);
+    }
+
+    /// VERSION-NEGOT-001 schema half: a db a version ahead of this binary
+    /// opens read-only instead of failing every face. Reads answer, writes
+    /// fail explicitly, and the degraded state is visible.
+    #[test]
+    fn newer_schema_opens_read_only_and_writes_fail() {
+        let dir = std::env::temp_dir().join(format!(
+            "fleetd-ledger-degraded-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ledger.db");
+        // A healthy v17 database, then stamped one version ahead — the same
+        // state a newer binary leaves behind after it migrates.
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
+            migrate(&c).unwrap();
+            set_meta(&c, META_SCHEMA_VERSION, &(SCHEMA_VERSION + 1).to_string()).unwrap();
+        }
+        let c = open_at(&path).expect("newer db opens degraded, not fails");
+        // Reads answer.
+        assert_eq!(schema_version(&c).unwrap(), SCHEMA_VERSION + 1);
+        assert!(get_meta(&c, META_SCHEMA_VERSION).unwrap().is_some());
+        // Writes refuse at SQLite level (query_only), not silently no-op.
+        let err = set_meta(&c, "x", "y").unwrap_err().to_string();
+        assert!(err.contains("readonly") || err.contains("read-only"), "{err}");
+        // The degraded verdict is process-visible (OnceLock: set by the
+        // open above; this test owns the process's only degraded open).
+        assert_eq!(schema_degraded(), Some((SCHEMA_VERSION + 1, SCHEMA_VERSION)));
+        drop(c);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

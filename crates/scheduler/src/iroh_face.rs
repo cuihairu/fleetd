@@ -180,15 +180,46 @@ async fn write_frame(send: &mut SendStream, payload: &[u8]) -> Result<()> {
 /// echo, compare bytes. Returns the outcome (not an error) on a mismatch so
 /// the caller can report the channel as up-but-wrong.
 pub async fn hb_roundtrip(conn: &Connection, env: &HbEnvelope) -> Result<EchoOutcome> {
+    Ok(hb_roundtrip_full(conn, env).await?.echo)
+}
+
+/// The version window a flagship sent after its echo (VERSION-NEGOT-001):
+/// `None` when the peer sent none (pre-negotiation flagship) or sent one
+/// this build could not decode — absence and garbage read the same, the
+/// beat falls back to "unversioned peer" either way.
+pub struct HbRound {
+    pub echo: EchoOutcome,
+    pub hello: Option<iroh_proto::HbHello>,
+}
+
+/// How long the ship waits for the flagship's version frame after the
+/// echo landed: the echo already proved the channel, so this only bounds
+/// the gap between the two frames — a flagship that neither sends a hello
+/// nor closes the stream gets read as unversioned, never as dead.
+pub const HB_HELLO_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// [`hb_roundtrip`] that also reads the flagship's version window: one
+/// echo frame, then (best effort, bounded) the `HbHello` frame a
+/// negotiated flagship appends to the same stream.
+pub async fn hb_roundtrip_full(conn: &Connection, env: &HbEnvelope) -> Result<HbRound> {
     let payload = serde_json::to_vec(env).context("encode hb envelope")?;
     let (mut send, mut recv) = conn.open_bi().await.context("open hb stream")?;
     write_frame(&mut send, &payload).await?;
     let echoed = read_frame(&mut recv).await.context("read hb echo")?;
-    Ok(if echoed == payload {
+    let echo = if echoed == payload {
         EchoOutcome::Matched
     } else {
         EchoOutcome::Mismatch
-    })
+    };
+    // EOF (old flagship finished its send side) and timeout (stalled peer)
+    // are both `None`: the echo already proved the beat works, only the
+    // negotiation window is missing.
+    let hello = tokio::time::timeout(HB_HELLO_TIMEOUT, read_frame(&mut recv))
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .and_then(|raw| serde_json::from_slice::<iroh_proto::HbHello>(&raw).ok());
+    Ok(HbRound { echo, hello })
 }
 
 /// One exec roundtrip on the exec channel: send the request frame, read the
@@ -612,8 +643,9 @@ pub async fn accept_loop_full(
     }
 }
 
-/// Serve one hb connection: echo frames back, hand envelopes to `on_hb`,
-/// stop at the first unrecoverable stream error.
+/// Serve one hb connection: echo frames back, answer with this build's
+/// version window (`HbHello`, VERSION-NEGOT-001), hand envelopes to
+/// `on_hb`, stop at the first unrecoverable stream error.
 async fn handle_hb_conn(
     conn: &Connection,
     remote: EndpointId,
@@ -630,8 +662,20 @@ async fn handle_hb_conn(
                 continue;
             }
         };
-        // Echo first: the PoC's roundtrip proof is byte-exact.
-        if write_frame(&mut send, &payload).await.is_err() {
+        // Echo first (byte-exact), then this build's version window in the
+        // same write (VERSION-NEGOT-001): one send, one finish — the wire
+        // the PoC proved stays identical, the hello is one extra frame
+        // after it. A pre-negotiation dialer never reads that far and is
+        // untouched; an old flagship sends no hello and the new dialer's
+        // bounded read turns absence into `None`.
+        let mut out = iroh_proto::encode_frame(&payload);
+        if let Ok(hello) = serde_json::to_vec(&iroh_proto::HbHello {
+            protocol: iroh_proto::PROTOCOL,
+            min_protocol: iroh_proto::MIN_PROTOCOL,
+        }) {
+            out.extend_from_slice(&iroh_proto::encode_frame(&hello));
+        }
+        if write_frame_bytes(&mut send, &out).await.is_err() {
             continue;
         }
         // Then ingest: same ledger path as the HTTP fallback body.
@@ -892,11 +936,22 @@ mod tests {
                     kind: "heartbeat".into(),
                 },
                 liveness: false,
+                protocol: 0,
+                min_protocol: 0,
             };
-            hb_roundtrip(&conn, &env).await.unwrap()
+            hb_roundtrip_full(&conn, &env).await.unwrap()
         });
 
-        assert_eq!(outcome, EchoOutcome::Matched);
+        // Echo byte-exact, and the flagship's version window arrived in the
+        // same stream (VERSION-NEGOT-001): this build's own protocol pair.
+        assert_eq!(outcome.echo, EchoOutcome::Matched);
+        assert_eq!(
+            outcome.hello,
+            Some(iroh_proto::HbHello {
+                protocol: iroh_proto::PROTOCOL,
+                min_protocol: iroh_proto::MIN_PROTOCOL,
+            })
+        );
         // The accept side saw the envelope and the true (TLS-verified) id.
         let (host, remote) = rx
             .recv_timeout(std::time::Duration::from_secs(5))

@@ -1,0 +1,84 @@
+单C·优雅升级 — drain / 回滚守卫 / 版本协商 acceptance evidence 2026-12-03
+================================================================================
+
+All runs against an ISOLATED serve (never the real flagship):
+  stage: /tmp/fleetd-drain-acc (HOME override -> own ~/.fleetd/fleet.toml,
+  FLEETD_DB isolated ledger, serve --port 3791 --http, binary copied from
+  target/release/fleetd). Stage removed after the runs.
+
+1) drain ①  update --drain pauses dispatch, stages, resumes
+------------------------------------------------------------
+- fake in-flight job seeded (task_queue status='claimed', fresh heartbeat).
+- `fleetd update --drain --drain-timeout 12`:
+  - during drain /v1/status: {"drain":1796267649,...}  (flag visible)
+  - during drain /v1/load:   [('acc-host','paused')]   (gate flips at once,
+    read-time overlay; persisted gate catches up via record_and_gate)
+  - submit while draining: {"ok":true,"id":"j1796267649fleetd"} -> stays
+    status='queued' the whole window (queue stages, never claims)
+  - timeout path: "drain timeout after 12s: in-flight jobs still running,
+    update aborted, dispatch resumed"; flag cleared (drain=null);
+    oplog: drain_started + drain_timeout
+  - after flag cleared the dispatcher claimed the staged job at once
+    (resume proven; the job then dead-lettered because the host load gate
+    was frozen from the concurrent release build — loadguard working).
+- success path (empty queue): "updated pushed 98208ef, remote 98208ef ->
+  98208ef", oplog update_applied, exit 0.
+- guarded build failure (isolated HOME broke rustup): "update failed,
+  rolled back ... old binary still in place", oplog update_rollback.
+
+2) rollback guard ②  corrupt binary -> auto rollback in the 60s window
+------------------------------------------------------------------------
+- FLEETD_RESTART_CMD hook script: stops serve, `mv fleetd fleetd.good`,
+  `: > fleetd` (0-byte active image), starts serve (fails to exec).
+- FLEETD_ALIVE_CMD = pidfile kill -0; FLEETD_HEALTH_PORT = 3791.
+- `fleetd update --drain --restart`:
+  11:21:38 start -> probe fails 60s (alive=false /v1/load 200=false)
+  -> update_rollback_auto -> .bak restored OVER THE CAPTURED PATH
+  -> restart hook second call (corruption skipped) -> serve healthy
+  11:22:50 done, 1m11s total.
+  final line: "update unhealthy after swap, rolled back, serve healthy
+  again: health probe: alive=false /v1/load 200=false (port 3791)"
+  post state: fleetd 38MB (restored), .bak kept, serve answers /v1/status.
+- oplog trail: update_applied -> update_rollback_auto -> update_rollback
+  -> drain_cleared ("serve start: dispatch resumed").
+
+BUG FOUND AND FIXED BY THIS RUN: the first ② attempt left the corrupt
+image live — /proc/self/exe FOLLOWS a rename, so a rollback that re-reads
+current_exe after the restart hook's `mv` restored over `fleetd.good` and
+left the empty file active. Fix: update_local_drained /
+update_local_guarded capture the active path ONCE before any step
+(update_local_guarded_at, rollback_at); rollback targets the capture,
+never a mid-flow current_exe re-read.
+
+3) version negotiation ③  iroh two-end handshake, tests green
+---------------------------------------------------------------
+- iroh_proto: PROTOCOL/MIN_PROTOCOL consts, negotiate() table (7 cases,
+  incl. pre-negotiation peer protocol 0 -> PeerBehind), HbHello frame,
+  envelope protocol/min_protocol (serde default 0, skipped when zero ->
+  pre-negotiation wire shape unchanged, hb echo stays byte-exact).
+- flagship face (iroh_face::handle_hb_conn): echo first (byte-exact),
+  then HbHello in the same write before finish.
+- ship (iroh_liveness): reads the window after the echo
+  (hb_roundtrip_full, 2s bound; absence = unversioned peer).
+- tests (cargo test -p scheduler iroh): 24 passed, among them
+  - hb_echo_roundtrip_over_loopback: echo byte-exact AND hello ==
+    {protocol: 1, min_protocol: 1} over a real loopback iroh conn
+  - a_flagship_that_demands_more_reports_behind: two-end, fake flagship
+    window {2, 2} -> ship outcome Behind { ours: 1, peer_min: 2 }
+  - tick_reaches_a_pinned_flagship_and_echoes_liveness: compatible pair
+    -> Matched
+- flagship-side marking: on_hb negotiate -> store::iroh::incompatible_mark
+  (meta-plane JSON, no schema bump) + iroh.incompatible / iroh.compatible
+  transition events; ships still ingested (no silent kick). Faces:
+  /v1/status "iroh_incompatible" map, host rows carry "incompatible",
+  tray board renders ` INCOMPATIBLE` on the host line.
+
+Degraded schema (negotiation half b): ledger newer than the binary opens
+read-only (PRAGMA query_only), every write route answers 503 with the
+schema message, serve skips queue/cron loops, status face carries
+"schema":{"db":N,"binary":17,"mode":"read_only"}. Unit test:
+newer_schema_opens_read_only_and_writes_fail (store, 120 tests green).
+
+Suite state at evidence time: cargo test --workspace all green
+(scheduler 173, store 120, fleetd 254, tray 9 incl. the incompatible
+marker); i18n gate OK.

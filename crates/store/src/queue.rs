@@ -896,6 +896,38 @@ pub fn active_count(c: &rusqlite::Connection) -> Result<i64> {
     .map_err(Into::into)
 }
 
+// --- dispatch drain (UPDATE-DRAIN-001, 2026-12-03 user order) -----------
+//
+// `update --drain` pauses the dispatcher so an upgrade can land between
+// jobs: the flag lives in the meta plane (one writer, every reader sees it
+// on its next open — queue_tick re-opens every 5 s), submissions still
+// stage (queued, never claimed), and a serve restart clears it (dispatch
+// resumes). In-flight jobs keep running — drain never touches seat
+// processes.
+
+/// Meta key holding the drain-start timestamp; absent = not draining.
+pub const META_DISPATCH_DRAIN: &str = "dispatch_drain";
+
+/// The drain-start timestamp when a drain is active, None otherwise.
+pub fn drain_since(c: &rusqlite::Connection) -> Result<Option<i64>> {
+    Ok(crate::ledger::get_meta(c, META_DISPATCH_DRAIN)?
+        .and_then(|v| v.parse().ok()))
+}
+
+/// Turn the dispatch pause on (`since` = start ts) or off. Events belong to
+/// the flow around it, not to this toggle.
+pub fn drain_set(c: &rusqlite::Connection, on: bool, since: i64) -> Result<()> {
+    if on {
+        crate::ledger::set_meta(c, META_DISPATCH_DRAIN, &since.to_string())?;
+    } else {
+        c.execute(
+            "DELETE FROM meta WHERE key = ?1",
+            rusqlite::params![META_DISPATCH_DRAIN],
+        )?;
+    }
+    Ok(())
+}
+
 /// Full-table read with no limit — the snapshot dump's input.
 pub fn all_rows(c: &rusqlite::Connection) -> Result<Vec<QueueRow>> {
     let sql = format!("SELECT {COLS} FROM task_queue ORDER BY created_at ASC");

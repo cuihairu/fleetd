@@ -168,13 +168,22 @@ pub fn board_lines(json: &str) -> Vec<String> {
                     None => h[k].as_str().unwrap_or("?").to_string(),
                 }
             };
+            // VERSION-NEGOT-001: a ship below the flagship's protocol
+            // window shows an explicit marker — visible, never a silent
+            // kick (absent field on older flagships reads false).
+            let mark = if h["incompatible"].as_bool().unwrap_or(false) {
+                " INCOMPATIBLE"
+            } else {
+                ""
+            };
             lines.push(format!(
-                "{:<14} cpu:{:>3} mem:{:>3} disk:{:>3} {}",
+                "{:<14} cpu:{:>3} mem:{:>3} disk:{:>3} {}{}",
                 h["host"].as_str().unwrap_or("?"),
                 pct("cpu_pct"),
                 pct("mem_pct"),
                 pct("disk_pct"),
                 h["gate"].as_str().unwrap_or("?"),
+                mark,
             ));
         }
     }
@@ -315,6 +324,26 @@ mod tests {
             "{lines:?}"
         );
         assert!(lines.iter().any(|l| l.contains("task.watch.stall")));
+    }
+
+    #[test]
+    fn board_lines_marks_an_incompatible_host() {
+        let json = r#"{
+            "status": {"version":"0.1.0","in_flight":0},
+            "seats": [],
+            "hosts": [{"host":"coding","cpu_pct":12,"mem_pct":48,"disk_pct":31,"gate":"OPEN"},
+                      {"host":"imac","cpu_pct":3,"mem_pct":22,"disk_pct":55,"gate":"OPEN","incompatible":true}],
+            "dispatches": [], "events": []
+        }"#;
+        let lines = board_lines(json);
+        let imac = lines.iter().find(|l| l.starts_with("imac")).expect("host row");
+        assert!(imac.contains("INCOMPATIBLE"), "{imac:?}");
+        // A host without the field (older flagship) reads compatible.
+        let coding = lines
+            .iter()
+            .find(|l| l.starts_with("coding"))
+            .expect("host row");
+        assert!(!coding.contains("INCOMPATIBLE"), "{coding:?}");
     }
 
     #[test]

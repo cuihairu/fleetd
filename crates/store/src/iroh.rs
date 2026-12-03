@@ -175,6 +175,82 @@ pub fn endpoint_host(c: &Connection, endpoint_id: &str) -> Result<Option<String>
     }
 }
 
+// --- version negotiation marks (VERSION-NEGOT-001, schema stays v17) -----
+//
+// A heartbeat whose protocol sits below the flagship's minimum marks the
+// host incompatible here — meta-plane JSON, not a new column: the mark is
+// derived state (an upgrade clears it), not identity. The ship keeps
+// being heard (no silent kick); the health faces read the mark so an
+// operator sees exactly which ship needs the new binary.
+
+/// One incompatible host as the health faces render it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct IncompatibleMark {
+    pub host: String,
+    /// The protocol the host reported.
+    pub protocol: u32,
+    /// The minimum the host demands of its peer.
+    pub min_protocol: u32,
+    /// When the mark was set (or last refreshed), whole seconds.
+    pub since: i64,
+}
+
+const INCOMPATIBLE_KEY: &str = "iroh_incompatible";
+
+/// Mark (or refresh) a host's incompatible stamp. The envelope's own
+/// numbers go on the record so the face can say `prot 0 < min 1`, not
+/// just "incompatible".
+pub fn incompatible_mark(
+    c: &Connection,
+    host: &str,
+    protocol: u32,
+    min_protocol: u32,
+    since: i64,
+) -> Result<()> {
+    let mut marks: Vec<IncompatibleMark> = match crate::ledger::get_meta(c, INCOMPATIBLE_KEY)?
+        .and_then(|v| serde_json::from_str(&v).ok())
+    {
+        Some(v) => v,
+        None => Vec::new(),
+    };
+    let entry = IncompatibleMark {
+        host: host.to_string(),
+        protocol,
+        min_protocol,
+        since,
+    };
+    match marks.iter_mut().find(|m| m.host == host) {
+        Some(m) => *m = entry,
+        None => marks.push(entry),
+    }
+    crate::ledger::set_meta(c, INCOMPATIBLE_KEY, &serde_json::to_string(&marks)?)?;
+    Ok(())
+}
+
+/// Lift a host's mark (its heartbeat came back compatible). Clearing an
+/// unmarked host is a no-op.
+pub fn incompatible_clear(c: &Connection, host: &str) -> Result<()> {
+    let Some(raw) = crate::ledger::get_meta(c, INCOMPATIBLE_KEY)? else {
+        return Ok(());
+    };
+    let mut marks: Vec<IncompatibleMark> = serde_json::from_str(&raw).unwrap_or_default();
+    let before = marks.len();
+    marks.retain(|m| m.host != host);
+    if marks.len() == before {
+        return Ok(());
+    }
+    crate::ledger::set_meta(c, INCOMPATIBLE_KEY, &serde_json::to_string(&marks)?)?;
+    Ok(())
+}
+
+/// Every incompatible host, newest mark first — the health faces' input.
+pub fn incompatible_list(c: &Connection) -> Result<Vec<IncompatibleMark>> {
+    let raw = crate::ledger::get_meta(c, INCOMPATIBLE_KEY)?.unwrap_or_default();
+    let mut marks: Vec<IncompatibleMark> = serde_json::from_str(&raw).unwrap_or_default();
+    marks.sort_by(|a, b| b.since.cmp(&a.since).then(a.host.cmp(&b.host)));
+    Ok(marks)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,5 +386,41 @@ mod tests {
         endpoint_pin(&c, "old-peer", "old1", 3).unwrap();
         assert!(endpoint_pinned(&c, "old1").unwrap());
         assert_eq!(endpoint_list(&c).unwrap().len(), 1);
+    }
+
+    /// VERSION-NEGOT-001: below-minimum peers are marked incompatible in
+    /// the meta plane (no schema bump — the mark is state, not identity),
+    /// and a peer that comes back compatible clears its own mark.
+    #[test]
+    fn incompatible_marks_set_read_and_clear() {
+        let c = mem();
+        c.execute_batch(
+            "CREATE TABLE IF NOT EXISTS meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );",
+        )
+        .unwrap();
+        assert_eq!(incompatible_list(&c).unwrap().len(), 0);
+        incompatible_mark(&c, "work-runner", 0, 0, 1000).unwrap();
+        incompatible_mark(&c, "imac", 0, 0, 1001).unwrap();
+        let marks = incompatible_list(&c).unwrap();
+        assert_eq!(marks.len(), 2);
+        let wr = marks.iter().find(|m| m.host == "work-runner").unwrap();
+        assert_eq!((wr.protocol, wr.min_protocol, wr.since), (0, 0, 1000));
+        // Re-marking refreshes the fields, keeps one entry per host.
+        incompatible_mark(&c, "work-runner", 2, 1, 2000).unwrap();
+        let marks = incompatible_list(&c).unwrap();
+        assert_eq!(marks.len(), 2);
+        let wr = marks.iter().find(|m| m.host == "work-runner").unwrap();
+        assert_eq!((wr.protocol, wr.since), (2, 2000));
+        // Clearing one leaves the other.
+        incompatible_clear(&c, "work-runner").unwrap();
+        let marks = incompatible_list(&c).unwrap();
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].host, "imac");
+        // Clearing an absent host is a no-op, not an error.
+        incompatible_clear(&c, "work-runner").unwrap();
+        assert_eq!(incompatible_list(&c).unwrap().len(), 1);
     }
 }

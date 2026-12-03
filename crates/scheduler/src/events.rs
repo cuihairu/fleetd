@@ -422,17 +422,23 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
         // raw body bytes. No peer gate: GitHub posts from outside the LAN,
         // and an unset secret fails closed with 503.
         Some("POST") if request_line.contains("/v1/hooks/github") => {
-            let secret = std::env::var("FLEETD_WEBHOOK_SECRET").ok();
+            if let Some(g) = schema_write_guard() {
+                g
+            } else {
+                let secret = std::env::var("FLEETD_WEBHOOK_SECRET").ok();
             let signature = head.lines().find_map(|l| {
                 l.split_once(':')
                     .filter(|(k, _)| k.trim().eq_ignore_ascii_case("x-hub-signature-256"))
                     .map(|(_, v)| v.trim())
             });
             crate::webhook::handle(secret.as_deref(), signature, &body_bytes)
+            }
         }
         Some("POST") if request_line.contains("/v1/events") => {
             if !loopback_peer(stream) {
                 (403, r#"{"error":"loopback only"}"#.to_string())
+            } else if let Some(g) = schema_write_guard() {
+                g
             } else {
                 match ingest(&body) {
                     Ok(v) => {
@@ -457,6 +463,8 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
         Some("POST") if request_line.contains("/v1/agent/heartbeat") => {
             if !heartbeat_admit(heartbeat_tokened, loopback_peer(stream)) {
                 (403, r#"{"error":"forbidden"}"#.to_string())
+            } else if let Some(g) = schema_write_guard() {
+                g
             } else {
                 match relay::relay::heartbeat(&body) {
                     Ok(reply) => match serde_json::to_string(&reply) {
@@ -548,6 +556,8 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
         Some("POST") if request_line.contains("/v1/machines/adopt") => {
             if !loopback_peer(stream) {
                 (403, r#"{"error":"loopback only"}"#.to_string())
+            } else if let Some(g) = schema_write_guard() {
+                g
             } else {
                 match serde_json::from_str::<serde_json::Value>(&body) {
                     Err(_) => (400, r#"{"error":"invalid json body"}"#.to_string()),
@@ -585,6 +595,8 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
         Some("POST") if request_line.contains("/v1/machines/release") => {
             if !loopback_peer(stream) {
                 (403, r#"{"error":"loopback only"}"#.to_string())
+            } else if let Some(g) = schema_write_guard() {
+                g
             } else {
                 match serde_json::from_str::<serde_json::Value>(&body) {
                     Err(_) => (400, r#"{"error":"invalid json body"}"#.to_string()),
@@ -673,6 +685,8 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
         Some("POST") if request_line.contains("/v1/review") => {
             if !loopback_peer(stream) {
                 (403, r#"{"error":"loopback only"}"#.to_string())
+            } else if let Some(g) = schema_write_guard() {
+                g
             } else {
                 // Same rules as the CLI: a pass must carry evidence, a fail
                 // must say what broke. Body: {id, decision, evidence, reason}.
@@ -733,6 +747,8 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
         Some("POST") if request_line.contains("/v1/dispatch") => {
             if !loopback_peer(stream) {
                 (403, r#"{"error":"loopback only"}"#.to_string())
+            } else if let Some(g) = schema_write_guard() {
+                g
             } else {
                 match serde_json::from_str::<serde_json::Value>(&body) {
                     Err(_) => (400, r#"{"error":"invalid json body"}"#.to_string()),
@@ -1010,12 +1026,60 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
 /// /v1/status body (the tray tick's payload: version + in-flight count).
 /// Shared by the HTTP face and the socket line protocol — one source so
 /// both readers can never disagree.
+/// VERSION-NEGOT-001, schema half: a binary older than the ledger opened
+/// the db read-only (SQLite `query_only`). Every write face answers this
+/// explicit 503 instead of a raw SQLite error — reads keep working, only
+/// the writes say why they cannot.
+fn schema_write_guard() -> Option<(u16, String)> {
+    store::ledger::schema_degraded().map(|(db, binary)| {
+        (
+            503,
+            format!(
+                r#"{{"error":"ledger schema {db} is newer than this binary ({binary}); writes are read-only, upgrade this binary"}}"#
+            ),
+        )
+    })
+}
+
 pub fn status_json() -> String {
-    format!(
-        r#"{{"version":"{}","in_flight":{}}}"#,
-        env!("CARGO_PKG_VERSION"),
-        store::ledger::in_flight_count()
-    )
+    // VERSION-NEGOT-001 / graceful-upgrade faces: the drain flag, the
+    // schema mode and the incompatible-ship list ride every status
+    // answer. An unopenable ledger degrades each to a safe default —
+    // this face must answer even when the ledger cannot.
+    let drain = store::ledger::open()
+        .and_then(|c| store::queue::drain_since(&c))
+        .unwrap_or(None);
+    let schema = match store::ledger::schema_degraded() {
+        Some((db, binary)) => serde_json::json!({
+            "db": db, "binary": binary, "mode": "read_only",
+        }),
+        None => serde_json::json!({
+            "db": store::ledger::SCHEMA_VERSION,
+            "binary": store::ledger::SCHEMA_VERSION,
+            "mode": "normal",
+        }),
+    };
+    let incompatible: Vec<serde_json::Value> = store::ledger::open()
+        .and_then(|c| store::iroh::incompatible_list(&c))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| {
+            serde_json::json!({
+                "host": m.host,
+                "protocol": m.protocol,
+                "min_protocol": m.min_protocol,
+                "since": m.since,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "in_flight": store::ledger::in_flight_count(),
+        "drain": drain,
+        "schema": schema,
+        "iroh_incompatible": incompatible,
+    })
+    .to_string()
 }
 
 /// /v1/fleet (seats) body — the reconciled liveness of every seat with
@@ -1131,16 +1195,34 @@ fn queue_json() -> Result<String> {
 fn hosts_arr() -> Result<(Vec<serde_json::Value>, i64)> {
     let c = store::ledger::open()?;
     let now = store::loadsample::now_secs();
+    // VERSION-NEGOT-001: a ship below the protocol window shows an
+    // explicit `incompatible` marker on its host row — visible, never a
+    // silent kick.
+    let incompatible: std::collections::HashSet<String> = store::iroh::incompatible_list(&c)?
+        .into_iter()
+        .map(|m| m.host)
+        .collect();
+    // Dispatch drain: the local host's gate reads paused the moment the
+    // flag is set, not at the next sample round (the persisted gate word
+    // catches up through record_and_gate within a sampling interval).
+    let draining = store::queue::drain_since(&c)?.is_some();
+    let self_name = crate::loadwatch::ledger_self_name();
     let hosts: Vec<serde_json::Value> = store::loadsample::table(&c)?
         .into_iter()
         .map(|(host, s, g)| {
+            let gate = if draining && host == self_name {
+                "paused"
+            } else {
+                g.as_str()
+            };
             serde_json::json!({
                 "host": host,
                 "cpu_pct": s.cpu_pct,
                 "mem_pct": s.mem_pct,
                 "disk_pct": s.disk_pct,
-                "gate": g.as_str(),
+                "gate": gate,
                 "age_secs": now - s.sampled_at,
+                "incompatible": incompatible.contains(&host),
             })
         })
         .collect();

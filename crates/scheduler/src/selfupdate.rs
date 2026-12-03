@@ -359,12 +359,24 @@ pub(crate) fn tick_plan(up_to_date: bool, live: Option<(u64, u64)>, dirty: bool)
 /// `update_local` under the tick's rollback rule: the three steps as
 /// closures, so the rule itself is testable without touching a binary.
 fn update_local_guarded(restart: bool) -> Result<String, String> {
-    let active = built_binary();
+    update_local_guarded_at(&built_binary(), restart)
+}
+
+/// [`update_local_guarded`] against an explicit active path: the path is
+/// captured ONCE, before any step runs. A restart hook may rename the
+/// binary mid-flow (a corrupting hook does exactly that), and
+/// `/proc/self/exe` FOLLOWS the rename — a rollback that re-reads
+/// current_exe afterwards would restore over the renamed side file and
+/// leave the corrupt image live (observed in the drain acceptance,
+/// 2026-12-03: the restore landed on `fleetd.good`, the empty file stayed
+/// active). The caller's capture is the truth.
+fn update_local_guarded_at(active: &std::path::Path, restart: bool) -> Result<String, String> {
     let bak = active.with_extension("bak");
+    let active = active.to_path_buf();
     guarded_rollback(
         || backup_active(&active, &bak),
         || update_local_backed_up(&active, &bak, restart),
-        || rollback("local", false),
+        || rollback_at(&active, false),
     )
 }
 
@@ -411,6 +423,186 @@ pub fn guard_live_work(restart: bool) -> Result<()> {
             bail!("serve has live work (running={r} queued={q}); pass --restart to bounce anyway")
         }
         _ => Ok(()),
+    }
+}
+
+// --- graceful upgrade: drain + health probe (VERSION-NEGOT-001) ----------
+//
+// `update --drain` composes the pieces the plain update already had:
+// pause dispatch (the queue's drain flag, surfaced as a Paused gate on
+// the local host), wait for in-flight jobs to finish, guarded swap,
+// then a health probe that rolls back automatically when the new serve
+// does not come up healthy. Env hooks (FLEETD_RESTART_CMD,
+// FLEETD_ALIVE_CMD, FLEETD_HEALTH_PORT) let a test drive the whole flow
+// against an isolated serve without touching the real unit.
+
+/// Default ceiling on the drain wait (`--drain-timeout`): ten minutes of
+/// in-flight grace before the update gives up and resumes dispatch.
+pub const DEFAULT_DRAIN_TIMEOUT_SECS: u64 = 600;
+
+/// The health-probe window: how long a restarted serve has to answer
+/// healthy before the rollback fires. Sixty seconds covers a systemd
+/// restart plus a schema check on every ledger face.
+pub const HEALTH_PROBE_WINDOW_SECS: u64 = 60;
+
+/// Flip the queue's dispatch-drain flag. The `since` stamp is only
+/// meaningful when switching on.
+fn set_drain(on: bool) -> Result<()> {
+    let c = store::ledger::open()?;
+    store::queue::drain_set(&c, on, store::loadsample::now_secs())
+}
+
+/// The local restart command: FLEETD_RESTART_CMD overrides the real unit
+/// restart (an isolated serve under test restarts through its own
+/// command); the default bounces the flagship's systemd unit.
+fn restart_cmd() -> String {
+    std::env::var("FLEETD_RESTART_CMD")
+        .unwrap_or_else(|_| "systemctl --user restart fleetd".to_string())
+}
+
+/// Wait until no claimed/delivered job remains (review rows are not
+/// in-flight work — the verdict gate owns them). Polls every 2 s up to
+/// `timeout`; true when drained, false when the wait ran out.
+pub fn wait_drained(timeout: std::time::Duration) -> bool {
+    wait_drained_on(
+        || {
+            store::ledger::open()
+                .and_then(|c| store::queue::active_count(&c))
+                .unwrap_or(1)
+        },
+        timeout,
+        std::time::Duration::from_secs(2),
+    )
+}
+
+/// [`wait_drained`] against an explicit active-count source and poll
+/// interval — the testable core (the real one is the ledger count).
+pub fn wait_drained_on<F: Fn() -> i64>(
+    active: F,
+    timeout: std::time::Duration,
+    poll: std::time::Duration,
+) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if active() == 0 {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(poll);
+    }
+}
+
+/// One GET /v1/load answered 200 (serve alive, ledger readable)? Plain
+/// std TCP: no client dependency, one-shot probe.
+fn http_load_ok(port: u16) -> bool {
+    use std::io::{Read, Write};
+    let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", port)) else {
+        return false;
+    };
+    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+    let req = "GET /v1/load HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    if s.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = Vec::new();
+    if s.read_to_end(&mut buf).is_err() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&buf);
+    text.starts_with("HTTP/1.0 200") || text.starts_with("HTTP/1.1 200")
+}
+
+/// Post-swap health probe: within `window`, the restarted serve must be
+/// alive (FLEETD_ALIVE_CMD, default the systemd unit) AND answer
+/// /v1/load with 200 (implies the ledger opened and migrated without
+/// error). Port override: FLEETD_HEALTH_PORT (an isolated serve under
+/// test). Both must hold — a serve that is up but cannot open its
+/// ledger is exactly the case this probe exists to catch.
+pub fn health_probe(window: std::time::Duration) -> Result<(), String> {
+    let port: u16 = std::env::var("FLEETD_HEALTH_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(fleetd_core::config::DEFAULT_PORT);
+    let alive_cmd = std::env::var("FLEETD_ALIVE_CMD")
+        .unwrap_or_else(|_| "systemctl --user is-active --quiet fleetd".to_string());
+    let deadline = std::time::Instant::now() + window;
+    loop {
+        let alive = Command::new("bash")
+            .arg("-c")
+            .arg(&alive_cmd)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        let http = http_load_ok(port);
+        if alive && http {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(format!(
+                "health probe: alive={alive} /v1/load 200={http} (port {port})"
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(3));
+    }
+}
+
+/// `update --drain`: pause dispatch, wait for in-flight to finish (up to
+/// `drain_timeout_secs`), guarded swap, then — when we restarted — the
+/// health probe with automatic rollback. The drain flag is cleared on
+/// every exit path; the restarted serve also clears it at boot, so a
+/// crash mid-update can never leave dispatch paused forever.
+pub fn update_local_drained(drain_timeout_secs: u64, restart: bool) -> Result<String, String> {
+    // Capture the active image's path ONCE, before anything mutates it: a
+    // restart hook may rename the file mid-flow and /proc/self/exe would
+    // follow the rename (see update_local_guarded_at).
+    let active = built_binary();
+    set_drain(true).map_err(|e| format!("drain flag: {e:#}"))?;
+    note("drain_started", "update --drain: dispatch paused, waiting for in-flight");
+    if !wait_drained(std::time::Duration::from_secs(drain_timeout_secs)) {
+        let _ = set_drain(false);
+        note(
+            "drain_timeout",
+            "in-flight jobs did not finish in time; update aborted, dispatch resumed",
+        );
+        return Err(format!(
+            "drain timeout after {drain_timeout_secs}s: in-flight jobs still running, update aborted, dispatch resumed"
+        ));
+    }
+    let outcome = update_local_guarded_at(&active, restart);
+    if outcome.is_err() || !restart {
+        // The guarded update already rolled itself back on its own
+        // failure; without a restart there is no new process to probe.
+        let _ = set_drain(false);
+        return outcome;
+    }
+    let line = outcome?;
+    match health_probe(std::time::Duration::from_secs(HEALTH_PROBE_WINDOW_SECS)) {
+        Ok(()) => {
+            note("update_healthy", &format!("{} (probe passed)", line));
+            Ok(line)
+        }
+        Err(probe) => {
+            note(
+                "update_rollback_auto",
+                &format!("{probe}; swapping the .bak back"),
+            );
+            match rollback_at(&active, true) {
+                Ok(()) => match health_probe(std::time::Duration::from_secs(HEALTH_PROBE_WINDOW_SECS))
+                {
+                    Ok(()) => Err(format!(
+                        "update unhealthy after swap, rolled back, serve healthy again: {probe}"
+                    )),
+                    Err(rb) => Err(format!(
+                        "update unhealthy after swap, rolled back but STILL unhealthy: {probe} | {rb}"
+                    )),
+                },
+                Err(rb) => Err(format!(
+                    "update unhealthy after swap AND rollback failed: {probe} | {rb:#}"
+                )),
+            }
+        }
     }
 }
 
@@ -493,7 +685,7 @@ fn update_local_backed_up(
         &format!("local {} restart={restart}", swap.line()),
     );
     if restart {
-        sh("systemctl --user restart fleetd").context("restart fleetd unit")?;
+        sh(&restart_cmd()).context("restart fleetd")?;
     }
     Ok(swap)
 }
@@ -795,33 +987,45 @@ pub fn update_remote_windows(host: &str, restart: bool) -> Result<Swap> {
 /// ("local" for this machine) and bounce the face so it takes effect.
 pub fn rollback(host: &str, restart: bool) -> Result<()> {
     match host {
-        "local" => {
-            let active = built_binary();
-            let bak = active.with_extension("bak");
-            if !bak.exists() {
-                bail!("no {} — nothing to roll back to", bak.display());
-            }
-            // Rename, not copy: the running serve executes this exact file,
-            // and Linux refuses to write a busy executable (Text file busy).
-            let staged = active.with_extension("bak.rollback");
-            std::fs::copy(&bak, &staged).context("stage backup for rollback")?;
-            std::fs::rename(&staged, &active).context("restore backup over active binary")?;
-            if restart {
-                sh("systemctl --user restart fleetd").context("restart fleetd unit")?;
-            }
-        }
-        _ => {
-            let dir = ".fleetd";
-            let ld = "LD_LIBRARY_PATH=$HOME/.fleetd/runtime/lib";
-            let mut script =
-                format!("set -e; cp {dir}/fleetd.bak {dir}/fleetd; {ld} {dir}/fleetd --version");
-            if restart {
-                script.push_str(&format!("; {}", remote_restart_script(dir, ld)));
-            }
-            sh(&format!("ssh -o BatchMode=yes {host} '{script}'"))
-                .with_context(|| format!("rollback on {host}"))?;
-        }
+        // The CLI entry: current_exe is the active image as long as nothing
+        // renamed it this process's lifetime. A flow that mutates the
+        // binary uses [`rollback_at`] with its own capture instead.
+        "local" => rollback_at(&built_binary(), restart),
+        _ => rollback_remote(host, restart),
     }
+}
+
+/// Restore the `.bak` next to `active` over `active`, optionally
+/// restarting. The path is the caller's capture — see
+/// [`update_local_guarded_at`] for why it must not be re-derived from
+/// current_exe mid-flow.
+pub fn rollback_at(active: &std::path::Path, restart: bool) -> Result<()> {
+    let bak = active.with_extension("bak");
+    if !bak.exists() {
+        bail!("no {} — nothing to roll back to", bak.display());
+    }
+    // Rename, not copy: the running serve executes this exact file,
+    // and Linux refuses to write a busy executable (Text file busy).
+    let staged = active.with_extension("bak.rollback");
+    std::fs::copy(&bak, &staged).context("stage backup for rollback")?;
+    std::fs::rename(&staged, active).context("restore backup over active binary")?;
+    if restart {
+        sh(&restart_cmd()).context("restart fleetd")?;
+    }
+    note("update_rollback", &format!("{} restart={restart}", active.display()));
+    Ok(())
+}
+
+fn rollback_remote(host: &str, restart: bool) -> Result<()> {
+    let dir = ".fleetd";
+    let ld = "LD_LIBRARY_PATH=$HOME/.fleetd/runtime/lib";
+    let mut script =
+        format!("set -e; cp {dir}/fleetd.bak {dir}/fleetd; {ld} {dir}/fleetd --version");
+    if restart {
+        script.push_str(&format!("; {}", remote_restart_script(dir, ld)));
+    }
+    sh(&format!("ssh -o BatchMode=yes {host} '{script}'"))
+        .with_context(|| format!("rollback on {host}"))?;
     note("update_rollback", &format!("{host} restart={restart}"));
     Ok(())
 }
@@ -1238,5 +1442,86 @@ mod tests {
         let out = guarded_rollback(|| Ok(()), swap, roll_back).unwrap();
         assert_eq!(out, "updated pushed 1111111, remote 0000000 -> 1111111");
         assert_eq!(rolled.get(), 1);
+    }
+
+    /// The drain wait: zero in-flight returns immediately, a stuck count
+    /// runs out the clock. Short poll so the timeout case is fast.
+    #[test]
+    fn wait_drained_on_returns_on_zero_and_times_out_on_a_stuck_count() {
+        let started = std::time::Instant::now();
+        assert!(wait_drained_on(
+            || 0,
+            std::time::Duration::from_secs(5),
+            std::time::Duration::from_millis(10)
+        ));
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        // Stuck at one: the timeout decides, not the count.
+        let started = std::time::Instant::now();
+        assert!(!wait_drained_on(
+            || 1,
+            std::time::Duration::from_millis(300),
+            std::time::Duration::from_millis(50)
+        ));
+        assert!(started.elapsed() >= std::time::Duration::from_millis(300));
+    }
+
+    /// The drain flag itself: set, read back with the stamp, cleared. The
+    /// isolated ledger pattern is the webhook tests' (FLEETD_DB to a
+    /// scratch dir).
+    #[test]
+    fn drain_flag_sets_reads_and_clears_through_the_ledger() {
+        let dir = std::env::temp_dir().join(format!("fleetd-drain-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("FLEETD_DB", dir.join("ledger.db"));
+        set_drain(true).unwrap();
+        let since = store::ledger::open()
+            .and_then(|c| store::queue::drain_since(&c))
+            .unwrap()
+            .expect("flag set with a stamp");
+        assert!(since > 0);
+        // The active count on an empty queue: drained at once.
+        assert!(wait_drained(std::time::Duration::from_secs(5)));
+        set_drain(false).unwrap();
+        let cleared = store::ledger::open()
+            .and_then(|c| store::queue::drain_since(&c))
+            .unwrap();
+        assert!(cleared.is_none(), "clear removes the flag: {cleared:?}");
+        std::env::remove_var("FLEETD_DB");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The health probe's HTTP half: a listener answering 200 on /v1/load
+    /// passes; a dead port does not. (The full probe with alive-command
+    /// hooks is exercised by the isolated-serve acceptance run.)
+    #[test]
+    fn http_load_ok_reads_a_200_and_refuses_a_dead_port() {
+        use std::io::{Read, Write};
+        let ear = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = ear.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = ear.accept() {
+                let mut buf = [0u8; 512];
+                let _ = s.read(&mut buf); // the request; the answer is fixed
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+            }
+        });
+        assert!(http_load_ok(port));
+        // A port with no listener: false, not a hang, not a panic.
+        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_port = dead.local_addr().unwrap().port();
+        drop(dead);
+        assert!(!http_load_ok(dead_port));
+        // And a 500 answer is not healthy either.
+        let ear = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let err_port = ear.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = ear.accept() {
+                let mut buf = [0u8; 512];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(b"HTTP/1.1 500 nope\r\nContent-Length: 0\r\n\r\n");
+            }
+        });
+        assert!(!http_load_ok(err_port));
     }
 }

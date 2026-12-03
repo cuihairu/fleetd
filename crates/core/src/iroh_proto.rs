@@ -33,6 +33,77 @@ pub const ALPN_GATEWAY: &[u8] = b"fleetd/gateway/1";
 /// refuse before allocating.
 pub const MAX_FRAME_LEN: u32 = 256 * 1024;
 
+/// The wire protocol version this build speaks (VERSION-NEGOT-001). Every
+/// envelope carries it; a receiver compares it against its own
+/// [`MIN_PROTOCOL`]. Bump when a wire change would silently corrupt an
+/// older peer — the heartbeat channel stays compatible by serde default,
+/// so this starts at 1 and only moves when the answer is no.
+pub const PROTOCOL: u32 = 1;
+/// The lowest wire protocol this build accepts from a peer. A peer below
+/// it is not kicked — its heartbeats still ingest — but the receiver marks
+/// the host `incompatible` on the health faces so an operator upgrades it
+/// (VERSION-NEGOT-001: explicit marking, never a silent drop).
+pub const MIN_PROTOCOL: u32 = 1;
+
+/// What a version check concluded. `PeerBehind` is the actionable case:
+/// the peer speaks an older protocol than this side accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Negotiation {
+    /// Both directions within bounds.
+    Compatible,
+    /// The peer's protocol is below this side's minimum — mark it
+    /// incompatible, keep ingesting.
+    PeerBehind {
+        /// The peer's reported protocol.
+        peer: u32,
+        /// This side's [`MIN_PROTOCOL`].
+        min: u32,
+    },
+    /// This side is the one behind: the peer's minimum refuses us. Nothing
+    /// to mark on a peer that outranks us; the sender-side face logs it.
+    WeBehind {
+        /// This side's [`PROTOCOL`].
+        ours: u32,
+        /// The peer's reported minimum.
+        peer_min: u32,
+    },
+}
+
+/// Compare one side's `(protocol, min_protocol)` against the peer's. A
+/// peer that reports `protocol = 0` predates negotiation entirely — the
+/// serde default — and reads as `PeerBehind` from a v1 receiver: the
+/// honest state is "upgrade this ship so it speaks versioning".
+pub fn negotiate(mine: (u32, u32), theirs: (u32, u32)) -> Negotiation {
+    let (my_proto, my_min) = mine;
+    let (their_proto, their_min) = theirs;
+    if their_proto < my_min {
+        Negotiation::PeerBehind {
+            peer: their_proto,
+            min: my_min,
+        }
+    } else if my_proto < their_min {
+        Negotiation::WeBehind {
+            ours: my_proto,
+            peer_min: their_min,
+        }
+    } else {
+        Negotiation::Compatible
+    }
+}
+
+/// The flagship's version reply (VERSION-NEGOT-001): one extra frame after
+/// the byte-exact echo on the same hb stream. New ships read it (best
+/// effort — a pre-negotiation flagship sends nothing more) and learn where
+/// the flagship stands; old ships never read a second frame and are
+/// untouched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HbHello {
+    /// The flagship's [`PROTOCOL`].
+    pub protocol: u32,
+    /// The flagship's [`MIN_PROTOCOL`] — what it demands of ships.
+    pub min_protocol: u32,
+}
+
 /// Frame validation failures. Cheap `Copy` errors: the accept loop logs and
 /// keeps serving, a bad frame must not take the channel down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,10 +202,22 @@ pub struct HbEnvelope {
     /// Liveness-only beat: proof of life, never ingested as an event.
     #[serde(default, skip_serializing_if = "is_false")]
     pub liveness: bool,
+    /// The sender's wire protocol (VERSION-NEGOT-001). `0` (omitted on the
+    /// wire) means the sender predates negotiation; a v1 receiver reads
+    /// that as `PeerBehind` — the upgrade marker, not a kick.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub protocol: u32,
+    /// The lowest protocol the sender accepts from its peer.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub min_protocol: u32,
 }
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
 }
 
 /// The periodic liveness beat a ship's serve sends to the flagship: the
@@ -161,6 +244,8 @@ pub fn liveness_envelope(host: &str) -> HbEnvelope {
             kind: "heartbeat".into(),
         },
         liveness: true,
+        protocol: PROTOCOL,
+        min_protocol: MIN_PROTOCOL,
     }
 }
 
@@ -506,6 +591,8 @@ mod tests {
                 kind: "heartbeat".into(),
             },
             liveness: false,
+            protocol: PROTOCOL,
+            min_protocol: MIN_PROTOCOL,
         };
         let json = serde_json::to_vec(&env).unwrap();
         // A full heartbeat keeps its pre-liveness wire shape: no new key.
@@ -521,16 +608,78 @@ mod tests {
         let env = liveness_envelope("work-runner");
         assert!(env.liveness);
         assert_eq!(env.event.seat, "work-runner", "old receivers read seat=host as agent_seen");
+        // VERSION-NEGOT-001: the beat reports this build's protocol window.
+        assert_eq!(
+            (env.protocol, env.min_protocol),
+            (PROTOCOL, MIN_PROTOCOL),
+            "the ship tells the flagship what it speaks"
+        );
         let json = serde_json::to_vec(&env).unwrap();
         let back: HbEnvelope = serde_json::from_slice(&json).unwrap();
         assert!(back.liveness);
         assert_eq!(back.host, "work-runner");
+        assert_eq!((back.protocol, back.min_protocol), (PROTOCOL, MIN_PROTOCOL));
         // A frame from before the field existed decodes as a full heartbeat.
         let old: HbEnvelope = serde_json::from_str(
             r#"{"host":"work-runner","event":{"seat":"fleetd","kind":"heartbeat"}}"#,
         )
         .unwrap();
         assert!(!old.liveness);
+        // Serde defaults keep the pre-negotiation wire shape valid: 0s, and
+        // the keys stay OFF the wire when they are 0 (an old receiver must
+        // not trip on unknown fields — serde skips them either way, the
+        // byte-exact echo must not grow for default envelopes).
+        assert_eq!((old.protocol, old.min_protocol), (0, 0));
+        let bare = serde_json::to_string(&old).unwrap();
+        assert!(
+            !bare.contains("protocol"),
+            "zero versions stay off the wire: {bare}"
+        );
+    }
+
+    #[test]
+    fn negotiate_table_covers_both_directions_and_pre_negotiation_peers() {
+        // In step: both speak 1, both accept 1.
+        assert_eq!(negotiate((1, 1), (1, 1)), Negotiation::Compatible);
+        // Peer ahead of us but still accepting us: compatible.
+        assert_eq!(negotiate((1, 1), (2, 1)), Negotiation::Compatible);
+        // Peer's protocol below our floor: mark, don't kick.
+        assert_eq!(
+            negotiate((1, 1), (0, 0)),
+            Negotiation::PeerBehind { peer: 0, min: 1 },
+            "a pre-negotiation peer is PeerBehind from a v1 receiver"
+        );
+        assert_eq!(
+            negotiate((2, 2), (1, 1)),
+            Negotiation::PeerBehind {
+                peer: 1,
+                min: 2
+            }
+        );
+        // We are the outdated side: the peer's floor refuses us.
+        assert_eq!(
+            negotiate((1, 1), (2, 2)),
+            Negotiation::WeBehind {
+                ours: 1,
+                peer_min: 2
+            }
+        );
+        // A peer with no floor accepts anything we speak.
+        assert_eq!(negotiate((3, 1), (1, 0)), Negotiation::Compatible);
+    }
+
+    #[test]
+    fn hb_hello_roundtrips_and_defaults_are_explicit() {
+        let hello = HbHello {
+            protocol: PROTOCOL,
+            min_protocol: MIN_PROTOCOL,
+        };
+        let json = serde_json::to_vec(&hello).unwrap();
+        let back: HbHello = serde_json::from_slice(&json).unwrap();
+        assert_eq!(back, hello);
+        // HbHello always carries explicit numbers — no serde-defaulted
+        // zeros on this frame, a missing field is a decode error.
+        assert!(serde_json::from_str::<HbHello>(r#"{"protocol":1}"#).is_err());
     }
 
     #[test]
@@ -546,6 +695,8 @@ mod tests {
                 kind: "stop".into(),
             },
             liveness: false,
+            protocol: 0,
+            min_protocol: 0,
         };
         let frame = encode_frame(&serde_json::to_vec(&env).unwrap());
         let payload = decode_frame(&frame).unwrap();

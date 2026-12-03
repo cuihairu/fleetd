@@ -37,8 +37,8 @@ use iroh::{EndpointId, SecretKey};
 use fleetd_core::iroh_proto;
 
 use crate::iroh_face::{
-    self, dial_addr_many, hb_roundtrip, load_or_create_secret, secret_file_path, EchoOutcome,
-    LedgerOpener, HB_DIAL_TIMEOUT,
+    self, dial_addr_many, load_or_create_secret, secret_file_path, EchoOutcome, LedgerOpener,
+    HB_DIAL_TIMEOUT,
 };
 
 /// Beats per ship while the flagship answers: 5 beats inside the route
@@ -388,10 +388,14 @@ pub fn split_response(raw: &[u8]) -> Result<String, String> {
 /// What one beat came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
-    /// The flagship echoed the liveness envelope byte-exact.
+    /// The flagship echoed the liveness envelope byte-exact, and its
+    /// version window is compatible with this build.
     Matched,
     /// An echo came back but differed: the channel is up, the frames are not.
     Mismatch,
+    /// The echo worked but the flagship's window says this build is below
+    /// its minimum: the channel is up, this binary should be upgraded.
+    Behind { ours: u32, peer_min: u32 },
     /// The flagship could not be reached (discovery or dial); says where.
     Unreachable(String),
     /// The discovered flagship id is not pinned here: nothing was sent.
@@ -405,6 +409,7 @@ impl Outcome {
     fn class(&self) -> u8 {
         match self {
             Outcome::Matched | Outcome::Mismatch => 0,
+            Outcome::Behind { .. } => 4,
             Outcome::Unreachable(_) => 1,
             Outcome::NotPinned(_) => 2,
             Outcome::SelfNode => 3,
@@ -486,14 +491,36 @@ pub fn tick_within(
         .await
         .map_err(|_| format!("dial {id} timed out after {}ms", dial_timeout.as_millis()))?
         .map_err(|e| format!("dial {id}: {e:#}"))?;
-        hb_roundtrip(&conn, &env)
+        iroh_face::hb_roundtrip_full(&conn, &env)
             .await
             .map_err(|e| format!("hb roundtrip: {e:#}"))
     });
-    match outcome {
-        Ok(EchoOutcome::Matched) => Outcome::Matched,
-        Ok(EchoOutcome::Mismatch) => Outcome::Mismatch,
-        Err(e) => Outcome::Unreachable(e),
+    let round = match outcome {
+        Ok(r) => r,
+        Err(e) => return Outcome::Unreachable(e),
+    };
+    if round.echo == EchoOutcome::Mismatch {
+        return Outcome::Mismatch;
+    }
+    // Negotiation (VERSION-NEGOT-001): the echo proved the channel, the
+    // window decides only whether this build clears the flagship's
+    // minimum. No hello = pre-negotiation flagship: protocol 0 by the
+    // serde default, and an old flagship never demanded anything of us —
+    // that pair cannot say `we behind`, so the beat stays Matched.
+    let their_window = round
+        .hello
+        .map(|h| (h.protocol, h.min_protocol))
+        .unwrap_or((0, 0));
+    match iroh_proto::negotiate(
+        (iroh_proto::PROTOCOL, iroh_proto::MIN_PROTOCOL),
+        their_window,
+    ) {
+        iroh_proto::Negotiation::WeBehind { ours, peer_min } => {
+            Outcome::Behind { ours, peer_min }
+        }
+        iroh_proto::Negotiation::Compatible | iroh_proto::Negotiation::PeerBehind { .. } => {
+            Outcome::Matched
+        }
     }
 }
 
@@ -549,6 +576,10 @@ pub fn run_loop(cfg: LivenessCfg, open_ledger: &LedgerOpener) {
                 ),
                 Outcome::Mismatch => eprintln!(
                     "fleetd iroh liveness: {} -> flagship echo mismatch (channel up, frames differ)",
+                    cfg.self_host
+                ),
+                Outcome::Behind { ours, peer_min } => eprintln!(
+                    "fleetd iroh liveness: {} -> flagship demands protocol >= {peer_min}, this build speaks {ours} (upgrade this ship)",
                     cfg.self_host
                 ),
                 Outcome::Unreachable(e) => {
@@ -926,6 +957,123 @@ mod tests {
             .unwrap();
         closer.block_on(async move { server_ep.close().await });
         let _ = face.join.join();
+        let _ = std::fs::remove_dir_all(_dir);
+    }
+
+    /// VERSION-NEGOT-001, ship side: a flagship whose hello demands a
+    /// higher minimum leaves the echo matched but the beat reporting
+    /// `Behind` — channel up, this binary should upgrade. The fake
+    /// flagship is a hand-rolled accept loop (echo + `HbHello {2, 2}` in
+    /// one write), not the real accept face: the real one always speaks
+    /// this build's own window.
+    #[test]
+    fn a_flagship_that_demands_more_reports_behind() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let server_key = key("behind-server");
+        let client_key = key("behind-client");
+        let server_id = server_key.public();
+
+        // Bind and accept on one runtime, one thread: an Endpoint's driver
+        // dies with the runtime that built it (observed live: an endpoint
+        // built in one block_on never answers on another).
+        let (tx_bound, rx_bound) = mpsc::channel::<Vec<SocketAddr>>();
+        let accept_key = server_key.clone();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let ep = iroh_face::build_endpoint(&accept_key).await.unwrap();
+                let _ = tx_bound.send(ep.bound_sockets());
+                while let Some(incoming) = ep.accept().await {
+                    let Ok(accepting) = incoming.accept() else {
+                        continue;
+                    };
+                    // One task per connection, and the conn handle moves
+                    // into it: dropping the handle before the stream
+                    // exchange ends closes the connection under the ship
+                    // (observed live: "closed by peer: 0" mid-roundtrip).
+                    tokio::spawn(async move {
+                        let Ok(conn) = accepting.await else {
+                            return;
+                        };
+                        let Ok((mut send, mut recv)) = conn.accept_bi().await else {
+                            return;
+                        };
+                        // One echo frame, then a window that leaves
+                        // protocol 1 behind (its min is 2).
+                        let mut header = [0u8; 4];
+                        if recv.read_exact(&mut header).await.is_err() {
+                            return;
+                        }
+                        let declared = u32::from_be_bytes(header) as usize;
+                        let mut payload = vec![0u8; declared];
+                        if recv.read_exact(&mut payload).await.is_err() {
+                            return;
+                        }
+                        let hello = iroh_proto::HbHello {
+                            protocol: 2,
+                            min_protocol: 2,
+                        };
+                        let mut out = iroh_proto::encode_frame(&payload);
+                        out.extend_from_slice(&iroh_proto::encode_frame(
+                            &serde_json::to_vec(&hello).unwrap(),
+                        ));
+                        let _ = send.write_all(&out).await;
+                        let _ = send.finish();
+                        // Hold the connection until the ship ends it:
+                        // dropping the last handle implicitly closes with
+                        // code 0 and races the echo off the wire.
+                        while conn.accept_bi().await.is_ok() {}
+                    });
+                }
+            });
+        });
+        let bound = rx_bound
+            .recv_timeout(Duration::from_secs(10))
+            .expect("fake flagship bound");
+        let body = discovery_doc(&server_id, &bound, "flagship");
+
+        // Discovery HTTP: one answer (one tick below).
+        let http = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = http.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for s in http.incoming().take(1) {
+                let mut s = s.unwrap();
+                let mut reader = BufReader::new(s.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+
+        let (_dir, opener) = tmp_ledger("behind");
+        store::iroh::endpoint_pin(&opener().unwrap(), "flagship", &server_id.to_string(), 1)
+            .unwrap();
+        let cfg = LivenessCfg {
+            flagship_url: format!("http://127.0.0.1:{port}"),
+            self_host: "work-runner".into(),
+            interval_secs: 120,
+        };
+        let outcome = tick_within(&cfg, &client_key, &opener, Duration::from_millis(800));
+        assert_eq!(
+            outcome,
+            Outcome::Behind {
+                ours: iroh_proto::PROTOCOL,
+                peer_min: 2
+            }
+        );
         let _ = std::fs::remove_dir_all(_dir);
     }
 

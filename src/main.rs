@@ -263,6 +263,77 @@ fn start_iroh_face(cfg: Option<&FleetConfig>) {
                 );
                 return;
             };
+            // Negotiation (VERSION-NEGOT-001): compare the ship's reported
+            // window against ours. Below our minimum the ship is marked
+            // incompatible — the health faces show it, nothing is kicked;
+            // back in the window it lifts its own mark. Only the transition
+            // is an events row (a periodic beat would repeat it forever).
+            let negotiation = fleetd_core::iroh_proto::negotiate(
+                (
+                    fleetd_core::iroh_proto::PROTOCOL,
+                    fleetd_core::iroh_proto::MIN_PROTOCOL,
+                ),
+                (env.protocol, env.min_protocol),
+            );
+            let was_marked = store::iroh::incompatible_list(&c)
+                .map(|marks| marks.iter().any(|m| m.host == env.host))
+                .unwrap_or(false);
+            match negotiation {
+                fleetd_core::iroh_proto::Negotiation::Compatible => {
+                    if was_marked {
+                        let _ = store::iroh::incompatible_clear(&c, &env.host);
+                        let _ = store::ledger::record_event(
+                            &c,
+                            &scheduler::loadwatch::ledger_self_name(),
+                            "iroh.compatible",
+                            None,
+                            Some(&format!(
+                                "host={:?} protocol {} back in window",
+                                env.host, env.protocol
+                            )),
+                        );
+                    }
+                }
+                fleetd_core::iroh_proto::Negotiation::PeerBehind { peer, min } => {
+                    let _ = store::iroh::incompatible_mark(
+                        &c,
+                        &env.host,
+                        env.protocol,
+                        env.min_protocol,
+                        now,
+                    );
+                    if !was_marked {
+                        let _ = store::ledger::record_event(
+                            &c,
+                            &scheduler::loadwatch::ledger_self_name(),
+                            "iroh.incompatible",
+                            None,
+                            Some(&format!("host={:?} protocol {peer} < min {min} (upgrade ship)", env.host)),
+                        );
+                    }
+                }
+                fleetd_core::iroh_proto::Negotiation::WeBehind { ours, peer_min } => {
+                    let _ = store::iroh::incompatible_mark(
+                        &c,
+                        &env.host,
+                        env.protocol,
+                        env.min_protocol,
+                        now,
+                    );
+                    if !was_marked {
+                        let _ = store::ledger::record_event(
+                            &c,
+                            &scheduler::loadwatch::ledger_self_name(),
+                            "iroh.incompatible",
+                            None,
+                            Some(&format!(
+                                "host={:?} demands min {peer_min} > flagship {ours} (upgrade flagship)",
+                                env.host
+                            )),
+                        );
+                    }
+                }
+            }
             if env.liveness {
                 // Liveness beat (IROH-HB-PERIODIC): the stamp is the whole
                 // message — no events row. One line when the host comes back
@@ -468,11 +539,13 @@ fn iroh_cli(args: &[String], cfg: Option<&FleetConfig>) -> Result<()> {
                     kind: "heartbeat".into(),
                 },
                 liveness: false,
+                protocol: fleetd_core::iroh_proto::PROTOCOL,
+                min_protocol: fleetd_core::iroh_proto::MIN_PROTOCOL,
             };
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
-            let outcome = rt.block_on(async {
+            let round = rt.block_on(async {
                 let ep = scheduler::iroh_face::build_endpoint(&secret).await?;
                 println!("dialer id={}", ep.id());
                 println!("dialer addr={:?}", ep.bound_sockets());
@@ -482,9 +555,9 @@ fn iroh_cli(args: &[String], cfg: Option<&FleetConfig>) -> Result<()> {
                         fleetd_core::iroh_proto::ALPN_HB,
                     )
                     .await?;
-                scheduler::iroh_face::hb_roundtrip(&conn, &env).await
+                scheduler::iroh_face::hb_roundtrip_full(&conn, &env).await
             })?;
-            match outcome {
+            match round.echo {
                 // The echo proves the channel (byte-exact roundtrip), not
                 // trust: the receiver ingests only when the sender's key is
                 // pinned under the claimed name (IROH-007). Its verdict is
@@ -495,6 +568,36 @@ fn iroh_cli(args: &[String], cfg: Option<&FleetConfig>) -> Result<()> {
                 }
                 scheduler::iroh_face::EchoOutcome::Mismatch => {
                     anyhow::bail!("echo mismatch: hb channel is up but bytes differ")
+                }
+            }
+            // VERSION-NEGOT-001: say what the two ends agreed on.
+            match round.hello {
+                None => println!("negotiation: peer sent no version window (pre-negotiation build)"),
+                Some(h) => {
+                    println!(
+                        "negotiation: peer protocol {} min {} | ours {} min {}",
+                        h.protocol,
+                        h.min_protocol,
+                        fleetd_core::iroh_proto::PROTOCOL,
+                        fleetd_core::iroh_proto::MIN_PROTOCOL,
+                    );
+                    match fleetd_core::iroh_proto::negotiate(
+                        (
+                            fleetd_core::iroh_proto::PROTOCOL,
+                            fleetd_core::iroh_proto::MIN_PROTOCOL,
+                        ),
+                        (h.protocol, h.min_protocol),
+                    ) {
+                        fleetd_core::iroh_proto::Negotiation::Compatible => {
+                            println!("negotiation: compatible");
+                        }
+                        fleetd_core::iroh_proto::Negotiation::PeerBehind { peer, min } => {
+                            println!("negotiation: peer behind (protocol {peer} < min {min}, upgrade peer)");
+                        }
+                        fleetd_core::iroh_proto::Negotiation::WeBehind { ours, peer_min } => {
+                            println!("negotiation: we are behind (speak {ours}, peer wants >= {peer_min}, upgrade here)");
+                        }
+                    }
                 }
             }
         }
@@ -1396,6 +1499,14 @@ fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
     }
     for id in &dead {
         eprintln!("QUEUE dead letter: {id} (heartbeat timeout, attempts exhausted)");
+    }
+    // Graceful-upgrade holds (VERSION-NEGOT-001 / drain): while the drain
+    // flag is set, or this binary opened a newer-schema ledger read-only,
+    // nothing new is claimed — submissions keep staging, reclaim keeps
+    // running (a dead seat's job returns to queued so the drain can see
+    // the true in-flight count). Dispatch resumes the moment both clear.
+    if store::queue::drain_since(c)?.is_some() || store::ledger::schema_degraded().is_some() {
+        return Ok(0);
     }
     // 2. Capacity: total configured slots minus active jobs. The queue
     // absorbs saturation by design — the tick just catches up. LOADGUARD-001
@@ -3728,6 +3839,26 @@ fn main() -> Result<()> {
             } else if args.iter().any(|a| a == "--rollback") {
                 scheduler::selfupdate::rollback(&host, restart)?;
                 println!("rollback on {host} done (binary restored from .bak)");
+            } else if args.iter().any(|a| a == "--drain") {
+                // Graceful upgrade (VERSION-NEGOT-001): pause dispatch,
+                // wait for in-flight (default 10 min, --drain-timeout N),
+                // guarded swap, health probe with automatic rollback.
+                // Local shape only: a drained hub still runs the same
+                // local flow; ships keep their own swap scripts.
+                let drain_timeout: u64 = flag("--drain-timeout")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(scheduler::selfupdate::DEFAULT_DRAIN_TIMEOUT_SECS);
+                match scheduler::selfupdate::update_local_drained(drain_timeout, restart) {
+                    Ok(line) => println!(
+                        "update on local: {}{}",
+                        line,
+                        if restart { " (restarted, health probe passed)" } else { "" }
+                    ),
+                    Err(e) => {
+                        eprintln!("update on local: {e}");
+                        anyhow::bail!("drained update failed");
+                    }
+                }
             } else {
                 // `--all` walks the config's `[update] hosts` (or the
                 // built-in three when there is no fleet.toml); a single
@@ -4539,6 +4670,35 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
         Ok(false) => {}
         Err(e) => eprintln!("fleetd serve: queue corruption probe skipped: {e:#}"),
     }
+    // Drain flag is a crash-survivable byproduct, never a wish: a serve
+    // that (re)starts always resumes dispatch. The pre-restart drain
+    // either finished (update swapped the binary) or died with the
+    // process — either way the new process starts clean.
+    if let Ok(c) = store::ledger::open() {
+        match store::queue::drain_since(&c) {
+            Ok(Some(since)) => {
+                store::queue::drain_set(&c, false, since)?;
+                let _ = store::ledger::record_event(
+                    &c,
+                    &scheduler::loadwatch::ledger_self_name(),
+                    "drain_cleared",
+                    None,
+                    Some("serve start: dispatch resumed"),
+                );
+                eprintln!("fleetd serve: dispatch drain flag cleared at start");
+            }
+            Ok(None) => {}
+            Err(e) => eprintln!("fleetd serve: drain flag read failed: {e:#}"),
+        }
+    }
+    // Schema ahead of this binary (VERSION-NEGOT-001, graceful upgrade):
+    // the ledger opened read-only. Say so once, loudly, and skip the
+    // write-side loops (queue/cron) — their writes would only error.
+    if let Some((db, binary)) = store::ledger::schema_degraded() {
+        eprintln!(
+            "fleetd serve: LEDGER READ-ONLY — schema {db} > binary schema {binary}; upgrade this binary. Queue dispatch and cron jobs are idle."
+        );
+    }
     let mut port: u16 = fleetd_core::config::DEFAULT_PORT;
     let mut bind = "127.0.0.1".to_string();
     // One line in the journal naming the file serve actually read.
@@ -4590,7 +4750,10 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
     if !fleetd_core::config::agent_enabled() {
         eprintln!("fleetd serve: agent disabled on this box (pure control plane; dispatch skips its own host entry)");
     }
-    if !args.iter().any(|a| a == "--no-scheduler") {
+    // Degraded (schema ahead): cron and queue both write — run neither.
+    if store::ledger::schema_degraded().is_some() {
+        eprintln!("fleetd serve: cron and queue loops not started (ledger read-only)");
+    } else if !args.iter().any(|a| a == "--no-scheduler") {
         std::thread::spawn(|| {
             sched::serve(|| {
                 let c = store::ledger::open()?;

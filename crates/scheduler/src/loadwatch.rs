@@ -172,7 +172,17 @@ pub fn record_and_gate(
     hist.sort_by_key(|s| s.sampled_at);
     let prev_sample = hist.last().cloned();
     hist.push(sample.clone());
-    let verdict = decide(&hist, gcfg, now, prev);
+    let mut verdict = decide(&hist, gcfg, now, prev);
+    // Dispatch drain (graceful upgrade): while the flag is set the local
+    // host's gate reads Paused no matter what the water levels say — the
+    // queue is staging, not dispatching, and the load faces must show it.
+    // Remote hosts keep their own verdicts; the flag is this ledger's.
+    if host == ledger_self_name() && store::queue::drain_since(c).unwrap_or(None).is_some() {
+        verdict = fleetd_core::loadgate::GateVerdict {
+            state: GateState::Paused,
+            reason: "dispatch drain active".to_string(),
+        };
+    }
     loadsample::record(c, host, sample, verdict.state)?;
     eprintln!(
         "LOAD {} cpu={:.1} mem={:.1} disk={:.1} gate={} ({})",
