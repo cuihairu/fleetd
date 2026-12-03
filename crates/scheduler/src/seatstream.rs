@@ -1,0 +1,933 @@
+//! Seat stream channel IO (SEAT-CHANNEL-STREAM slice 1): the runner and
+//! channel files behind the `stream` executor. The pure faces (line facts,
+//! render, argv, presence classification) live in
+//! `fleetd_core::seatstream`; this module owns the process spawning, the
+//! channel directory and the ledger writes.
+//!
+//! Channel layout under `<fleetd_home>/seats/<seat>/`:
+//!   stream.jsonl   raw stream-json lines, every turn appended (落盘 全量)
+//!   transcript.txt human digest (assistant text / tools / result lines)
+//!   session-id     the last claude session id (--resume power-cycle face)
+//!   state.json     runner heartbeat: phase, pid, exit, result facts
+//!   inbox          text queued by `seat send` while a turn runs
+//!   turn.md        the prompt for the next turn (fire / idle-send write it)
+//!   stderr.log     claude's stderr (current turn)
+//!   runner.log     the runner process's own stdout/stderr (per fire)
+//!
+//! The runner is a detached `fleetd seat stream-run <seat>` process: it
+//! loops turns (turn.md first, then inbox) until both are exhausted. Each
+//! finished turn reports the same `stop` SeatEvent the tmux Stop hook
+//! posts — ingested in-process (`events::ingest_and_dispatch`), so the
+//! verdict, gate, callbacks and auto-continue ride the established path
+//! with no HTTP hop. No tmux anywhere in this file.
+
+use crate::events;
+use anyhow::{bail, Context, Result};
+use fleetd_core::launch;
+use fleetd_core::seatstream as core_stream;
+use serde::{Deserialize, Serialize};
+use std::io::{BufRead, BufReader, Read, Seek, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// The channel directory for one seat.
+pub fn channel_dir(seat: &str) -> PathBuf {
+    channel_dir_under(&fleetd_core::paths::fleetd_home(), seat)
+}
+
+/// The same, with the fleetd home injected (tests never touch the real
+/// `~/.fleetd`).
+pub fn channel_dir_under(home: &Path, seat: &str) -> PathBuf {
+    home.join("seats").join(seat)
+}
+
+/// Runner heartbeat persisted each phase change (atomic rename: the
+/// reconciler may read concurrently).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct RunState {
+    /// "running" (a claude process is alive under this runner) | "exited".
+    pub phase: String,
+    /// The runner's pid (the claude child shares its process group — one
+    /// group signal takes the turn down).
+    pub pid: u32,
+    pub exit_code: Option<i32>,
+    /// The claude session id of the last turn.
+    pub session_id: Option<String>,
+    /// The last result subtype ("success", "error_max_turns", …).
+    pub result: Option<String>,
+    pub cost_usd: Option<f64>,
+    pub duration_ms: Option<u64>,
+    /// Turns this runner has completed.
+    pub turn: u64,
+    /// Epoch seconds of the last write.
+    pub updated_at: u64,
+}
+
+impl RunState {
+    pub fn running(pid: u32, turn: u64) -> RunState {
+        RunState {
+            phase: "running".into(),
+            pid,
+            turn,
+            updated_at: now_secs(),
+            ..Default::default()
+        }
+    }
+
+    pub fn write(&self, dir: &Path) -> Result<()> {
+        let tmp = dir.join("state.json.tmp");
+        std::fs::write(
+            &tmp,
+            serde_json::to_string(self).context("serialize run state")?,
+        )
+        .with_context(|| format!("write {}", tmp.display()))?;
+        std::fs::rename(&tmp, dir.join("state.json"))
+            .with_context(|| format!("rename into {}", dir.join("state.json").display()))?;
+        Ok(())
+    }
+}
+
+/// Read the runner state; None when the seat never ran (no state file).
+pub fn state_read(dir: &Path) -> Option<RunState> {
+    let raw = std::fs::read_to_string(dir.join("state.json")).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// Best-effort unix pid liveness (`kill -0`). False on non-unix and on
+/// any probe failure — a stale state then reads as exited, which is the
+/// honest default (presence shows dead, not a phantom busy).
+fn pid_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// True when a turn is in flight: phase running AND the runner pid still
+/// alive. A runner that died hard (phase stuck at "running", pid gone)
+/// reads as not busy — fire may proceed, presence shows dead.
+pub fn busy(dir: &Path) -> bool {
+    match state_read(dir) {
+        Some(s) => s.phase == "running" && pid_alive(s.pid),
+        None => false,
+    }
+}
+
+/// Append one raw line to the seat's stream.jsonl and its digest (when it
+/// renders one) to transcript.txt. Returns the captured session id, if the
+/// line carried one.
+fn record_line(
+    line: &str,
+    stream: &mut std::fs::File,
+    transcript: &mut std::fs::File,
+) -> Option<String> {
+    let _ = writeln!(stream, "{line}");
+    let fact = match core_stream::line_fact(line) {
+        Ok(f) => f,
+        Err(_) => return None,
+    };
+    let sid = fact.as_ref().and_then(|f| f.session_id.clone());
+    if let Some(f) = fact {
+        if let Some(text) = core_stream::render_fact(&f) {
+            let _ = writeln!(transcript, "{text}");
+        }
+    }
+    sid
+}
+
+/// One turn: spawn the agent, stream its stdout into the channel files,
+/// wait, return what the stream said. `report` is the stop-event face —
+/// the runner passes the real ledger ingest, tests pass a recorder.
+pub struct TurnOutcome {
+    pub session_id: Option<String>,
+    pub result_subtype: Option<String>,
+    pub cost_usd: Option<f64>,
+    pub duration_ms: Option<u64>,
+    pub exit_code: i32,
+}
+
+pub fn run_one_turn(
+    dir: &Path,
+    workdir: &Path,
+    prompt: &str,
+    resume: Option<&str>,
+    claude_bin: &Path,
+    report: &dyn Fn(&str) -> String,
+) -> Result<TurnOutcome> {
+    let mut argv = core_stream::spawn_argv(prompt, resume);
+    let prompt_idx = argv.len() - 1;
+    argv[prompt_idx] = format!(
+        "{}\n(fleetd stream seat turn, {})",
+        argv[prompt_idx],
+        chrono::Utc::now().format("%Y-%m-%d")
+    );
+    let err_file = std::fs::File::create(dir.join("stderr.log"))
+        .with_context(|| format!("create {}", dir.join("stderr.log").display()))?;
+    let mut child = Command::new(claude_bin)
+        .args(&argv)
+        .current_dir(workdir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(err_file))
+        .spawn()
+        .with_context(|| format!("spawn claude turn in {}", workdir.display()))?;
+    let mut stream = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("stream.jsonl"))
+        .context("open stream.jsonl")?;
+    let mut transcript = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("transcript.txt"))
+        .context("open transcript.txt")?;
+    let mut session_id: Option<String> = None;
+    let mut result: Option<(String, Option<f64>, Option<u64>)> = None;
+    if let Some(out) = child.stdout.take() {
+        for line in BufReader::new(out).lines() {
+            let Ok(line) = line else { break };
+            let sid = record_line(&line, &mut stream, &mut transcript);
+            if sid.is_some() {
+                session_id = sid;
+            }
+            if let Ok(Some(f)) = core_stream::line_fact(&line) {
+                if f.is_result {
+                    result = Some((
+                        f.subtype.unwrap_or_else(|| "unknown".into()),
+                        f.cost_usd,
+                        f.duration_ms,
+                    ));
+                }
+            }
+        }
+    }
+    let status = child.wait().context("wait for the claude turn")?;
+    let exit_code = status.code().unwrap_or(-1);
+    let (subtype, cost, dur) = match result {
+        Some((s, c, d)) => (Some(s), c, d),
+        None => (None, None, None),
+    };
+    let outcome = TurnOutcome {
+        session_id,
+        result_subtype: subtype,
+        cost_usd: cost,
+        duration_ms: dur,
+        exit_code,
+    };
+    // The stop event face: same payload the tmux Stop hook posts, judged
+    // against the seat's workspace the same way.
+    let ev = stop_event(workdir);
+    let _verdict = report(&ev);
+    Ok(outcome)
+}
+
+fn sid_short(sid: &Option<String>) -> String {
+    match sid {
+        Some(s) => s.chars().take(8).collect(),
+        None => "-".into(),
+    }
+}
+
+/// The `stop` SeatEvent JSON for a finished stream turn: git facts from the
+/// seat workspace, todo counts from the seat dir — byte-compatible with
+/// what the tmux Stop hook posts.
+fn stop_event(workdir: &Path) -> String {
+    let seat = workdir
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let head = git_head(workdir);
+    let dirty = git_dirty(workdir);
+    let (open, blocked) = fleetd_core::presence::todo_counts(&seat);
+    serde_json::json!({
+        "seat": seat,
+        "head": head,
+        "open": open,
+        "blocked": blocked,
+        "dirty": dirty,
+        "kind": "stop",
+    })
+    .to_string()
+}
+
+fn git_out(workdir: &Path, args: &[&str]) -> Option<String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(workdir)
+        .args(args)
+        .output()
+        .ok()?;
+    let ok = out.status.success();
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    ok.then_some(text).filter(|t| !t.is_empty())
+}
+
+fn git_head(workdir: &Path) -> Option<String> {
+    git_out(workdir, &["rev-parse", "--short", "HEAD"])
+}
+
+fn git_dirty(workdir: &Path) -> i64 {
+    git_out(workdir, &["status", "--porcelain"])
+        .map(|s| s.lines().count() as i64)
+        .unwrap_or(0)
+}
+
+/// The runner main loop core (`fleetd seat stream-run <seat>`): turn.md
+/// first, then inbox, until both are exhausted. Each turn resumes the
+/// seat's prior claude session when one is on record (the --resume
+/// power-cycle face). `report` defaults to the real ledger ingest; tests
+/// inject a recorder and explicit dirs.
+pub fn run_turns_in(
+    dir: &Path,
+    workdir: &Path,
+    report: &dyn Fn(&str) -> String,
+    claude_bin: &Path,
+) -> Result<()> {
+    let mut turn_no: u64 = state_read(dir).map(|s| s.turn).unwrap_or(0);
+    loop {
+        let prompt = match take_prompt(dir) {
+            Some(p) => p,
+            None => return Ok(()),
+        };
+        turn_no += 1;
+        let resume = read_session_id(dir);
+        let mut st = RunState::running(std::process::id(), turn_no);
+        st.session_id = resume.clone();
+        st.write(dir)?;
+        {
+            let mut t = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("transcript.txt"))
+                .context("open transcript.txt")?;
+            let _ = writeln!(
+                t,
+                "--- turn {} ({}) resume={} ---",
+                turn_no,
+                chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+                resume.as_deref().unwrap_or("fresh")
+            );
+            let _ = writeln!(t, "» {}", prompt.replace(['\r', '\n'], " "));
+        }
+        let outcome =
+            run_one_turn(dir, workdir, &prompt, resume.as_deref(), claude_bin, report);
+        let outcome = match outcome {
+            Ok(o) => o,
+            Err(e) => {
+                // Claude missing / spawn refused: the state says exited with
+                // no result — presence reads dead, honest about the cause.
+                let mut t = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(dir.join("transcript.txt"))
+                    .context("open transcript.txt")?;
+                let _ = writeln!(t, "■ turn failed: {e:#}");
+                let mut st = RunState::running(std::process::id(), turn_no);
+                st.phase = "exited".into();
+                st.exit_code = Some(-1);
+                st.turn = turn_no;
+                st.write(dir)?;
+                bail!("turn failed: {e:#}");
+            }
+        };
+        if let Some(sid) = &outcome.session_id {
+            let _ = std::fs::write(dir.join("session-id"), format!("{sid}\n"));
+        }
+        let mut st = RunState::running(std::process::id(), turn_no);
+        st.phase = "exited".into();
+        st.exit_code = Some(outcome.exit_code);
+        st.session_id = outcome.session_id.clone();
+        st.result = outcome.result_subtype.clone();
+        st.cost_usd = outcome.cost_usd;
+        st.duration_ms = outcome.duration_ms;
+        st.turn = turn_no;
+        st.write(dir)?;
+        println!(
+            "turn {} exit={} result={} session={} (reported)",
+            turn_no,
+            outcome.exit_code,
+            outcome.result_subtype.as_deref().unwrap_or("none"),
+            sid_short(&outcome.session_id)
+        );
+    }
+}
+
+/// The runner's CLI entry (`fleetd seat stream-run <seat>`): resolves the
+/// channel dir and workspace from the ledger, reports through the real
+/// ledger ingest (verdict + gate + callbacks + auto-continue, the exact
+/// path a tmux Stop hook's POST takes), and locates claude on PATH.
+pub fn run_turns_with(seat: &str) -> Result<()> {
+    let dir = channel_dir(seat);
+    let workdir = seat_workdir(seat);
+    let claude = launch::locate("claude")
+        .with_context(|| "claude not found on PATH or in ~/.local/bin (stream seat needs it)")?;
+    run_turns_in(&dir, &workdir, &ledger_report, &claude)
+}
+
+/// The runner's stop-event face: the real ledger ingest.
+pub fn ledger_report(raw: &str) -> String {
+    match events::ingest_and_dispatch(raw, true) {
+        Ok((verdict, summary)) => format!("{verdict} {summary}"),
+        Err(e) => format!("ingest failed: {e:#}"),
+    }
+}
+
+/// The seat workspace: the seats row's `cwd` when recorded, else the
+/// fleet-wide seat=workspace-dir convention.
+pub fn seat_workdir(seat: &str) -> PathBuf {
+    if let Ok(c) = store::ledger::open() {
+        if let Ok(cwd) =
+            c.query_row("SELECT cwd FROM seats WHERE seat = ?1", [seat], |r| {
+                r.get::<_, String>(0)
+            })
+        {
+            if !cwd.is_empty() && Path::new(&cwd).is_dir() {
+                return PathBuf::from(cwd);
+            }
+        }
+    }
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("workspaces")
+        .join(seat)
+}
+
+/// Claim the next prompt: turn.md (a fire / idle-send) wins over the inbox
+/// (texts queued while a turn ran). The inbox is claimed by rename so a
+/// crash mid-turn cannot double-deliver.
+fn take_prompt(dir: &Path) -> Option<String> {
+    let turn = dir.join("turn.md");
+    if turn.is_file() {
+        let body = std::fs::read_to_string(&turn).ok()?;
+        let _ = std::fs::remove_file(&turn);
+        return Some(body.trim().to_string()).filter(|s| !s.is_empty());
+    }
+    let inbox = dir.join("inbox");
+    if inbox.is_file() {
+        let claimed = dir.join("inbox.claimed");
+        std::fs::rename(&inbox, &claimed).ok()?;
+        let body = std::fs::read_to_string(&claimed).ok()?;
+        let _ = std::fs::remove_file(&claimed);
+        return Some(body.trim().to_string()).filter(|s| !s.is_empty());
+    }
+    None
+}
+
+fn read_session_id(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join("session-id"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Spawn one detached runner for `seat` after placing `prompt` in turn.md.
+/// `record` controls whether a dispatch row is written (fire records the
+/// raw task as the tag; an idle-send does not — parity with the tmux seat
+/// send).
+fn spawn_runner(
+    c: Option<&rusqlite::Connection>,
+    seat: &str,
+    task_tag: &str,
+    prompt: &str,
+    dir: &Path,
+) -> Result<launch::Started> {
+    if let Some(c) = c {
+        store::ledger::record_dispatch(c, seat, task_tag, None)?;
+    }
+    std::fs::write(dir.join("turn.md"), prompt).context("write turn.md")?;
+    let self_exe = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "fleetd".to_string());
+    let workdir = seat_workdir(seat);
+    launch::start_split(
+        &self_exe,
+        ["seat".to_string(), "stream-run".to_string(), seat.to_string()].as_slice(),
+        &workdir,
+        &dir.join("runner.log"),
+        &dir.join("runner.log"),
+        launch::DEFAULT_GRACE,
+    )
+    .with_context(|| format!("spawn stream runner for {seat}"))
+}
+
+/// Fire a task at a stream seat: busy check, dispatch row, task file,
+/// detached runner. The caller (seat_fire) has already gated. The KB quick
+/// sheet rides in front of the task, same as tmux fire (SEATKB-001).
+pub fn fire(c: &rusqlite::Connection, seat: &str, task: &str, callback: Option<&str>) -> Result<()> {
+    let dir = channel_dir(seat);
+    std::fs::create_dir_all(&dir).with_context(|| format!("mkdir {}", dir.display()))?;
+    if busy(&dir) {
+        bail!(
+            "{seat}: TURN-IN-FLIGHT (stream seat runs one turn at a time; use `fleetd seat send {seat} \"<text>\"` to queue a follow-up)"
+        );
+    }
+    let kb = store::kb::read_kb(seat).unwrap_or_default();
+    let prompt = format!(
+        "{kb}\n执行 {task} (dispatch {})",
+        chrono::Local::now().format("%Y-%m-%d")
+    );
+    if let Some(url) = callback {
+        let r = crate::callback::register(seat, url, "seat fire", Some(task))?;
+        println!("CALLBACK {seat} -> {} (fires on the turn's stop event)", r.url);
+    }
+    let started = spawn_runner(Some(c), seat, task, &prompt, &dir)?;
+    println!(
+        "{seat} | DELIVERED stream runner {} (dir {})",
+        started.describe(),
+        dir.display()
+    );
+    Ok(())
+}
+
+/// Two-way intervention face: a busy seat takes the text into its inbox
+/// (the running runner picks it up as the next resume turn); an idle seat
+/// gets it as a fresh turn (no dispatch row — parity with the tmux seat
+/// send, which records nothing).
+pub fn send(seat: &str, text: &str) -> Result<String> {
+    let dir = channel_dir(seat);
+    std::fs::create_dir_all(&dir).with_context(|| format!("mkdir {}", dir.display()))?;
+    if busy(&dir) {
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("inbox"))
+            .context("open inbox")?;
+        writeln!(f, "{text}").context("append inbox")?;
+        return Ok(format!(
+            "{seat} | QUEUED (turn in flight; runs as the next resume turn)"
+        ));
+    }
+    let started = spawn_runner(None, seat, text, text, &dir)?;
+    Ok(format!("{seat} | SENT (fresh turn, runner {})", started.describe()))
+}
+
+/// Stop a stream seat (hard): one signal to the runner's process group
+/// takes the runner and its claude child down, then the gate closes.
+/// Returns a human line; best effort on a missing/stale pid.
+pub fn stop(seat: &str, hard: bool) -> Result<String> {
+    let dir = channel_dir(seat);
+    let mut line = String::from("no runner recorded");
+    if let Some(mut st) = state_read(&dir) {
+        if st.pid > 0 {
+            #[cfg(unix)]
+            {
+                // Negative pid = the whole process group (runner + claude).
+                let _ = Command::new("kill")
+                    .args(["-TERM", &format!("-{}", st.pid)])
+                    .output();
+                if hard {
+                    let _ = Command::new("kill")
+                        .args(["-KILL", &format!("-{}", st.pid)])
+                        .output();
+                }
+            }
+            line = format!("signaled group -{}", st.pid);
+        }
+        // The state lies now (no runner left to update it) — mark exited so
+        // presence stops reading a phantom busy.
+        st.phase = "exited".into();
+        st.pid = 0;
+        let _ = st.write(&dir);
+    }
+    Ok(format!("{seat} | STOPPED {line} (gate handled by caller)"))
+}
+
+/// Human attach face: the transcript tail, optionally following. Returns
+/// Err when the seat has no channel yet.
+pub fn attach(seat: &str, lines: usize, follow: bool, stop: &dyn Fn() -> bool) -> Result<String> {
+    attach_under(&fleetd_core::paths::fleetd_home(), seat, lines, follow, stop)
+}
+
+/// The same with the fleetd home injected (tests never touch the real
+/// `~/.fleetd`).
+pub fn attach_under(
+    home: &Path,
+    seat: &str,
+    lines: usize,
+    follow: bool,
+    stop: &dyn Fn() -> bool,
+) -> Result<String> {
+    let path = channel_dir_under(home, seat).join("transcript.txt");
+    if !path.is_file() {
+        bail!(
+            "{seat}: NO-STREAM (no channel transcript at {}; is the seat executor=stream and has it fired a turn?)",
+            path.display()
+        );
+    }
+    let out = tail_file(&path, lines);
+    if !follow {
+        return Ok(out);
+    }
+    // Poll-follow: print new bytes as they land until the caller says stop.
+    print!("{out}");
+    let _ = std::io::stdout().flush();
+    let mut offset = std::fs::metadata(&path)?.len();
+    loop {
+        if stop() {
+            return Ok(String::new());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        let len = match std::fs::metadata(&path) {
+            Ok(m) => m.len(),
+            Err(_) => continue,
+        };
+        if len <= offset {
+            continue;
+        }
+        let mut f = std::fs::File::open(&path)?;
+        f.seek(std::io::SeekFrom::Start(offset))?;
+        let mut buf = Vec::new();
+        let _ = f.read_to_end(&mut buf);
+        offset = len;
+        print!("{}", String::from_utf8_lossy(&buf));
+        let _ = std::io::stdout().flush();
+    }
+}
+
+fn tail_file(path: &Path, lines: usize) -> String {
+    let core_lines = fleetd_core::presence::tail_lines(path).unwrap_or_default();
+    let start = core_lines.len().saturating_sub(lines);
+    core_lines[start..].join("\n") + "\n"
+}
+
+/// Presence reconciliation for every registered stream seat (the tmux round
+/// walks sessions; this walks the seats table's stream rows). Returns rows
+/// written.
+pub fn reconcile_round(c: &rusqlite::Connection, now: f64) -> Result<usize> {
+    let mut st = c.prepare("SELECT seat FROM seats WHERE executor = 'stream'")?;
+    let seats: Vec<String> = st
+        .query_map([], |r| r.get(0))
+        .and_then(|m| m.collect::<std::result::Result<Vec<_>, _>>())?;
+    let mut written = 0;
+    for seat in seats {
+        let dir = channel_dir(&seat);
+        let stream_path = dir.join("stream.jsonl");
+        let mtime_age = std::fs::metadata(&stream_path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|m| m.elapsed().ok())
+            .map(|d| d.as_secs_f64());
+        let state_str = match state_read(&dir) {
+            None => fleetd_core::presence::State::Idle.as_str().to_string(),
+            Some(s) => {
+                let running = s.phase == "running" && pid_alive(s.pid);
+                let age = mtime_age.unwrap_or(f64::INFINITY);
+                let (st, _ev) =
+                    core_stream::classify_stream(running, s.result.is_some(), age, now);
+                st.as_str().to_string()
+            }
+        };
+        let (open, blocked) = fleetd_core::presence::todo_counts(&seat);
+        store::ledger::presence_upsert(
+            c,
+            &seat,
+            &state_str,
+            Some(stream_path.to_string_lossy().as_ref()),
+            None,
+            mtime_age.map(|a| a as i64),
+            false,
+            open,
+            blocked,
+            now as i64,
+        )?;
+        written += 1;
+    }
+    Ok(written)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "fleetd-seatstream-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    const FIXTURE: &str = concat!(
+        r#"{"type":"system","subtype":"init","session_id":"sess-9"}"#,
+        "\n",
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"working on it"}]}}"#,
+        "\n",
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{}}]}}"#,
+        "\n",
+        r#"{"type":"result","subtype":"success","cost_usd":0.05,"duration_ms":1500,"session_id":"sess-9"}"#,
+        "\n",
+    );
+
+    /// A recorded report face: captures the stop-event JSON instead of
+    /// touching the real ledger (tests never write the production books).
+    fn recorder() -> (impl Fn(&str) -> String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let arc = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let arc2 = arc.clone();
+        (move |raw: &str| {
+            arc2.lock().unwrap().push(raw.to_string());
+            "completed noop: test".into()
+        }, arc)
+    }
+
+    /// A fake claude: prints the given fixture body then exits. The prompt
+    /// rides as the last argv element; the fake proves it arrived.
+    fn fake_claude(dir: &Path, body: &str, exit: i32) -> PathBuf {
+        let bin = dir.join("fake-claude");
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\nprintf 'prompt_seen=%s\\n' \"$@\"\nprintf '%s\\n' '{body}'\nexit {exit}\n"
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        bin
+    }
+
+    #[test]
+    fn state_round_trips_through_the_channel_dir() {
+        let dir = temp("state");
+        let st = RunState::running(4242, 3);
+        st.write(&dir).unwrap();
+        let back = state_read(&dir).unwrap();
+        assert_eq!(back.phase, "running");
+        assert_eq!(back.pid, 4242);
+        assert_eq!(back.turn, 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn busy_is_running_phase_with_a_live_pid_only() {
+        let dir = temp("busy");
+        // Exited state: never busy.
+        let mut st = RunState::running(1, 1);
+        st.phase = "exited".into();
+        st.write(&dir).unwrap();
+        assert!(!busy(&dir));
+        // Running with an impossible pid (no such process): not busy — a
+        // dead runner must never read as an in-flight turn.
+        let st2 = RunState::running(4_000_000_000u64 as u32, 2);
+        st2.write(&dir).unwrap();
+        assert!(!busy(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn turn_md_wins_over_inbox_and_both_are_consumed_once() {
+        let dir = temp("prompt");
+        std::fs::write(dir.join("turn.md"), "the fired task\n").unwrap();
+        std::fs::write(dir.join("inbox"), "queued text\n").unwrap();
+        let p = take_prompt(&dir).unwrap();
+        assert_eq!(p, "the fired task");
+        assert!(!dir.join("turn.md").exists(), "turn.md consumed");
+        assert!(dir.join("inbox").is_file(), "inbox untouched this round");
+        let p2 = take_prompt(&dir).unwrap();
+        assert_eq!(p2, "queued text");
+        assert!(!dir.join("inbox").exists());
+        assert!(!dir.join("inbox.claimed").exists(), "claim cleaned up");
+        assert!(take_prompt(&dir).is_none(), "exhausted channel ends the loop");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The full pipeline against a fake claude: fixture lines land in both
+    /// files, the session id is captured for --resume, the result facts are
+    /// returned, and exactly one stop event is reported.
+    #[test]
+    fn one_turn_streams_into_both_files_and_reports_the_stop_event() {
+        let dir = temp("turn");
+        let workdir = temp("turn-ws");
+        let (report, events) = recorder();
+        let bin = fake_claude(&workdir, FIXTURE, 0);
+        let outcome = run_one_turn(
+            &dir,
+            &workdir,
+            "prompt_marker do things",
+            None,
+            &bin,
+            &report,
+        )
+        .unwrap();
+        assert_eq!(outcome.session_id.as_deref(), Some("sess-9"));
+        assert_eq!(outcome.result_subtype.as_deref(), Some("success"));
+        assert_eq!(outcome.cost_usd, Some(0.05));
+        assert_eq!(outcome.duration_ms, Some(1500));
+        assert_eq!(outcome.exit_code, 0);
+        // Raw stream: every line (JSON and the fake's own noise alike).
+        let stream = std::fs::read_to_string(dir.join("stream.jsonl")).unwrap();
+        assert!(stream.contains("\"subtype\":\"init\""), "{stream}");
+        assert!(stream.contains("prompt_marker"), "{stream}");
+        assert!(stream.contains("\"subtype\":\"success\""), "{stream}");
+        // Human transcript: digests only, never raw JSON.
+        let t = std::fs::read_to_string(dir.join("transcript.txt")).unwrap();
+        assert!(t.contains("◆ working on it"), "{t}");
+        assert!(t.contains("▷ Bash"), "{t}");
+        assert!(t.contains("■ result success"), "{t}");
+        assert!(!t.contains("\"type\":\"assistant\""), "raw JSON leaked: {t}");
+        // Exactly one stop event with the tmux-hook shape.
+        let evs = events.lock().unwrap();
+        assert_eq!(evs.len(), 1, "one stop event per turn");
+        let ev: serde_json::Value = serde_json::from_str(&evs[0]).unwrap();
+        assert_eq!(ev["kind"], "stop");
+        assert_eq!(
+            ev["seat"],
+            workdir.file_name().unwrap().to_str().unwrap()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&workdir);
+    }
+
+    /// A claude that dies before any result: exit code carried, no result
+    /// facts, the stop event still fires — the verdict itself comes from
+    /// git, exactly like the hook path.
+    #[test]
+    fn a_crashed_turn_reports_exit_code_without_result_facts() {
+        let dir = temp("crash");
+        let workdir = temp("crash-ws");
+        let (report, events) = recorder();
+        let bin = fake_claude(
+            &workdir,
+            r#"{"type":"system","subtype":"init","session_id":"x"}"#,
+            3,
+        );
+        let outcome = run_one_turn(&dir, &workdir, "go", None, &bin, &report).unwrap();
+        assert_eq!(outcome.exit_code, 3);
+        assert_eq!(outcome.result_subtype, None);
+        assert_eq!(outcome.session_id.as_deref(), Some("x"));
+        assert_eq!(events.lock().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&workdir);
+    }
+
+    #[test]
+    fn run_turns_loops_inbox_and_persists_session_id_for_resume() {
+        let root = temp("loop");
+        let dir = root.join("ch");
+        let workdir = root.join("ws");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&workdir).unwrap();
+        let (report, _events) = recorder();
+        std::fs::write(dir.join("turn.md"), "first\n").unwrap();
+        std::fs::write(dir.join("inbox"), "second\n").unwrap();
+        let bin = fake_claude(&workdir, FIXTURE, 0);
+        run_turns_in(&dir, &workdir, &report, &bin).unwrap();
+        // Both turns ran, session-id persisted for the next fire's --resume,
+        // and the channel ended exhausted.
+        let t = std::fs::read_to_string(dir.join("transcript.txt")).unwrap();
+        assert_eq!(t.matches("--- turn ").count(), 2, "{t}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("session-id"))
+                .unwrap()
+                .trim(),
+            "sess-9"
+        );
+        let st = state_read(&dir).unwrap();
+        assert_eq!(st.phase, "exited");
+        assert_eq!(st.turn, 2);
+        assert_eq!(st.result.as_deref(), Some("success"));
+        assert!(take_prompt(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The resume arg rides on the second turn when a session id is on
+    /// record — the power-cycle face, proven at the argv level.
+    #[test]
+    fn second_turn_resumes_the_recorded_session() {
+        let root = temp("resume");
+        let dir = root.join("ch");
+        let workdir = root.join("ws");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&workdir).unwrap();
+        let (report, _events) = recorder();
+        std::fs::write(dir.join("turn.md"), "first\n").unwrap();
+        let bin = fake_claude(&workdir, FIXTURE, 0);
+        run_turns_in(&dir, &workdir, &report, &bin).unwrap();
+        // The first turn was fresh (no --resume on argv 1..n).
+        let stream = std::fs::read_to_string(dir.join("stream.jsonl")).unwrap();
+        assert!(!stream.contains("prompt_seen=--resume"), "first turn must be fresh");
+        std::fs::write(dir.join("inbox"), "follow-up\n").unwrap();
+        run_turns_in(&dir, &workdir, &report, &bin).unwrap();
+        let stream = std::fs::read_to_string(dir.join("stream.jsonl")).unwrap();
+        // The fake echoes each argv element as `prompt_seen=<arg>`: the
+        // second turn carries exactly one --resume flag with the recorded
+        // session id.
+        assert_eq!(
+            stream.matches("prompt_seen=--resume").count(),
+            1,
+            "second turn must resume: {stream}"
+        );
+        assert!(stream.contains("prompt_seen=sess-9"), "{stream}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn missing_claude_is_a_failed_turn_with_dead_state() {
+        let root = temp("noclaude");
+        let dir = root.join("ch");
+        let workdir = root.join("ws");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&workdir).unwrap();
+        let (report, _events) = recorder();
+        std::fs::write(dir.join("turn.md"), "go\n").unwrap();
+        let ghost = workdir.join("no-such-claude-binary");
+        let err = run_turns_in(&dir, &workdir, &report, &ghost)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("turn failed"), "{err}");
+        let st = state_read(&dir).unwrap();
+        assert_eq!(st.phase, "exited");
+        assert_eq!(st.exit_code, Some(-1));
+        assert!(st.result.is_none(), "no result facts without a turn");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn attach_without_a_channel_is_an_honest_no() {
+        let home = temp("attach-home");
+        let err = attach_under(&home, "ghost-seat", 10, false, &|| true)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("NO-STREAM"), "{err}");
+        // With a transcript present the tail face reads it back.
+        let ch = channel_dir_under(&home, "attached-seat");
+        std::fs::create_dir_all(&ch).unwrap();
+        std::fs::write(ch.join("transcript.txt"), "l1\nl2\nl3\n").unwrap();
+        let out = attach_under(&home, "attached-seat", 2, false, &|| true).unwrap();
+        assert_eq!(out, "l2\nl3\n");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn tail_file_keeps_the_last_lines_only() {
+        let root = temp("tail");
+        let path = root.join("transcript.txt");
+        std::fs::write(&path, "l1\nl2\nl3\nl4\nl5\n").unwrap();
+        assert_eq!(tail_file(&path, 2), "l4\nl5\n");
+        assert_eq!(tail_file(&path, 10), "l1\nl2\nl3\nl4\nl5\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

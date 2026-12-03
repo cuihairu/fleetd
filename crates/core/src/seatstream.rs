@@ -19,9 +19,9 @@
 
 use crate::presence;
 
-/// The claude headless argv for one seat turn: the 单 (todo line 28) pins
-/// the flags — `--verbose` plus `--include-partial-messages` for the full
-/// event stream, bypassPermissions to match the tmux seats' contract.
+/// The claude headless argv for one seat turn: the ticket (todo line 28)
+/// pins the flags — `--verbose` plus `--include-partial-messages` for the
+/// full event stream, bypassPermissions to match the tmux seats' contract.
 /// `resume` continues the seat's prior session (the --resume power-cycle
 /// face); prompt rides as the ONE final argument.
 pub fn spawn_argv(prompt: &str, resume: Option<&str>) -> Vec<String> {
