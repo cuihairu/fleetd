@@ -1,0 +1,21 @@
+deploy at 2026-12-03 (HEAD=7be7926, worktree release build, clean tree)
+
+- snapshot: /home/cui/workspaces/fleetd/target/release/fleetd.bak-tray-health
+  (copy of the running exe via /proc/3602777/exe before the swap)
+- install: cp target/release/fleetd -> target/release/fleetd.new-health,
+  mv -f over target/release/fleetd (same filesystem, atomic)
+- systemctl --user restart fleetd -> active, new MainPID 3896092
+- production ledger meta schema_version: 17 -> 18
+  ("seat_queue: per-seat local working queue (pull state, progress, eta,
+  heartbeat) for the health model (TRAY-HEALTH-001)" applied on open)
+
+Face verification after restart (flagship.sock, local IPC):
+
+- GET /v1/health over the unix socket: HTTP 200
+  levels: dead=12 busy=6 idle=57 across 75 seats (HEALTH-VOCAB-001 words)
+  alerts: seat.dead=12, seat.idle.blocked=27 (idle + blocked todos)
+  full body: health-live.json
+- socket line `seat fleetd`: detail JSON with the seat's live pane
+  snapshot (presence-gated capture), evidence null — seat-fleetd.json
+- board /: served html carries the Health tab markers
+  (seat.idle.blocked alert kind, lv-stuck badge class, view=health)

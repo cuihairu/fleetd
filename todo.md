@@ -93,6 +93,7 @@
 - [x] SEATKB-001 席位知识库（单在 review）
 - [x] TRAY-001 / TRAY-002 Windows tray + socket 数据面
 - [x] TRAY-MENU-DEDUP tray 右键菜单去重（用户令 12-01「面板重复」；c98bb82：菜单=状态行 | — | `打开看板`（旗舰地址 env > dashboard.conf > loopback，一项）| — | `退出 fleetd`，本机/全局看板两项合一，原生面板退役为隐藏路径（代码与 WM_COMMAND 101 臂保留，加一行回滚）；结构由 crates/tray/src/menu.rs 纯函数钉死 + 真 HMENU 遍历单测，windows-gnu 构建 0 warning、wine 跑 windows 测试二进制 13/13；证据 docs/evidence/tray-menu-dedup/；单在 review）
+- [x] TRAY-HEALTH-001 tray/健康面板批（j1796249938fleetd，imac 实弹；b41d773+b09bc36+63ba636+7be7926）：H1 健康度模型（seat_queue 表 v18 两级队列 + seat_health 聚合 + `/v1/health` + socket `health`/`seat <名>` 面，词表遵 HEALTH-VOCAB-001 只用 ALIVE/IDLE/BUSY/STUCK/DEAD，门禁红降级为 reason/横幅非席位词）；H2 看板 Health 页（席位卡=徽章+在飞+卡单+idle+所在机，死席/卡单/门禁红顶部横幅）；H3 tray 本机席位（容器菜单+每席 查看详情/attach 子菜单，attach=本机 tmux / `ssh -t <host> tmux attach`，面板复用为席位详情脸：任务书+evidence+最近输出尾部）；完成回全局 report_done 才 done、心跳超 2x eta 拔回全局可跨机重派；词表修正（healthy/degraded/stale→ALIVE 下三态）+ stuck_review 真值改读 task_queue（review_stuck，24h 停留）非 dispatches；workspace 676 绿 + tray wine 21/21；旗舰生产已上线（schema 17→18，`/v1/health` 75 席 live）+ imac tray/serve 实弹换装（sha256 双端核对，旧旗舰答 unknown command 降级路径实证、新 serve `health` 面应答正常，imac 本机无席位=空席位正确降级）；证据 docs/evidence/tray-health-001/
 - [x] WEBHOOK-001 + JOB-PAYLOAD-001 webhook 接力 + job 载荷三件套
 - [x] WORKDIR-001 席位工作目录约定（5b4dbef）
 - [x] IROH-001 互联传输层切换 iroh（1b216f1）
