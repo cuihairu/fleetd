@@ -27,8 +27,8 @@ pub enum SvcKind {
     SystemdUser(&'static str),
 }
 
-/// The gateway stack on the flagship (vault-design.md 实现顺序 4:
-/// litellm / gateway-fleet 类网关工具纳管).
+/// The gateway stack on the flagship (vault-design.md step 4: bring the
+/// litellm / gateway-fleet class of tools under fleet management).
 pub const REGISTERED_SERVICES: &[GatewaySvc] = &[
     GatewaySvc {
         name: "bifrost",
