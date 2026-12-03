@@ -90,7 +90,7 @@ pub fn route_executor(executor: &str) -> Result<(), String> {
     match fleetd_core::executor::Executor::from_str(executor) {
         Some(fleetd_core::executor::Executor::Tmux) => Ok(()),
         Some(fleetd_core::executor::Executor::Stream) => Err(format!(
-            "executor 'stream' has no auto-nudge delivery yet (SEAT-CHANNEL-STREAM slice 1): use `fleetd seat fire {executor}` — the runner drives the turn itself"
+            "executor 'stream' has no pane for this IO face (SEAT-CHANNEL-STREAM): continuation feeds run event-driven through the seat channel; manual dispatch is `fleetd seat fire {executor}`"
         )),
         Some(other) => Err(format!(
             "executor '{}' not implemented yet (seat environment registered as {}; delivery lands with the container pilot)",
@@ -144,10 +144,10 @@ mod tests {
         }
     }
 
-    /// SEAT-CHANNEL-STREAM slice 1: the stream channel exists (bootstrap,
-    /// fire, presence) but the auto-nudge delivery here is not wired to it
-    /// yet — the refusal names the honest state instead of falling into
-    /// tmux IO aimed at a seat that has no pane.
+    /// SEAT-CHANNEL-STREAM: the stream channel exists (bootstrap, fire,
+    /// presence, event-driven feed) but this IO face still has no stream
+    /// delivery — the refusal names the honest state instead of falling
+    /// into tmux IO aimed at a seat that has no pane.
     #[test]
     fn stream_executor_refuses_the_auto_nudge_face_with_direction() {
         let err = route_executor("stream").unwrap_err();

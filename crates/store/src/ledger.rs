@@ -1223,7 +1223,7 @@ pub fn record_dispatch(
     // None (untracked, the pre-gate behavior).
     let captured = baseline
         .map(|b| b.to_string())
-        .or_else(|| capture_seat_head(seat));
+        .or_else(|| capture_seat_head(c, seat));
     // Payload trio (JOB-PAYLOAD): declared books store their env/data
     // halves as JSON for observability; legacy books store NULL. A broken
     // trio stores the refusal text in env_spec — the ledger keeps the why.
@@ -1249,16 +1249,30 @@ pub fn record_dispatch(
 }
 
 /// Current short HEAD of a seat's workspace repo; None when the dir is
-/// missing or not a repository.
-fn capture_seat_head(seat: &str) -> Option<String> {
+/// missing or not a repository. The seat's registered cwd (SEAT-CHANNEL-STREAM
+/// bootstrap records it for both tmux and stream seats) wins over the
+/// fleet-wide seat=workspace-dir convention, which stays as the fallback for
+/// rows registered before the cwd column existed.
+fn capture_seat_head(c: &Connection, seat: &str) -> Option<String> {
+    let cwd: Option<String> = c
+        .query_row(
+            "SELECT cwd FROM seats WHERE seat=?1",
+            rusqlite::params![seat],
+            |r| r.get(0),
+        )
+        .unwrap_or(None);
+    let mut dirs: Vec<String> = Vec::new();
+    if let Some(d) = cwd.filter(|d| !d.is_empty()) {
+        dirs.push(d);
+    }
+    dirs.push(format!("/home/cui/workspaces/{seat}"));
+    dirs.iter().map(|d| git_head(d)).find(|h| h.is_some()).flatten()
+}
+
+/// Short HEAD of one directory's repo; None when missing or not a repository.
+fn git_head(dir: &str) -> Option<String> {
     let out = std::process::Command::new("git")
-        .args([
-            "-C",
-            &format!("/home/cui/workspaces/{seat}"),
-            "rev-parse",
-            "--short",
-            "HEAD",
-        ])
+        .args(["-C", dir, "rev-parse", "--short", "HEAD"])
         .output()
         .ok()?;
     let head = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -1675,6 +1689,39 @@ mod tests {
             classify(Some("aaa"), Some("AAA"), Some(0)),
             Verdict::Completed
         );
+    }
+
+    #[test]
+    fn capture_seat_head_prefers_the_registered_cwd_then_the_convention() {
+        let c = mem();
+        // The test binary runs inside this repo checkout — an honest HEAD.
+        let repo = std::env::current_dir().unwrap();
+        c.execute(
+            "INSERT INTO seats (seat, cwd, status, updated_at) VALUES ('cap-seat', ?1, 'idle', 0)",
+            rusqlite::params![repo.display().to_string()],
+        )
+        .unwrap();
+        let head = capture_seat_head(&c, "cap-seat");
+        assert!(head.is_some(), "registered cwd is a git repo: {repo:?}");
+
+        // A cwd that is not a repo (and no convention dir either — the seat
+        // name is unique per process) reads None, never a wrong-repo head.
+        let miss = format!("cap-miss-{}", std::process::id());
+        c.execute(
+            "INSERT INTO seats (seat, cwd, status, updated_at) VALUES (?1, '/tmp/no-such-dir-capture', 'idle', 0)",
+            rusqlite::params![miss],
+        )
+        .unwrap();
+        assert_eq!(capture_seat_head(&c, &miss), None);
+
+        // An empty cwd is skipped (legacy rows), same None contract.
+        let empty = format!("cap-empty-{}", std::process::id());
+        c.execute(
+            "INSERT INTO seats (seat, cwd, status, updated_at) VALUES (?1, '', 'idle', 0)",
+            rusqlite::params![empty],
+        )
+        .unwrap();
+        assert_eq!(capture_seat_head(&c, &empty), None);
     }
 
     fn mem() -> Connection {

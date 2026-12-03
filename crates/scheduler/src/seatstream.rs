@@ -517,6 +517,49 @@ pub fn send(seat: &str, text: &str) -> Result<String> {
     Ok(format!("{seat} | SENT (fresh turn, runner {})", started.describe()))
 }
 
+/// The standing continuation order (2026-12-03 user order — the same
+/// discipline every fleet seat runs under): the seat keeps its own todo.md
+/// moving, closing out the previous unit first when the tree is dirty.
+pub const CONTINUE_PROMPT: &str = "继续 todo.md 的下一单(自动续派令):若 git status 有未提交面=上单未收口,先按门禁收口(测试+提交+推送+勾行)再开新单;完成一单立即取下一单,全程不问不等;被阻塞的单标 blocked 并取下一个未阻塞单;完成=commit+push 落地远端。";
+
+/// The event-driven continuation feed (SEAT-CHANNEL-STREAM slice 2, the
+/// trigger half of AUTO-DISPATCH-001): the seat's own stop event carried
+/// actionable todo, so the seat continues through its channel. The runner
+/// ingests its own stop event in-process, so in practice the prompt lands
+/// in the inbox of the very runner that reported it and is eaten between
+/// turns — one feed per completed turn, the turn boundary is the throttle
+/// (the STALL backoff lands with AUTO-DISPATCH-001). The noauto contract
+/// carries over from the tmux side unchanged.
+/// `Ok(None)` = gated (noauto), `Some(how)` = fed via `how`.
+pub fn feed(c: &rusqlite::Connection, seat: &str) -> Result<Option<String>> {
+    if fleetd_core::paths::noauto_flag_set("ALL") || fleetd_core::paths::noauto_flag_set(seat) {
+        return Ok(None);
+    }
+    feed_in(&channel_dir(seat), Some(c), seat)
+}
+
+/// Dir-injected body: a busy seat takes the prompt into its inbox; an idle
+/// seat gets a fresh runner turn recorded as `auto-feed` (this is an
+/// automatic dispatch, unlike the human `send` face, which records nothing).
+fn feed_in(
+    dir: &Path,
+    c: Option<&rusqlite::Connection>,
+    seat: &str,
+) -> Result<Option<String>> {
+    std::fs::create_dir_all(dir).with_context(|| format!("mkdir {}", dir.display()))?;
+    if busy(dir) {
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("inbox"))
+            .context("open inbox")?;
+        writeln!(f, "{CONTINUE_PROMPT}").context("append inbox")?;
+        return Ok(Some("inbox".into()));
+    }
+    spawn_runner(c, seat, "auto-feed", CONTINUE_PROMPT, dir)?;
+    Ok(Some("turn".into()))
+}
+
 /// Stop a stream seat (hard): one signal to the runner's process group
 /// takes the runner and its claude child down, then the gate closes.
 /// Returns a human line; best effort on a missing/stale pid.
@@ -734,6 +777,26 @@ mod tests {
         let st2 = RunState::running(4_000_000_000u64 as u32, 2);
         st2.write(&dir).unwrap();
         assert!(!busy(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn feed_to_a_busy_seat_lands_in_the_inbox_append_only() {
+        let dir = temp("feedbusy");
+        // This test process is alive, so the state reads busy — exactly the
+        // in-runner shape: the feed lands in the inbox of the runner that
+        // reported the stop event, and the turn loop eats it next round.
+        let st = RunState::running(std::process::id(), 1);
+        st.write(&dir).unwrap();
+        let how = feed_in(&dir, None, "feed-seat").unwrap().unwrap();
+        assert_eq!(how, "inbox");
+        feed_in(&dir, None, "feed-seat").unwrap().unwrap();
+        let inbox = std::fs::read_to_string(dir.join("inbox")).unwrap();
+        assert_eq!(inbox.lines().count(), 2, "append-only inbox: {inbox}");
+        assert!(
+            inbox.contains("todo.md"),
+            "the continuation order rides verbatim: {inbox}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

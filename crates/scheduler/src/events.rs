@@ -240,7 +240,21 @@ pub fn ingest_and_dispatch(raw: &str, auto: bool) -> Result<(String, String)> {
     // the "completion -> continuation" loop that ends manual re-dispatch.
     let mut executed = String::new();
     if matches!(v, fleetd_core::verdict::Verdict::Completed) && open > blocked {
-        if let Some(job_id) = auto_continue(&c, &ev.seat, open, blocked) {
+        // SEAT-CHANNEL-STREAM slice 2: stream seats continue through their
+        // own channel (direct feed, no queue hop); tmux seats keep the R5
+        // queue continuation. Same trigger, same todo source — the delivery
+        // is the only difference.
+        let is_stream = ledger::executor_of(&c, &ev.seat)
+            .ok()
+            .as_deref()
+            == Some("stream");
+        if is_stream {
+            executed = match crate::seatstream::feed(&c, &ev.seat) {
+                Ok(Some(how)) => format!(" auto-fed({how})"),
+                Ok(None) => " auto-feed gated (noauto)".into(),
+                Err(e) => format!(" auto-feed failed: {e:#}"),
+            };
+        } else if let Some(job_id) = auto_continue(&c, &ev.seat, open, blocked) {
             executed = format!(" auto-queued {job_id}");
         }
     }
