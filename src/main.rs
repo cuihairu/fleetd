@@ -21,6 +21,7 @@ use scheduler::{events, headless, presence, pyhost};
 use service::scm_service;
 use store::ledger;
 use store::resources;
+mod cli;
 // The `scheduler` submodule must NOT be imported under its own name: it
 // shadows the crate, making every `scheduler::jobs` resolve to the module.
 use mcp::mcp_server;
@@ -1751,6 +1752,20 @@ fn main() -> Result<()> {
         agent_loop::run_loop(cfg, &workdir, "bypassPermissions")?;
         return Ok(());
     }
+    // CLI-CLAP-001: the five primary subcommands ride the clap front door
+    // (typed --help, typed flags, --config > $FLEETD_CONFIG). Clap's parse
+    // errors exit with its own help text — that IS the UX deliverable, so
+    // the legacy match below never sees these words again. A bare --help
+    // (no subcommand after it) also routes here so the top-level help is
+    // clap's, not the legacy one-liner.
+    let first = args.get(1).map(String::as_str);
+    if cli::routes(first) || first == Some("--help") || first == Some("-h") {
+        let cli = <cli::Cli as clap::Parser>::try_parse_from(args.clone())
+            .unwrap_or_else(|e| e.exit());
+        run_cli(&cli)?;
+        return Ok(());
+    }
+
     let cfg = if needs_hosts {
         Some(load_config_reporting(cfg_path)?)
     } else {
@@ -2483,320 +2498,6 @@ fn main() -> Result<()> {
             }
         }
         // --- resource plane (hosts/tools/devices facts) ---
-        Some("seat") => {
-            // seat stop|disable|enable|list — absolute control over claude
-            // seats (falcon incident 2026-11-26: stop must kill session,
-            // processes AND write a gate no auto-start path may bypass).
-            let c = ledger::open()?;
-            match args.get(2).map(String::as_str) {
-                Some("stop") | Some("disable") => {
-                    let name = args.get(3).context("usage: fleetd seat stop <name>")?;
-                    let hard = args.get(2) == Some(&"stop".to_string());
-                    if hard {
-                        // Layer 1: session
-                        let _ = std::process::Command::new("tmux")
-                            .args(["kill-session", "-t", name])
-                            .output();
-                        // Layer 2: processes living in the seat workdir
-                        let _ = std::process::Command::new("pkill")
-                            .args(["-f", &format!("workspaces/{name}")])
-                            .output();
-                    }
-                    // Layer 3: gate
-                    ledger::set_gate(&c, name, true, "user")?;
-                    println!(
-                        "{name}: {} + gate=disabled",
-                        if hard {
-                            "session+procs killed"
-                        } else {
-                            "gate only"
-                        }
-                    );
-                }
-                Some("enable") => {
-                    let name = args.get(3).context("usage: fleetd seat enable <name>")?;
-                    ledger::set_gate(&c, name, false, "user")?;
-                    println!("{name}: gate cleared (idle)");
-                }
-                Some("list") => {
-                    let mut st = c.prepare(
-                        "SELECT seat, status, stopped_by, executor FROM seats ORDER BY seat",
-                    )?;
-                    let rows = st.query_map([], |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, Option<String>>(2)?,
-                            r.get::<_, String>(3)?,
-                        ))
-                    })?;
-                    for r in rows {
-                        let (seat, status, by, executor) = r?;
-                        let gate = if status == "disabled" { " [GATED]" } else { "" };
-                        println!(
-                            "{seat:20} {status}{gate}{} exec={executor}",
-                            by.map(|b| format!(" by={b}")).unwrap_or_default()
-                        );
-                    }
-                }
-                // Explicit environment registration (FLEETD-EXECUTOR-001):
-                // seat register <name> [--executor tmux|container|native|vm].
-                // Default tmux; auto-discovery never sets anything but tmux.
-                Some("register") => {
-                    let name = args.get(3).context(
-                        "usage: fleetd seat register <name> [--executor tmux|container|native|vm]",
-                    )?;
-                    let executor = args
-                        .iter()
-                        .position(|a| a == "--executor")
-                        .and_then(|i| args.get(i + 1).cloned())
-                        .unwrap_or_else(|| "tmux".to_string());
-                    ledger::set_executor(&c, name, &executor)?;
-                    println!("{name}: registered executor={executor}");
-                }
-                Some("gate-check") => {
-                    let name = args
-                        .get(3)
-                        .context("usage: fleetd seat gate-check <name>")?;
-                    println!(
-                        "{}",
-                        if ledger::is_disabled(&c, name)? {
-                            "DISABLED"
-                        } else {
-                            "ALLOWED"
-                        }
-                    );
-                }
-                Some("bootstrap") => {
-                    // D-15 (2026-11-29 user order: the bootstrapped session was
-                    // never told to use fleet): fleetd seat bootstrap <name>
-                    // [workdir] — the ONE command that creates a fleet-native seat:
-                    //   1. tmux session rooted at <workdir>/<name>
-                    //   2. `claude mcp add fleetd` inside the seat (the agent
-                    //      gets queue heartbeat/done/status tools natively)
-                    //   3. claude interactive start (bypassPermissions)
-                    //   4. first-message injection: seat contract
-                    // Replaces hand-rolled tmux + manual claude starts.
-                    let name = args
-                        .get(3)
-                        .context("usage: fleetd seat bootstrap <name> [workdir]")?
-                        .clone();
-                    let workdir = args
-                        .get(4)
-                        .map(String::as_str)
-                        .unwrap_or("/home/cui/workspaces")
-                        .to_string();
-                    let seat_dir = format!("{workdir}/{name}");
-                    std::fs::create_dir_all(&seat_dir)
-                        .with_context(|| format!("create seat dir {seat_dir}"))?;
-                    let self_exe = std::env::current_exe()
-                        .unwrap_or_else(|_| std::path::PathBuf::from("fleetd"));
-                    let self_exe = self_exe.to_string_lossy().to_string();
-                    if ledger::is_disabled(&c, &name)? {
-                        anyhow::bail!("{name} is GATED — fleetd seat enable {name} first");
-                    }
-                    // 1. tmux session rooted in the seat dir, claude inside.
-                    //    The MCP registration runs first inside the same shell.
-                    let inner = format!(
-                        "claude mcp add fleetd -- {self_exe} mcp; exec claude --dangerously-skip-permissions --permission-mode bypassPermissions"
-                    );
-                    let created = std::process::Command::new("tmux")
-                        .args([
-                            "new-session",
-                            "-d",
-                            "-s",
-                            &name,
-                            "-c",
-                            &seat_dir,
-                            "bash",
-                            "-lc",
-                            &inner,
-                        ])
-                        .output()
-                        .context("tmux new-session")?;
-                    if !created.status.success() {
-                        anyhow::bail!(
-                            "tmux new-session failed: {}",
-                            String::from_utf8_lossy(&created.stderr)
-                        );
-                    }
-                    // SEATKB-001: first-message injection — the seat's KB
-                    // quick sheet (pit list, key commands) lands as the very
-                    // first prompt text, so the fresh session starts with
-                    // everything the seat already learned. Best effort: no
-                    // KB yet = nothing injected.
-                    {
-                        std::thread::sleep(std::time::Duration::from_millis(2500));
-                        let kb = store::kb::read_kb(&name).unwrap_or_default();
-                        if !kb.is_empty() {
-                            let buf = std::process::Command::new("tmux")
-                                .args(["load-buffer", "-b", "fleetd-bootstrap", "-"])
-                                .stdin(std::process::Stdio::piped())
-                                .spawn();
-                            if let Ok(mut child) = buf {
-                                use std::io::Write as _;
-                                if let Some(mut stdin) = child.stdin.take() {
-                                    let _ = stdin.write_all(kb.as_bytes());
-                                }
-                                let _ = child.wait();
-                                let _ = std::process::Command::new("tmux")
-                                    .args([
-                                        "paste-buffer",
-                                        "-b",
-                                        "fleetd-bootstrap",
-                                        "-t",
-                                        &name,
-                                        "-p",
-                                    ])
-                                    .output();
-                                let _ = std::process::Command::new("tmux")
-                                    .args(["send-keys", "-t", &name, "Enter"])
-                                    .output();
-                            }
-                        }
-                    }
-                    // 2. ledger row so presence/dispatch see it.
-                    c.execute(
-                        "INSERT OR IGNORE INTO seats (seat, status, executor) VALUES (?1, 'idle', 'tmux')",
-                        rusqlite::params![name],
-                    )?;
-                    println!(
-                        "{name} | BOOTSTRAPPED dir={seat_dir} mcp=fleetd (native tools: queue heartbeat/done/status)"
-                    );
-                }
-                Some("fire") => {
-                    let name = args
-                        .get(3)
-                        .context("usage: fleetd seat fire <name> <task.md> [--callback <url>]")?;
-                    let task = args
-                        .get(4)
-                        .context("usage: fleetd seat fire <name> <task.md> [--callback <url>]")?;
-                    // CLI-002: the seat's next terminal event is POSTed to the
-                    // url once (fire-and-forget otherwise).
-                    let (_, callback) = split_callback_flag(&args[5..])?;
-                    if ledger::is_disabled(&c, name)? {
-                        anyhow::bail!("{name} is GATED — fleetd seat enable {name} first");
-                    }
-                    let has = std::process::Command::new("tmux")
-                        .args(["has-session", "-t", name])
-                        .output()?
-                        .status
-                        .success();
-                    if !has {
-                        anyhow::bail!("{name}: NO_SESSION");
-                    }
-                    // SEATKB-001: the seat's KB quick sheet rides in front
-                    // of the task text — a new session reads the pit list
-                    // before touching anything. Missing KB = silent skip.
-                    let kb = store::kb::read_kb(name).unwrap_or_default();
-                    let text = format!(
-                        "{kb}\n执行 {task} (dispatch {})",
-                        chrono::Local::now().format("%Y-%m-%d")
-                    );
-                    let mut paste = std::process::Command::new("tmux")
-                        .args(["load-buffer", "-b", "fleetd-fire", "-"])
-                        .stdin(std::process::Stdio::piped())
-                        .spawn()?;
-                    if let Some(mut stdin) = paste.stdin.take() {
-                        use std::io::Write;
-                        stdin.write_all(text.as_bytes())?;
-                    }
-                    let _ = paste.wait();
-                    let _ = std::process::Command::new("tmux")
-                        .args(["paste-buffer", "-b", "fleetd-fire", "-t", name, "-p"])
-                        .output()?;
-                    // delivery check: task path visible in the pane
-                    std::thread::sleep(std::time::Duration::from_secs(2));
-                    let cap = std::process::Command::new("tmux")
-                        .args(["capture-pane", "-p", "-S", "-30", "-t", name])
-                        .output()?;
-                    let body = String::from_utf8_lossy(&cap.stdout);
-                    let delivered = body.contains(task.as_str());
-                    // fold retry (composer fold hides long text)
-                    if body.contains("paste again to expand") {
-                        let _ = std::process::Command::new("tmux")
-                            .args(["paste-buffer", "-b", "fleetd-fire", "-t", name, "-p"])
-                            .output()?;
-                        std::thread::sleep(std::time::Duration::from_secs(2));
-                    }
-                    ledger::record_dispatch(&c, name, task, None)?;
-                    if let Some(url) = callback.as_deref() {
-                        let r = scheduler::callback::register(name, url, "seat fire", Some(task))?;
-                        println!(
-                            "CALLBACK {name} -> {} (fires once on the seat's next stop)",
-                            r.url
-                        );
-                    }
-                    // composer submit: the paste lands as text; Enter commits it
-                    let _ = std::process::Command::new("tmux")
-                        .args(["send-keys", "-t", name, "Enter"])
-                        .output()?;
-                    println!(
-                        "{name} | {}",
-                        if delivered {
-                            "DELIVERED"
-                        } else {
-                            "PASTED (verify fold)"
-                        }
-                    );
-                }
-                Some("send") => {
-                    // Reliable message send (FLEETD-RELIABILITY-001 R1): paste →
-                    // verify composer → Enter → verify accepted (spinner OR queued
-                    // message), retry once on silent failure. Replaces ad-hoc
-                    // shell scripts the orchestrator used to hand-roll.
-                    let name = args
-                        .get(3)
-                        .context("usage: fleetd seat send <seat> <message>")?;
-                    let msg = args
-                        .get(4..)
-                        .map(|rest| rest.join(" "))
-                        .context("usage: fleetd seat send <seat> <message>")?;
-                    tmux_paste(name, &msg)?;
-                    // verify the text landed in the composer
-                    let mut landed = false;
-                    for _ in 0..3 {
-                        std::thread::sleep(std::time::Duration::from_millis(800));
-                        let probe = tmux_capture(name, 3)?;
-                        if probe.contains(&msg[..msg.len().min(30)]) {
-                            landed = true;
-                            break;
-                        }
-                    }
-                    if !landed {
-                        println!("{name} | SEND-FAILED (composer never showed text)");
-                        return Ok(());
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(400));
-                    let _ = std::process::Command::new("tmux")
-                        .args(["send-keys", "-t", name, "Enter"])
-                        .output()?;
-                    // verify accepted: spinner (running) OR queued message notice
-                    let mut accepted = false;
-                    for _ in 0..6 {
-                        std::thread::sleep(std::time::Duration::from_secs(2));
-                        let probe = tmux_capture(name, 6)?;
-                        let running = probe.contains("✢")
-                            || probe.contains("✻")
-                            || probe.contains("✶")
-                            || probe.contains("esc to interrupt");
-                        let queued = probe.contains("Press up to edit queued messages")
-                            || probe.contains("ctrl+x ctrl+s to send now");
-                        if running || queued {
-                            accepted = true;
-                            break;
-                        }
-                    }
-                    println!(
-                        "{name} | {}",
-                        if accepted { "SENT" } else { "SENT-UNVERIFIED" }
-                    );
-                }
-                _ => println!(
-                    "usage: fleetd seat stop|disable|enable|fire|send|list|gate-check [name]"
-                ),
-            }
-        }
         Some("blocked") => {
             // blocked — list every seat's blocked todo items so the user can
             // pick one, resolve it interactively (attach / provide creds /
@@ -3102,33 +2803,6 @@ fn main() -> Result<()> {
                     .unwrap_or(0)
             );
         }
-        Some("status") => {
-            status(cfg.as_ref().context("config required")?)?;
-            // Event-plane progress panel (SQLite-backed, survives restarts)
-            let c = ledger::open()?;
-            let rows = ledger::progress(&c, 1)?;
-            if !rows.is_empty() {
-                println!("\n--- 1d dispatch progress (ledger) ---");
-                println!(
-                    "{:<20} {:>6} {:>8} {:>9} {:>8} {:>8} {:>7} {:>8}",
-                    "seat", "fired", "done", "inflight", "stall", "partial", "review", "bounced"
-                );
-                for r in rows {
-                    println!(
-                        "{:<20} {:>6} {:>8} {:>9} {:>8} {:>8} {:>7} {:>8}",
-                        r.seat,
-                        r.fired,
-                        r.completed,
-                        r.inflight,
-                        r.stalled,
-                        r.partial,
-                        r.review,
-                        r.review_failed
-                    );
-                }
-            }
-        }
-        Some("hosts") => hosts(cfg.as_ref().context("config required")?)?,
         Some("machines") => machines(cfg.as_ref().context("config required")?)?,
         Some("iroh") => iroh_cli(&args, cfg.as_ref())?,
         Some("cleanup") => {
@@ -4170,33 +3844,6 @@ fn main() -> Result<()> {
                 other => anyhow::bail!("unknown kb subcommand `{other}` (init|show|search)"),
             }
         }
-        Some("load") => {
-            // LOADGUARD-001 face: `load` (table) / `load sample` / `load
-            // sample-remote <host>`. Threshold flags are acceptance hooks;
-            // production thresholds live in fleet.toml [loadguard].
-            let mut gcfg = FleetConfig::load(None)
-                .map(|c| c.loadguard.gate_config())
-                .unwrap_or_default();
-            scheduler::loadwatch::apply_overrides(&mut gcfg, &args);
-            match args.get(2).map(String::as_str) {
-                Some("sample") => scheduler::loadwatch::face_sample(&gcfg)?,
-                Some("sample-remote") => {
-                    let name = args
-                        .get(3)
-                        .context("usage: fleetd load sample-remote <host>")?;
-                    let cfg = FleetConfig::load(None)?;
-                    scheduler::loadwatch::face_sample_remote(&cfg, name)?;
-                }
-                _ => {
-                    let host = args.get(2).map(String::as_str);
-                    if let Some("show") = host {
-                        scheduler::loadwatch::face_load(None)?;
-                    } else {
-                        scheduler::loadwatch::face_load(host)?;
-                    }
-                }
-            }
-        }
         // --- database schema report (FLEETD-DBMETA-001) ---
         // Plain Connection::open, deliberately NOT ledger::open(): the value
         // of this face is reporting exactly the state migrate() would refuse
@@ -4240,152 +3887,6 @@ fn main() -> Result<()> {
                 }
             }
         }
-        Some("review") => {
-            let c = ledger::open()?;
-            let flag = |name: &str| -> Option<String> {
-                args.iter()
-                    .position(|a| a == name)
-                    .and_then(|i| args.get(i + 1))
-                    .cloned()
-                    .filter(|v| !v.is_empty())
-            };
-            match args.get(2).map(String::as_str) {
-                Some("list") => {
-                    // Stale watchdog: reviews waiting >24h raise one
-                    // review_stale event each; never auto-passed.
-                    let stale = ledger::review_stale_alerts(&c)?;
-                    let rows = ledger::review_list(&c)?;
-                    if rows.is_empty() {
-                        println!("no dispatches awaiting review");
-                        return Ok(());
-                    }
-                    println!(
-                        "{:<5} {:<14} {:<14} {:<12} {:>3} {:>7}  {}",
-                        "id", "seat", "state", "acc", "rej", "age", "tag"
-                    );
-                    for r in &rows {
-                        let anchor = r.finished_at.unwrap_or(r.fired_at);
-                        let age_h = (now().saturating_sub(anchor as u64)) / 3600;
-                        let age = format!("{}h", age_h);
-                        let tag_first = r.tag.lines().next().unwrap_or("");
-                        let tag_short: String = tag_first.chars().take(60).collect();
-                        // Workspace truth for the checker: uncommitted changes
-                        // in the seat's repo (best effort, "-" off-host).
-                        let dirty = seat_dirty_count(&r.seat)
-                            .map(|d| d.to_string())
-                            .unwrap_or_else(|| "-".into());
-                        let mut flags = Vec::new();
-                        if stale.contains(&r.id) {
-                            flags.push("STALE>24h");
-                        }
-                        if r.acceptance.as_deref() == Some("user-verify") {
-                            flags.push("USER-VERIFY");
-                        }
-                        if r.reject_count >= 2 {
-                            flags.push("ESCALATED");
-                        }
-                        println!(
-                            "{:<5} {:<14} {:<14} {:<12} {:>3} {:>7}  {}{}",
-                            r.id,
-                            r.seat,
-                            r.state,
-                            r.acceptance.as_deref().unwrap_or("adversarial"),
-                            r.reject_count,
-                            age,
-                            tag_short,
-                            if flags.is_empty() {
-                                format!("  dirty={dirty}")
-                            } else {
-                                format!("  dirty={dirty} [{}]", flags.join(","))
-                            },
-                        );
-                        if let Some(base) = &r.baseline_head {
-                            println!(
-                                "      base {} -> head {}{}",
-                                base,
-                                r.head_at_finish.as_deref().unwrap_or("-"),
-                                r.review_note
-                                    .as_deref()
-                                    .map(|n| format!("  note: {n}"))
-                                    .unwrap_or_default()
-                            );
-                        }
-                    }
-                }
-                Some("pass") => {
-                    let id: i64 = args
-                        .get(3)
-                        .context("usage: fleetd review pass <id> --evidence <path>")?
-                        .parse()
-                        .context("dispatch id must be a number")?;
-                    let evidence = flag("--evidence")
-                        .context("evidence required: review pass without evidence is refused (command output / screenshot / test result path)")?;
-                    ledger::review_pass(&c, id, &evidence)?;
-                    println!("dispatch {id}: done (evidence: {evidence})");
-                }
-                Some("fail") => {
-                    let id: i64 = args
-                        .get(3)
-                        .context("usage: fleetd review fail <id> --reason \"...\"")?
-                        .parse()
-                        .context("dispatch id must be a number")?;
-                    let reason = flag("--reason")
-                        .context("reason required: a rejection must say what failed")?;
-                    let escalated = ledger::review_fail(&c, id, &reason)?;
-                    println!("dispatch {id}: bounced back to the seat (reason recorded)");
-                    if escalated {
-                        println!(
-                            "ESCALATED: {id} rejected >=2 times — orchestrator must intervene"
-                        );
-                    }
-                }
-                Some("auto") => {
-                    // The checker seat (GATE-002): one idempotent pass over
-                    // the review backlog, or one dispatch by id. Verdicts
-                    // print one line each; the exit code is about the
-                    // checker, never about the work it judged.
-                    let only: Option<i64> = match args.get(3) {
-                        None => None,
-                        Some(a) => Some(a.parse().context("dispatch id must be a number")?),
-                    };
-                    let opts = scheduler::review_check::Options::from_env();
-                    let tick = scheduler::review_check::auto_tick(&c, only, &opts)?;
-                    if tick.busy {
-                        println!("review auto: another checker tick is running; nothing done");
-                        return Ok(());
-                    }
-                    for o in &tick.outcomes {
-                        match &o.log {
-                            Some(log) => println!(
-                                "dispatch {} ({}): {} — {} [{}]",
-                                o.id,
-                                o.seat,
-                                o.verdict.as_str(),
-                                o.detail,
-                                log.display()
-                            ),
-                            None => println!(
-                                "dispatch {} ({}): {} — {}",
-                                o.id,
-                                o.seat,
-                                o.verdict.as_str(),
-                                o.detail
-                            ),
-                        }
-                    }
-                    if let Some(id) = only {
-                        if tick.outcomes.is_empty() {
-                            println!("dispatch {id}: not in the review state; nothing to check");
-                        }
-                    }
-                    let (p, f, s, d) = tick.counts();
-                    println!("review auto: {p} passed, {f} failed, {s} skipped, {d} deferred");
-                }
-                _ => {
-                    println!("usage: fleetd review list | review pass <id> --evidence <path> | review fail <id> --reason \"...\" | review auto [<id>]");
-                }
-            }
-        }
         Some("serve") => {
             // Tray is a SEPARATE process now (`fleetd tray`, 2026-11-27 user order:
             // split tray and serve): serve never spawns it; the OS service
@@ -4394,10 +3895,508 @@ fn main() -> Result<()> {
             run_serve_cli(&args)?;
         }
         _ => {
-            println!("fleetd: dispatch <自然语言任务> [--callback <url>] | status | hosts | machines | cleanup | cleanup targets [--apply] | dispatch-file <task.md> <repo> [--callback <url>] | callback | cred check|resolve <IDENTITY/ITEM/FIELD> | event <seat> | blocked | seat ... | review list|pass|fail|auto [<id>] | memory ... | infra-check | load [host]|sample|sample-remote <host> | serve [--no-agent]");
+            println!("fleetd: dispatch <自然语言任务> [--callback <url>] | machines | cleanup | cleanup targets [--apply] | dispatch-file <task.md> <repo> [--callback <url>] | callback | cred check|resolve <IDENTITY/ITEM/FIELD> | event <seat> | blocked | memory ... | infra-check | serve [--no-agent]");
             status(cfg.as_ref().context("config required")?)?;
         }
     }
+    Ok(())
+}
+
+// --- clap front door execution (CLI-CLAP-001) ------------------------------
+// One typed invocation per arm; bodies moved verbatim out of the legacy
+// match. Config resolution here is --config > $FLEETD_CONFIG > the default
+// two-level discovery.
+
+fn cli_config(flag: Option<PathBuf>) -> Result<FleetConfig> {
+    let path = flag.or_else(|| std::env::var_os("FLEETD_CONFIG").map(PathBuf::from));
+    FleetConfig::load(path)
+}
+
+fn run_cli(cli: &cli::Cli) -> Result<()> {
+    match &cli.command {
+        cli::Command::Status => {
+            let cfg = cli_config(cli.config.clone())?;
+            status(&cfg)?;
+            status_progress()?;
+        }
+        cli::Command::Hosts => hosts(&cli_config(cli.config.clone())?)?,
+        cli::Command::Seat { cmd } => {
+            let c = ledger::open()?;
+            match cmd {
+                cli::SeatCmd::Stop { name } => seat_stop(&c, name, true)?,
+                cli::SeatCmd::Disable { name } => seat_stop(&c, name, false)?,
+                cli::SeatCmd::Enable { name } => seat_enable(&c, name)?,
+                cli::SeatCmd::List => seat_list(&c)?,
+                cli::SeatCmd::Register { name, executor } => {
+                    seat_register(&c, name, executor.as_deref())?
+                }
+                cli::SeatCmd::GateCheck { name } => seat_gate_check(&c, name)?,
+                cli::SeatCmd::Bootstrap { name, workdir } => {
+                    seat_bootstrap(&c, name, workdir.as_deref())?
+                }
+                cli::SeatCmd::Fire {
+                    name,
+                    task,
+                    callback,
+                } => seat_fire(&c, name, task, callback.as_deref())?,
+                cli::SeatCmd::Send { name, message } => seat_send(name, &message.join(" "))?,
+            }
+        }
+        cli::Command::Review { cmd } => {
+            let c = ledger::open()?;
+            match cmd {
+                cli::ReviewCmd::List => review_list_face(&c)?,
+                cli::ReviewCmd::Pass { id, evidence } => review_pass_face(&c, *id, evidence)?,
+                cli::ReviewCmd::Fail { id, reason } => review_fail_face(&c, *id, reason)?,
+                cli::ReviewCmd::Auto { id } => review_auto_face(&c, *id)?,
+            }
+        }
+        cli::Command::Load {
+            host,
+            overrides,
+            cmd,
+        } => {
+            // Legacy tolerance kept: the load faces stand alone — no config
+            // anywhere still gives the default thresholds (acceptance hooks).
+            let mut gcfg = cli_config(cli.config.clone())
+                .map(|c| c.loadguard.gate_config())
+                .unwrap_or_default();
+            if let Some(v) = overrides.cpu_sustain_secs {
+                gcfg.cpu_sustain_secs = v;
+            }
+            if let Some(v) = overrides.recover_secs {
+                gcfg.recover_sustain_secs = v;
+            }
+            if let Some(v) = overrides.disk_frozen {
+                gcfg.disk_frozen_pct = v;
+            }
+            if let Some(v) = overrides.disk_alert {
+                gcfg.disk_alert_pct = v;
+            }
+            if let Some(v) = overrides.sample_max_age {
+                gcfg.sample_max_age_secs = v;
+            }
+            match cmd {
+                Some(cli::LoadCmd::Sample) => scheduler::loadwatch::face_sample(&gcfg)?,
+                Some(cli::LoadCmd::SampleRemote { host: remote }) => {
+                    let cfg = cli_config(cli.config.clone())?;
+                    scheduler::loadwatch::face_sample_remote(&cfg, remote)?;
+                }
+                None => {
+                    // "show" is the explicit table form, anything else is a
+                    // single-host view (same rule the legacy parser used).
+                    let host = host.as_deref().filter(|h| *h != "show");
+                    scheduler::loadwatch::face_load(host)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Event-plane progress panel under `status` (SQLite-backed, survives
+/// restarts): the 1d dispatch counters from the ledger.
+fn status_progress() -> Result<()> {
+    let c = ledger::open()?;
+    let rows = ledger::progress(&c, 1)?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    println!("\n--- 1d dispatch progress (ledger) ---");
+    println!(
+        "{:<20} {:>6} {:>8} {:>9} {:>8} {:>8} {:>7} {:>8}",
+        "seat", "fired", "done", "inflight", "stall", "partial", "review", "bounced"
+    );
+    for r in rows {
+        println!(
+            "{:<20} {:>6} {:>8} {:>9} {:>8} {:>8} {:>7} {:>8}",
+            r.seat, r.fired, r.completed, r.inflight, r.stalled, r.partial, r.review,
+            r.review_failed
+        );
+    }
+    Ok(())
+}
+
+/// seat stop|disable: kill session+processes (stop) and write a gate no
+/// auto-start path may bypass (falcon incident 2026-11-26).
+fn seat_stop(c: &Connection, name: &str, hard: bool) -> Result<()> {
+    if hard {
+        // Layer 1: session
+        let _ = std::process::Command::new("tmux")
+            .args(["kill-session", "-t", name])
+            .output();
+        // Layer 2: processes living in the seat workdir
+        let _ = std::process::Command::new("pkill")
+            .args(["-f", &format!("workspaces/{name}")])
+            .output();
+    }
+    // Layer 3: gate
+    ledger::set_gate(c, name, true, "user")?;
+    println!(
+        "{name}: {} + gate=disabled",
+        if hard {
+            "session+procs killed"
+        } else {
+            "gate only"
+        }
+    );
+    Ok(())
+}
+
+fn seat_enable(c: &Connection, name: &str) -> Result<()> {
+    ledger::set_gate(c, name, false, "user")?;
+    println!("{name}: gate cleared (idle)");
+    Ok(())
+}
+
+fn seat_list(c: &Connection) -> Result<()> {
+    let mut st = c.prepare("SELECT seat, status, stopped_by, executor FROM seats ORDER BY seat")?;
+    let rows = st.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, String>(3)?,
+        ))
+    })?;
+    for r in rows {
+        let (seat, status, by, executor) = r?;
+        let gate = if status == "disabled" { " [GATED]" } else { "" };
+        println!(
+            "{seat:20} {status}{gate}{} exec={executor}",
+            by.map(|b| format!(" by={b}")).unwrap_or_default()
+        );
+    }
+    Ok(())
+}
+
+/// Explicit environment registration (FLEETD-EXECUTOR-001). Default tmux;
+/// auto-discovery never sets anything but tmux.
+fn seat_register(c: &Connection, name: &str, executor: Option<&str>) -> Result<()> {
+    let executor = executor.unwrap_or("tmux");
+    ledger::set_executor(c, name, executor)?;
+    println!("{name}: registered executor={executor}");
+    Ok(())
+}
+
+fn seat_gate_check(c: &Connection, name: &str) -> Result<()> {
+    println!(
+        "{}",
+        if ledger::is_disabled(c, name)? {
+            "DISABLED"
+        } else {
+            "ALLOWED"
+        }
+    );
+    Ok(())
+}
+
+/// D-15 (2026-11-29 user order: the bootstrapped session was never told to
+/// use fleet): the ONE command that creates a fleet-native seat —
+///   1. tmux session rooted at <workdir>/<name>
+///   2. `claude mcp add fleetd` inside the seat (the agent gets queue
+///      heartbeat/done/status tools natively)
+///   3. claude interactive start (bypassPermissions)
+///   4. first-message injection: seat contract + KB quick sheet
+fn seat_bootstrap(c: &Connection, name: &str, workdir: Option<&str>) -> Result<()> {
+    let workdir = workdir.unwrap_or("/home/cui/workspaces");
+    let seat_dir = format!("{workdir}/{name}");
+    std::fs::create_dir_all(&seat_dir).with_context(|| format!("create seat dir {seat_dir}"))?;
+    let self_exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("fleetd"));
+    let self_exe = self_exe.to_string_lossy().to_string();
+    if ledger::is_disabled(c, name)? {
+        anyhow::bail!("{name} is GATED — fleetd seat enable {name} first");
+    }
+    // 1. tmux session rooted in the seat dir, claude inside.
+    //    The MCP registration runs first inside the same shell.
+    let inner = format!(
+        "claude mcp add fleetd -- {self_exe} mcp; exec claude --dangerously-skip-permissions --permission-mode bypassPermissions"
+    );
+    let created = std::process::Command::new("tmux")
+        .args([
+            "new-session",
+            "-d",
+            "-s",
+            name,
+            "-c",
+            &seat_dir,
+            "bash",
+            "-lc",
+            &inner,
+        ])
+        .output()
+        .context("tmux new-session")?;
+    if !created.status.success() {
+        anyhow::bail!(
+            "tmux new-session failed: {}",
+            String::from_utf8_lossy(&created.stderr)
+        );
+    }
+    // SEATKB-001: first-message injection — the seat's KB quick sheet (pit
+    // list, key commands) lands as the very first prompt text, so the fresh
+    // session starts with everything the seat already learned. Best effort:
+    // no KB yet = nothing injected.
+    {
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+        let kb = store::kb::read_kb(name).unwrap_or_default();
+        if !kb.is_empty() {
+            let buf = std::process::Command::new("tmux")
+                .args(["load-buffer", "-b", "fleetd-bootstrap", "-"])
+                .stdin(std::process::Stdio::piped())
+                .spawn();
+            if let Ok(mut child) = buf {
+                use std::io::Write as _;
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(kb.as_bytes());
+                }
+                let _ = child.wait();
+                let _ = std::process::Command::new("tmux")
+                    .args(["paste-buffer", "-b", "fleetd-bootstrap", "-t", name, "-p"])
+                    .output();
+                let _ = std::process::Command::new("tmux")
+                    .args(["send-keys", "-t", name, "Enter"])
+                    .output();
+            }
+        }
+    }
+    // 2. ledger row so presence/dispatch see it.
+    c.execute(
+        "INSERT OR IGNORE INTO seats (seat, status, executor) VALUES (?1, 'idle', 'tmux')",
+        rusqlite::params![name],
+    )?;
+    println!(
+        "{name} | BOOTSTRAPPED dir={seat_dir} mcp=fleetd (native tools: queue heartbeat/done/status)"
+    );
+    Ok(())
+}
+
+/// Paste a task into a live seat (KB sheet rides in front), verify it is
+/// visible in the pane, then Enter (CLI-002 callback rides along).
+fn seat_fire(c: &Connection, name: &str, task: &str, callback: Option<&str>) -> Result<()> {
+    if ledger::is_disabled(c, name)? {
+        anyhow::bail!("{name} is GATED — fleetd seat enable {name} first");
+    }
+    // Liveness via the typed libtmux probe (LIBTMUX-PROD-001); best-effort
+    // false keeps the old shell-out behavior (missing tmux = NO_SESSION).
+    let has = fleetd_core::executor::tmux_session_alive(None, name).unwrap_or(false);
+    if !has {
+        anyhow::bail!("{name}: NO_SESSION");
+    }
+    // SEATKB-001: the seat's KB quick sheet rides in front of the task
+    // text — a new session reads the pit list before touching anything.
+    // Missing KB = silent skip.
+    let kb = store::kb::read_kb(name).unwrap_or_default();
+    let text = format!(
+        "{kb}\n执行 {task} (dispatch {})",
+        chrono::Local::now().format("%Y-%m-%d")
+    );
+    let mut paste = std::process::Command::new("tmux")
+        .args(["load-buffer", "-b", "fleetd-fire", "-"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = paste.stdin.take() {
+        use std::io::Write;
+        stdin.write_all(text.as_bytes())?;
+    }
+    let _ = paste.wait();
+    let _ = std::process::Command::new("tmux")
+        .args(["paste-buffer", "-b", "fleetd-fire", "-t", name, "-p"])
+        .output()?;
+    // delivery check: task path visible in the pane (reads ride the typed
+    // face, the paste/send-keys writes stay CLI; a dead pane = empty capture)
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let body = fleetd_core::executor::tmux_pane_capture(None, name, Some(30)).unwrap_or_default();
+    let delivered = body.contains(task);
+    // fold retry (composer fold hides long text)
+    if body.contains("paste again to expand") {
+        let _ = std::process::Command::new("tmux")
+            .args(["paste-buffer", "-b", "fleetd-fire", "-t", name, "-p"])
+            .output()?;
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    ledger::record_dispatch(c, name, task, None)?;
+    if let Some(url) = callback {
+        let r = scheduler::callback::register(name, url, "seat fire", Some(task))?;
+        println!("CALLBACK {name} -> {} (fires once on the seat's next stop)", r.url);
+    }
+    // composer submit: the paste lands as text; Enter commits it
+    let _ = std::process::Command::new("tmux")
+        .args(["send-keys", "-t", name, "Enter"])
+        .output()?;
+    println!(
+        "{name} | {}",
+        if delivered {
+            "DELIVERED"
+        } else {
+            "PASTED (verify fold)"
+        }
+    );
+    Ok(())
+}
+
+/// Reliable message send (FLEETD-RELIABILITY-001 R1): paste → verify
+/// composer → Enter → verify accepted (spinner OR queued message), retry
+/// once on silent failure.
+fn seat_send(name: &str, msg: &str) -> Result<()> {
+    tmux_paste(name, msg)?;
+    // verify the text landed in the composer
+    let mut landed = false;
+    for _ in 0..3 {
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        let probe = tmux_capture(name, 3)?;
+        if probe.contains(&msg[..msg.len().min(30)]) {
+            landed = true;
+            break;
+        }
+    }
+    if !landed {
+        println!("{name} | SEND-FAILED (composer never showed text)");
+        return Ok(());
+    }
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let _ = std::process::Command::new("tmux")
+        .args(["send-keys", "-t", name, "Enter"])
+        .output()?;
+    // verify accepted: spinner (running) OR queued message notice
+    let mut accepted = false;
+    for _ in 0..6 {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let probe = tmux_capture(name, 6)?;
+        let running = probe.contains("✢")
+            || probe.contains("✻")
+            || probe.contains("✶")
+            || probe.contains("esc to interrupt");
+        let queued = probe.contains("Press up to edit queued messages")
+            || probe.contains("ctrl+x ctrl+s to send now");
+        if running || queued {
+            accepted = true;
+            break;
+        }
+    }
+    println!(
+        "{name} | {}",
+        if accepted { "SENT" } else { "SENT-UNVERIFIED" }
+    );
+    Ok(())
+}
+
+/// Review backlog table (stale watchdog rows first-class): STALE>24h /
+/// USER-VERIFY / ESCALATED flags, per-seat dirty count, base->head.
+fn review_list_face(c: &Connection) -> Result<()> {
+    // Stale watchdog: reviews waiting >24h raise one review_stale event
+    // each; never auto-passed.
+    let stale = ledger::review_stale_alerts(c)?;
+    let rows = ledger::review_list(c)?;
+    if rows.is_empty() {
+        println!("no dispatches awaiting review");
+        return Ok(());
+    }
+    println!(
+        "{:<5} {:<14} {:<14} {:<12} {:>3} {:>7}  {}",
+        "id", "seat", "state", "acc", "rej", "age", "tag"
+    );
+    for r in &rows {
+        let anchor = r.finished_at.unwrap_or(r.fired_at);
+        let age_h = (now().saturating_sub(anchor as u64)) / 3600;
+        let age = format!("{}h", age_h);
+        let tag_first = r.tag.lines().next().unwrap_or("");
+        let tag_short: String = tag_first.chars().take(60).collect();
+        // Workspace truth for the checker: uncommitted changes in the
+        // seat's repo (best effort, "-" off-host).
+        let dirty = seat_dirty_count(&r.seat)
+            .map(|d| d.to_string())
+            .unwrap_or_else(|| "-".into());
+        let mut flags = Vec::new();
+        if stale.contains(&r.id) {
+            flags.push("STALE>24h");
+        }
+        if r.acceptance.as_deref() == Some("user-verify") {
+            flags.push("USER-VERIFY");
+        }
+        if r.reject_count >= 2 {
+            flags.push("ESCALATED");
+        }
+        println!(
+            "{:<5} {:<14} {:<14} {:<12} {:>3} {:>7}  {}{}",
+            r.id,
+            r.seat,
+            r.state,
+            r.acceptance.as_deref().unwrap_or("adversarial"),
+            r.reject_count,
+            age,
+            tag_short,
+            if flags.is_empty() {
+                format!("  dirty={dirty}")
+            } else {
+                format!("  dirty={dirty} [{}]", flags.join(","))
+            },
+        );
+        if let Some(base) = &r.baseline_head {
+            println!(
+                "      base {} -> head {}{}",
+                base,
+                r.head_at_finish.as_deref().unwrap_or("-"),
+                r.review_note
+                    .as_deref()
+                    .map(|n| format!("  note: {n}"))
+                    .unwrap_or_default()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn review_pass_face(c: &Connection, id: i64, evidence: &str) -> Result<()> {
+    ledger::review_pass(c, id, evidence)?;
+    println!("dispatch {id}: done (evidence: {evidence})");
+    Ok(())
+}
+
+fn review_fail_face(c: &Connection, id: i64, reason: &str) -> Result<()> {
+    let escalated = ledger::review_fail(c, id, reason)?;
+    println!("dispatch {id}: bounced back to the seat (reason recorded)");
+    if escalated {
+        println!("ESCALATED: {id} rejected >=2 times — orchestrator must intervene");
+    }
+    Ok(())
+}
+
+/// The checker seat face (GATE-002): one idempotent pass over the review
+/// backlog, or one dispatch by id. Verdicts print one line each; the exit
+/// code is about the checker, never about the work it judged.
+fn review_auto_face(c: &Connection, only: Option<i64>) -> Result<()> {
+    let opts = scheduler::review_check::Options::from_env();
+    let tick = scheduler::review_check::auto_tick(c, only, &opts)?;
+    if tick.busy {
+        println!("review auto: another checker tick is running; nothing done");
+        return Ok(());
+    }
+    for o in &tick.outcomes {
+        match &o.log {
+            Some(log) => println!(
+                "dispatch {} ({}): {} — {} [{}]",
+                o.id,
+                o.seat,
+                o.verdict.as_str(),
+                o.detail,
+                log.display()
+            ),
+            None => println!(
+                "dispatch {} ({}): {} — {}",
+                o.id,
+                o.seat,
+                o.verdict.as_str(),
+                o.detail
+            ),
+        }
+    }
+    if let Some(id) = only {
+        if tick.outcomes.is_empty() {
+            println!("dispatch {id}: not in the review state; nothing to check");
+        }
+    }
+    let (p, f, s, d) = tick.counts();
+    println!("review auto: {p} passed, {f} failed, {s} skipped, {d} deferred");
     Ok(())
 }
 

@@ -13,7 +13,6 @@
 //! (pure); this module owns tmux/file IO and routing.
 
 use crate::headless::RUN_DIR;
-use crate::presence;
 use fleetd_core::attach as core_attach;
 use std::path::PathBuf;
 use store::ledger::home_dir;
