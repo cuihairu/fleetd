@@ -1,0 +1,6 @@
+run 47194808057 (workflow_dispatch, main @ 6a47a53)
+✓ linux-gnu in 4m28s
+  ✓ i18n gate / Build fleetd + tray (native gnu) / Test (linux runner)
+nightly assets after run:
+  fleetd-linux-gnu.tar.gz, SHA256SUMS-linux.txt, fleetd.exe, tray.exe
+real-channel install: fleetd 0.1.0+g6a47a53 (+ fleetd-tray), sha verified
