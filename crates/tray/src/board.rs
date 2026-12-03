@@ -238,14 +238,14 @@ pub struct SeatView {
     pub task: Option<String>,
 }
 
-/// Worst-first order (dead, stale, degraded, healthy), then by name — the
-/// same order the health face sorts by, re-applied here so the menu's shape
-/// does not depend on the wire order.
+/// Worst-first order (HEALTH-VOCAB-001 words: dead, stuck, busy, idle),
+/// then by name — the same order the health face sorts by, re-applied here
+/// so the menu's shape does not depend on the wire order.
 fn level_rank(level: &str) -> u8 {
     match level {
         "dead" => 0,
-        "stale" => 1,
-        "degraded" => 2,
+        "stuck" => 1,
+        "busy" => 2,
         _ => 3,
     }
 }
@@ -282,7 +282,7 @@ pub fn seat_views(json: &str) -> Vec<SeatView> {
             views.push(SeatView {
                 seat,
                 host: s["host"].as_str().unwrap_or("-").to_string(),
-                level: s["level"].as_str().unwrap_or("healthy").to_string(),
+                level: s["level"].as_str().unwrap_or("idle").to_string(),
                 inflight: s["inflight"].as_u64().unwrap_or(0) as usize,
                 stuck_review: s["stuck_review"].as_i64().unwrap_or(0),
                 idle_min: s["idle_min"].as_i64(),
@@ -299,16 +299,17 @@ pub fn seat_views(json: &str) -> Vec<SeatView> {
     views
 }
 
-/// One seat's menu label (same fleet vocabulary as the status line):
+/// One seat's menu label (same fleet vocabulary as the status line, words
+/// from HEALTH-VOCAB-001):
 /// `✖ kode · 2 in flight · stuck 1 · idle 5m — j1 repo running 25%`. The mark carries
-/// the level: ● healthy, ▲ degraded, △ stale, ✖ dead.
+/// the level: ○ idle, ● busy, ▲ stuck, ✖ dead.
 #[cfg(any(target_os = "windows", test))]
 pub fn seat_label(v: &SeatView) -> String {
     let mark = match v.level.as_str() {
         "dead" => "✖",
-        "stale" => "△",
-        "degraded" => "▲",
-        _ => "●",
+        "stuck" => "▲",
+        "busy" => "●",
+        _ => "○",
     };
     let mut s = format!("{} {} · {}飞", mark, v.seat, v.inflight);
     if v.stuck_review > 0 {
@@ -552,13 +553,13 @@ mod tests {
         let json = r#"{
             "self_host": "coding",
             "seats": [
-                {"seat":"kode","host":"coding","level":"healthy","inflight":1,
+                {"seat":"kode","host":"coding","level":"busy","inflight":1,
                  "stuck_review":0,"idle_min":0,"state":"busy",
                  "task":{"id":"j1","repo":"fleetd","status":"running","progress":25,
                          "eta_seconds":900,"heartbeat_age_secs":5}},
                 {"seat":"falcon","host":"-","level":"dead","inflight":0,
                  "stuck_review":0,"idle_min":null,"state":null},
-                {"seat":"rillane","host":"coding","level":"stale","inflight":0,
+                {"seat":"rillane","host":"coding","level":"stuck","inflight":0,
                  "stuck_review":2,"idle_min":42,"state":"idle"}
             ],
             "alerts": [], "generated_at": 1
@@ -589,7 +590,7 @@ mod tests {
         let base = SeatView {
             seat: "kode".into(),
             host: "coding".into(),
-            level: "healthy".into(),
+            level: "busy".into(),
             inflight: 2,
             stuck_review: 0,
             idle_min: Some(0),
@@ -604,7 +605,7 @@ mod tests {
         assert!(s.contains("j1 fleetd running 25%"), "{s}");
         let stuck = SeatView {
             stuck_review: 1,
-            level: "degraded".into(),
+            level: "stuck".into(),
             idle_min: None,
             state: Some("active".into()),
             ..base.clone()
@@ -622,11 +623,11 @@ mod tests {
             ..base.clone()
         };
         assert!(seat_label(&dead).starts_with("✖ kode"));
-        let stale = SeatView {
-            level: "stale".into(),
+        let idle = SeatView {
+            level: "idle".into(),
             ..base.clone()
         };
-        assert!(seat_label(&stale).starts_with("△ kode"));
+        assert!(seat_label(&idle).starts_with("○ kode"));
     }
 
     #[test]

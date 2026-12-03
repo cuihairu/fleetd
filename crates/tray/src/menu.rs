@@ -152,7 +152,7 @@ mod tests {
             crate::board::SeatView {
                 seat: "kode".into(),
                 host: "coding".into(),
-                level: "healthy".into(),
+                level: "busy".into(),
                 inflight: 1,
                 stuck_review: 0,
                 idle_min: Some(0),
@@ -205,7 +205,7 @@ mod tests {
             .map(|i| crate::board::SeatView {
                 seat: format!("s{i}"),
                 host: "-".into(),
-                level: "healthy".into(),
+                level: "idle".into(),
                 inflight: 0,
                 stuck_review: 0,
                 idle_min: None,

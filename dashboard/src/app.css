@@ -100,15 +100,15 @@ tr:hover td { background: #1a212b; }
 
 .back { color: var(--accent); cursor: pointer; font: inherit; background: none; border: none; padding: 0; margin-bottom: 8px; }
 
-/* Health page (TRAY-HEALTH-001): four level colors plus the alarm banner.
-   dead reads as the same red as a red gate, so a bad seat and a red gate
-   share one visual language on the page. */
-.badge.lv.healthy { color: var(--ok); border-color: var(--ok); }
-.badge.lv.degraded { color: var(--warn); border-color: var(--warn); }
-.badge.lv.stale { color: var(--dim); border-color: var(--dim); }
+/* Health page (TRAY-HEALTH-001). Seat words are the HEALTH-VOCAB-001
+   lexicon (idle/busy/stuck/dead, no sixth word); dead reads as the same red
+   as a red gate, so a bad seat and a red gate share one language on the page. */
+.badge.lv.idle { color: var(--dim); border-color: var(--dim); }
+.badge.lv.busy { color: var(--ok); border-color: var(--ok); }
+.badge.lv.stuck { color: var(--warn); border-color: var(--warn); }
 .badge.lv.dead { color: var(--bad); border-color: var(--bad); }
 .card.lv-dead { border-color: var(--bad); }
-.card.lv-stale { opacity: 0.8; }
+.card.lv-stuck { border-color: var(--warn); }
 .why { color: var(--dim); font-size: 11px; margin-top: 4px; }
 .banners { display: flex; flex-direction: column; gap: 6px; }
 .banner { border: 1px solid var(--edge); border-radius: 6px; padding: 6px 10px; font-size: 12px; background: var(--panel); }

@@ -205,12 +205,13 @@ function HostOverview({ onPick }) {
 }
 
 // Health page (TRAY-HEALTH-001): the /v1/health face read-only. Worst seats
-// first is the API's own sort; the banner lifts dead/stale seats, stuck
-// reviews and red gates to the top of the page.
+// first is the API's own sort; the banner lifts dead/stuck seats, stuck
+// reviews and red gates to the top of the page. Seat words are the
+// HEALTH-VOCAB-001 lexicon: idle/busy/stuck/dead.
 function HealthBanner({ alerts, seats }) {
   const gateRed = (seats || []).filter((s) => s.load_gate === 'paused' || s.load_gate === 'frozen');
   const rows = [
-    ...(alerts || []).map((a) => ({ key: `${a.kind}:${a.seat}`, text: a.message, sev: a.kind === 'seat.stale' ? 'warn' : 'bad' })),
+    ...(alerts || []).map((a) => ({ key: `${a.kind}:${a.seat}`, text: a.message, sev: a.kind === 'seat.idle.blocked' ? 'warn' : 'bad' })),
     ...gateRed.map((s) => ({ key: `gate:${s.seat}`, text: `seat ${s.seat} gate red: ${s.load_gate}`, sev: 'bad' })),
   ];
   if (!rows.length) return null;

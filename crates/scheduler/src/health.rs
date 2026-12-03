@@ -2,22 +2,26 @@
 //! the flagship already holds — presence (session alive, idle, blocked
 //! todos), the global queue (in-flight per seat), the adversarial-review
 //! backlog, host load gates and the seat-local working queue (progress,
-//! eta heartbeat) — into four levels:
+//! eta heartbeat) — into the HEALTH-VOCAB-001 word list (2026-12-03 user
+//! order: exactly ALIVE/IDLE/BUSY/STUCK/DEAD, no sixth word):
 //!
-//! - `dead`: the seat's session is gone (pane dead / no transcript, the
-//!   same ground truth the dead-seat sweep acts on);
-//! - `stale`: the seat went silent — presence stopped reconciling for it,
-//!   or it holds a task whose heartbeat passed 2x eta (its data can no
-//!   longer be trusted, and the queue tick will reclaim that task);
-//! - `degraded`: alive and working, but with a wart: a review backlog, an
-//!   open blocked todo, an idle session still holding a task, or its host
-//!   behind a load gate;
-//! - `healthy`: everything read fine.
+//! - ALIVE is the precondition layer, never a level — it rides along as
+//!   the `session_alive` field;
+//! - `idle`: ALIVE, no work in hand (a note may say why the fleet's view
+//!   is old or the host gate is red; idle alone is never an alert — idle
+//!   plus blocked todos is the dispatchable one);
+//! - `busy`: ALIVE, work in hand, nothing parked;
+//! - `stuck`: ALIVE but the work is not moving — a held task's heartbeat
+//!   past 2x eta (the queue tick will reclaim it), a review row parked
+//!   past 24h, a held task idle past the held-idle horizon, or presence
+//!   silent while a task is in hand;
+//! - `dead`: the session is gone (the same ground truth the dead-seat
+//!   sweep acts on — task in hand, session absent).
 //!
-//! Precedence is dead > stale > degraded > healthy; `reasons` carries the
-//! human-readable why for every non-healthy level. The read faces
-//! (/v1/health, the tray socket `health` command) share one builder here so
-//! the web board and the tray can never disagree.
+//! Precedence is dead > stuck > busy > idle; `reasons` carries the
+//! human-readable why. The read faces (/v1/health, the tray socket
+//! `health` command) share one builder here so the web board and the tray
+//! can never disagree.
 
 use serde::Serialize;
 use store::loadsample;
@@ -36,21 +40,27 @@ pub const IDLE_WHILE_HELD_MIN: i64 = 30;
 /// horizon the review-stale reclaim acts at, minus its own margin).
 pub const REVIEW_STUCK_SECS: i64 = 24 * 3600;
 
+/// One seat's health word (HEALTH-VOCAB-001, 2026-12-03 user order — the
+/// five-word lexicon ALIVE/IDLE/BUSY/STUCK/DEAD, no sixth word ever):
+/// ALIVE is the precondition layer (carried as `session_alive`, never a
+/// level); IDLE/BUSY/STUCK are the three states under it; DEAD stands
+/// alone. These four render in /v1/health, the board's Health tab and the
+/// tray's seat menu — all three faces speak the same four words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
-    Healthy,
-    Degraded,
-    Stale,
+    Idle,
+    Busy,
+    Stuck,
     Dead,
 }
 
 impl Level {
     pub fn as_str(self) -> &'static str {
         match self {
-            Level::Healthy => "healthy",
-            Level::Degraded => "degraded",
-            Level::Stale => "stale",
+            Level::Idle => "idle",
+            Level::Busy => "busy",
+            Level::Stuck => "stuck",
             Level::Dead => "dead",
         }
     }
@@ -59,9 +69,9 @@ impl Level {
     fn rank(self) -> u8 {
         match self {
             Level::Dead => 0,
-            Level::Stale => 1,
-            Level::Degraded => 2,
-            Level::Healthy => 3,
+            Level::Stuck => 1,
+            Level::Busy => 2,
+            Level::Idle => 3,
         }
     }
 }
@@ -120,8 +130,10 @@ pub struct TaskProgress {
     pub heartbeat_age_secs: i64,
 }
 
-/// One top-of-page alert (H2 banner): dead/stale seats, overdue task
-/// heartbeats, review rows stuck past the gate horizon.
+/// One top-of-page alert (H2 banner): dead seats, stuck seats, review rows
+/// parked past the gate horizon, and idle seats with actionable work
+/// (HEALTH-VOCAB-001 告警规则: only idle plus a blocked todo is a dispatch
+/// alert — idle alone never is).
 #[derive(Debug, Clone, Serialize)]
 pub struct Alert {
     pub kind: String,
@@ -131,10 +143,15 @@ pub struct Alert {
 
 /// The pure classifier. Every rule reads exactly the inputs it names, so a
 /// new signal joins by extending `HealthInputs` — never by re-reading the
-/// ledger inside this function.
+/// ledger inside this function. Word mapping is fixed by HEALTH-VOCAB-001:
+/// DEAD is the session gone; STUCK is alive but the work is not moving;
+/// BUSY/IDLE are the alive states (in flight / not); the host gate stays a
+/// reason note, never a seat word.
 pub fn classify(i: &HealthInputs) -> (Level, Vec<String>) {
     let mut reasons = Vec::new();
-    // dead: presence ground truth says the session is gone.
+    // dead: presence ground truth says the session is gone (HEALTH-VOCAB-001
+    // maps this straight onto the reclaim_dead_seats condition: task in
+    // hand and session absent — the reclaim face acts on exactly that).
     if i.session_alive == Some(false) {
         reasons.push(format!(
             "session {}",
@@ -142,31 +159,42 @@ pub fn classify(i: &HealthInputs) -> (Level, Vec<String>) {
         ));
         return (Level::Dead, reasons);
     }
-    // stale: silence — presence stopped reconciling, or a held task's
-    // heartbeat passed its 2x eta horizon.
-    if matches!(i.presence_age_secs, Some(age) if age > PRESENCE_STALE_SECS) {
-        reasons.push(format!(
-            "presence silent {}m",
-            i.presence_age_secs.unwrap_or(0) / 60
-        ));
-    }
+    // stuck: alive, but the work is not moving — a held task's heartbeat
+    // past its 2x eta horizon, a review row parked past the horizon, a
+    // held task idle past the held-idle horizon, or presence gone silent
+    // while a task is in hand.
     if i.task_overdue {
         reasons.push("task heartbeat > 2x eta".into());
     }
-    if !reasons.is_empty() {
-        return (Level::Stale, reasons);
-    }
-    // degraded: alive, but with a wart worth seeing at a glance.
     if i.stuck_review > 0 {
         reasons.push(format!("{} stuck in review", i.stuck_review));
-    }
-    if i.blocked > 0 {
-        reasons.push(format!("{} blocked todos", i.blocked));
     }
     if i.inflight > 0 && matches!(i.idle_min, Some(m) if m > IDLE_WHILE_HELD_MIN) {
         reasons.push(format!(
             "idle {}m while holding a task",
             i.idle_min.unwrap_or(0)
+        ));
+    }
+    if held(i) && matches!(i.presence_age_secs, Some(age) if age > PRESENCE_STALE_SECS) {
+        reasons.push(format!(
+            "presence silent {}m",
+            i.presence_age_secs.unwrap_or(0) / 60
+        ));
+    }
+    if !reasons.is_empty() {
+        return (Level::Stuck, reasons);
+    }
+    // busy: alive with work in hand and nothing stuck.
+    if i.inflight > 0 || i.stuck_review > 0 {
+        return (Level::Busy, reasons);
+    }
+    // idle: alive, no work. Not an alert by itself — notes ride along when
+    // the fleet's view of this seat is old or the host gate is red (the
+    // gate is a machine fact; the seat word never says gate).
+    if matches!(i.presence_age_secs, Some(age) if age > PRESENCE_STALE_SECS) {
+        reasons.push(format!(
+            "presence silent {}m",
+            i.presence_age_secs.unwrap_or(0) / 60
         ));
     }
     if matches!(i.load_gate.as_deref(), Some("paused") | Some("frozen")) {
@@ -175,11 +203,16 @@ pub fn classify(i: &HealthInputs) -> (Level, Vec<String>) {
             i.load_gate.as_deref().unwrap_or("?")
         ));
     }
-    if reasons.is_empty() {
-        (Level::Healthy, reasons)
-    } else {
-        (Level::Degraded, reasons)
+    if i.blocked > 0 {
+        reasons.push(format!("{} blocked todos", i.blocked));
     }
+    (Level::Idle, reasons)
+}
+
+/// Does this seat hold work? The stuck/held split and the busy rule both
+/// ask this — one definition, no drift.
+fn held(i: &HealthInputs) -> bool {
+    i.inflight > 0 || i.stuck_review > 0
 }
 
 /// Gather every seat this serve knows and classify each. `self_host` names
@@ -224,9 +257,6 @@ pub fn health_rows(
             .or_default()
             .push(r);
     }
-    let review: std::collections::HashMap<String, i64> = store::ledger::review_counts_by_seat(c)?
-        .into_iter()
-        .collect();
     // Host load gates (latest sample per host).
     let gates: std::collections::HashMap<String, String> = loadsample::table(c)?
         .into_iter()
@@ -263,6 +293,15 @@ pub fn health_rows(
         for row in rows {
             review_stuck.push(row?);
         }
+    }
+    // The seat's STUCK word reads the same truth the alert does: only a
+    // review parked past the horizon counts (a fresh review is work in
+    // hand = BUSY, not stuck). The dispatches table's review counters are a
+    // different ledger and do not speak for the queue here.
+    let mut stuck_by_seat: std::collections::HashMap<String, i64> =
+        std::collections::HashMap::new();
+    for (_, seat) in &review_stuck {
+        *stuck_by_seat.entry(seat.clone()).or_insert(0) += 1;
     }
 
     let mut seats: Vec<SeatHealth> = Vec::new();
@@ -337,7 +376,7 @@ pub fn health_rows(
             Some(now - updated),
             *blocked,
             *open,
-            review.get(seat).copied().unwrap_or(0),
+            stuck_by_seat.get(seat).copied().unwrap_or(0),
             gates.get(self_host).cloned(),
             &queue_rows,
             progress.get(seat).copied(),
@@ -360,7 +399,7 @@ pub fn health_rows(
             None,
             0,
             0,
-            review.get(seat).copied().unwrap_or(0),
+            stuck_by_seat.get(seat).copied().unwrap_or(0),
             None,
             queue_rows,
             progress.get(seat).copied(),
@@ -375,7 +414,8 @@ pub fn health_rows(
             .then_with(|| a.seat.cmp(&b.seat))
     });
 
-    // Alerts: worst seats first, then the money rows (overdue, gate red).
+    // Alerts: worst seats first, then the money rows (stuck work, red
+    // gates, dispatchable idle).
     let mut alerts = Vec::new();
     for s in &seats {
         match s.level {
@@ -384,12 +424,26 @@ pub fn health_rows(
                 seat: s.seat.clone(),
                 message: format!("seat {} is dead ({})", s.seat, s.reasons.join("; ")),
             }),
-            Level::Stale => alerts.push(Alert {
-                kind: "seat.stale".into(),
+            Level::Stuck => alerts.push(Alert {
+                kind: "seat.stuck".into(),
                 seat: s.seat.clone(),
-                message: format!("seat {} went silent ({})", s.seat, s.reasons.join("; ")),
+                message: format!("seat {} is stuck ({})", s.seat, s.reasons.join("; ")),
             }),
             _ => {}
+        }
+    }
+    // HEALTH-VOCAB-001 告警规则: idle alone is never an alert — idle plus
+    // actionable (blocked) todos is the dispatchable one.
+    for s in &seats {
+        if s.level == Level::Idle && s.blocked > 0 {
+            alerts.push(Alert {
+                kind: "seat.idle.blocked".into(),
+                seat: s.seat.clone(),
+                message: format!(
+                    "seat {} idle with {} blocked todos — dispatchable",
+                    s.seat, s.blocked
+                ),
+            });
         }
     }
     for (id, seat) in &review_stuck {
@@ -478,22 +532,29 @@ mod tests {
     fn inputs() -> HealthInputs {
         HealthInputs {
             session_alive: Some(true),
-            presence_state: Some("busy".into()),
+            presence_state: Some("active".into()),
             idle_min: Some(0),
             presence_age_secs: Some(10),
             inflight: 0,
             stuck_review: 0,
             blocked: 0,
             task_overdue: false,
-            load_gate: Some("OPEN".into()),
+            load_gate: Some("open".into()),
         }
     }
 
     #[test]
-    fn healthy_when_everything_reads_fine() {
+    fn idle_when_alive_with_no_work() {
         let (level, reasons) = classify(&inputs());
-        assert_eq!(level, Level::Healthy);
+        assert_eq!(level, Level::Idle);
         assert!(reasons.is_empty());
+    }
+
+    #[test]
+    fn busy_when_alive_with_fresh_work() {
+        let mut i = inputs();
+        i.inflight = 1;
+        assert_eq!(classify(&i).0, Level::Busy);
     }
 
     #[test]
@@ -509,46 +570,72 @@ mod tests {
     }
 
     #[test]
-    fn stale_from_presence_silence_and_from_overdue_task() {
+    fn stuck_when_the_work_is_not_moving() {
+        // A held task's heartbeat past 2x eta.
         let mut i = inputs();
-        i.presence_age_secs = Some(PRESENCE_STALE_SECS + 60);
-        assert_eq!(classify(&i).0, Level::Stale);
-        let mut i = inputs();
+        i.inflight = 1;
         i.task_overdue = true;
         let (level, reasons) = classify(&i);
-        assert_eq!(level, Level::Stale);
+        assert_eq!(level, Level::Stuck);
         assert!(reasons.iter().any(|r| r.contains("2x eta")), "{reasons:?}");
-    }
-
-    #[test]
-    fn degraded_from_review_blocked_idle_and_gate() {
+        // A review row parked past the horizon.
         let mut i = inputs();
         i.stuck_review = 2;
-        assert_eq!(classify(&i).0, Level::Degraded);
-        let mut i = inputs();
-        i.blocked = 1;
-        assert_eq!(classify(&i).0, Level::Degraded);
+        assert_eq!(classify(&i).0, Level::Stuck);
+        // A held task idle past the held-idle horizon.
         let mut i = inputs();
         i.inflight = 1;
         i.idle_min = Some(IDLE_WHILE_HELD_MIN + 1);
-        assert_eq!(classify(&i).0, Level::Degraded);
+        assert_eq!(classify(&i).0, Level::Stuck);
+        // Presence silent while a task is in hand (can't confirm progress).
         let mut i = inputs();
-        i.load_gate = Some("paused".into());
-        assert_eq!(classify(&i).0, Level::Degraded);
-        let mut i = inputs();
-        i.load_gate = Some("frozen".into());
-        assert_eq!(classify(&i).0, Level::Degraded);
-        // open/slow and a fresh idle-while-held stay healthy.
+        i.inflight = 1;
+        i.presence_age_secs = Some(PRESENCE_STALE_SECS + 60);
+        assert_eq!(classify(&i).0, Level::Stuck);
+        // A fresh held task is busy, not stuck.
         let mut i = inputs();
         i.inflight = 1;
         i.idle_min = Some(5);
-        assert_eq!(classify(&i).0, Level::Healthy);
+        assert_eq!(classify(&i).0, Level::Busy);
+    }
+
+    #[test]
+    fn idle_notes_silence_gate_and_blocked_but_is_not_stuck() {
+        // Presence silence without a task: the fleet's view is old, but no
+        // work is stuck — idle with a note, per HEALTH-VOCAB-001 (only a
+        // held task makes silence a stuck case).
+        let mut i = inputs();
+        i.presence_age_secs = Some(PRESENCE_STALE_SECS + 60);
+        let (level, reasons) = classify(&i);
+        assert_eq!(level, Level::Idle);
+        assert!(
+            reasons.iter().any(|r| r.contains("presence silent")),
+            "{reasons:?}"
+        );
+        // A red host gate is a machine fact — a reason, never a seat word.
+        let mut i = inputs();
+        i.load_gate = Some("paused".into());
+        let (level, reasons) = classify(&i);
+        assert_eq!(level, Level::Idle);
+        assert!(
+            reasons.iter().any(|r| r.contains("gate paused")),
+            "{reasons:?}"
+        );
+        let mut i = inputs();
+        i.load_gate = Some("frozen".into());
+        assert_eq!(classify(&i).0, Level::Idle);
+        // Blocked todos ride along as a note (the idle.blocked alert reads
+        // them off the row, not off the level).
+        let mut i = inputs();
+        i.blocked = 1;
+        assert_eq!(classify(&i).0, Level::Idle);
+        // open/slow gates say nothing.
         let mut i = inputs();
         i.load_gate = Some("open".into());
-        assert_eq!(classify(&i).0, Level::Healthy);
+        assert!(classify(&i).1.is_empty());
         let mut i = inputs();
         i.load_gate = Some("slow".into());
-        assert_eq!(classify(&i).0, Level::Healthy);
+        assert!(classify(&i).1.is_empty());
     }
 
     #[test]
@@ -560,10 +647,10 @@ mod tests {
         i.idle_min = None;
         i.presence_age_secs = None;
         i.inflight = 1;
-        assert_eq!(classify(&i).0, Level::Healthy);
-        // But once its task goes overdue it reads stale.
+        assert_eq!(classify(&i).0, Level::Busy);
+        // But once its task goes overdue it reads stuck.
         i.task_overdue = true;
-        assert_eq!(classify(&i).0, Level::Stale);
+        assert_eq!(classify(&i).0, Level::Stuck);
     }
 
     fn db() -> rusqlite::Connection {
@@ -587,7 +674,8 @@ mod tests {
         let now = store::loadsample::now_secs();
         c.execute(
             "INSERT INTO presence (seat, state, last_output_ts, blocked_todos, open_todos, updated_at)
-             VALUES ('kode', 'active', ?1, 2, 5, ?2), ('falcon', 'dead', NULL, 0, 0, ?2)",
+             VALUES ('kode', 'active', ?1, 2, 5, ?2), ('falcon', 'dead', NULL, 0, 0, ?2),
+                     ('vega', 'idle', ?1, 3, 7, ?2)",
             rusqlite::params![now - 120, now],
         )
         .unwrap();
@@ -618,7 +706,8 @@ mod tests {
         let (rows, alerts) = health_rows(&c, "coding", now).unwrap();
         let kode = rows.iter().find(|r| r.seat == "kode").unwrap();
         assert_eq!(kode.host, "coding");
-        assert_eq!(kode.level, Level::Degraded, "blocked todos: {kode:?}");
+        // A review row parked past the horizon: stuck, whatever the rest.
+        assert_eq!(kode.level, Level::Stuck, "stuck review: {kode:?}");
         // j1 (delivered) + j3 (review): the review hold still counts as the
         // seat's in-flight work, same as /v1/fleet.
         assert_eq!(kode.inflight, 2);
@@ -632,20 +721,27 @@ mod tests {
 
         let rillane = rows.iter().find(|r| r.seat == "rillane").unwrap();
         assert_eq!(rillane.host, "-", "queue-only seat has no host fact");
-        assert_eq!(rillane.level, Level::Stale, "overdue mirror: {rillane:?}");
+        assert_eq!(rillane.level, Level::Stuck, "overdue mirror: {rillane:?}");
         assert_eq!(rillane.task.as_ref().unwrap().progress, 50);
 
-        // Worst first: dead/stale lead the array.
-        assert!(rows[0].level == Level::Dead || rows[0].level == Level::Stale);
+        // Worst first: dead/stuck lead the array.
+        assert!(rows[0].level == Level::Dead || rows[0].level == Level::Stuck);
         assert!(alerts
             .iter()
             .any(|a| a.kind == "seat.dead" && a.seat == "falcon"));
         assert!(alerts
             .iter()
-            .any(|a| a.kind == "seat.stale" && a.seat == "rillane"));
+            .any(|a| a.kind == "seat.stuck" && a.seat == "rillane"));
         assert!(alerts
             .iter()
             .any(|a| a.kind == "review.stuck" && a.seat == "kode"));
+        // vega: idle with blocked todos — the dispatchable alert
+        // (HEALTH-VOCAB-001: idle plus actionable todos).
+        let vega = rows.iter().find(|r| r.seat == "vega").unwrap();
+        assert_eq!(vega.level, Level::Idle);
+        assert!(alerts
+            .iter()
+            .any(|a| a.kind == "seat.idle.blocked" && a.seat == "vega"));
     }
 
     #[test]
