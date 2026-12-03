@@ -143,17 +143,23 @@ struct Beat {
 
 /// The JSON body of one heartbeat. `failed` is the launch that did not
 /// start last time (resent until a beat gets through); `ready` says whether
-/// this ship can start its agent at all.
+/// this ship can start its agent at all; `launched` lists dispatch ids the
+/// ship actually started (RELAY-PULL-ACK-001) so the flagship stops
+/// treating them as outstanding.
 fn beat_body(
     seat: &str,
     head: Option<String>,
     dirty: i64,
     ready: bool,
     failed: Option<&relay::LaunchFailure>,
+    launched: &[String],
 ) -> serde_json::Value {
     let mut body = json!({ "seat": seat, "head": head, "dirty": dirty, "ready": ready });
     if let Some(f) = failed {
         body["launch_failed"] = json!({ "id": f.id, "error": f.error });
+    }
+    if !launched.is_empty() {
+        body["launched"] = json!(launched);
     }
     body
 }
@@ -166,6 +172,7 @@ fn beat(
     workdir: &str,
     failed: Option<&relay::LaunchFailure>,
     ready: bool,
+    launched: &[String],
 ) -> Beat {
     let body = beat_body(
         &cfg.seat,
@@ -173,6 +180,7 @@ fn beat(
         count_dirty(workdir),
         ready,
         failed,
+        launched,
     );
     let unanswered = Beat {
         answered: false,
@@ -282,14 +290,24 @@ pub fn run_loop(cfg: AgentConfig, workdir: &str, permission_mode: &str) -> Resul
     let stdout = std::io::stdout();
     let mut lock = stdout.lock();
     let mut failed: Option<relay::LaunchFailure> = None;
+    // RELAY-PULL-ACK-001: dispatch ids started here and not yet acked —
+    // carried on every beat until one gets through, then cleared.
+    let mut launched_report: Vec<String> = Vec::new();
     loop {
         // Cheap every beat (PATH walk + one stat): a ship whose agent binary
         // went away holds its pull-dispatches instead of failing them one
         // per beat.
         let located = launch::locate("claude");
-        let beat = beat(&cfg, workdir, failed.as_ref(), located.is_some());
+        let beat = beat(
+            &cfg,
+            workdir,
+            failed.as_ref(),
+            located.is_some(),
+            &launched_report,
+        );
         if beat.answered {
             failed = None;
+            launched_report.clear();
         }
         match (beat.pull, located) {
             (Some(pull), Some(binary)) => {
@@ -302,20 +320,47 @@ pub fn run_loop(cfg: AgentConfig, workdir: &str, permission_mode: &str) -> Resul
                     pull.task_text.len()
                 );
                 let _ = lock.flush();
+                // Duplicate delivery guard (RELAY-PULL-ACK-001): the
+                // flagship re-hands a task whose response was lost; the
+                // run-dir marker proves this attempt already started here,
+                // so the re-handout is acked WITHOUT starting it again.
+                let marker = runs_dir.join(format!("{}.launched", safe_name(&pull.id)));
+                if marker.exists() {
+                    let _ = writeln!(
+                        lock,
+                        "[{}] dispatch {} already launched here — ack only, no relaunch",
+                        now(),
+                        pull.id
+                    );
+                    launched_report.push(pull.id.clone());
+                    let _ = lock.flush();
+                    std::thread::sleep(Duration::from_secs(cfg.interval_secs));
+                    continue;
+                }
+                // A task for repo X starts in X's workspace when the ship
+                // carries one; the agent's fixed workdir stays the fallback.
+                let ws = Path::new(&store::ledger::home_dir())
+                    .join("workspaces")
+                    .join(&pull.repo);
+                let effective_workdir: std::path::PathBuf =
+                    if !pull.repo.is_empty() && ws.is_dir() { ws } else { workdir.into() };
                 match launch_pull(
                     &runs_dir,
                     &pull,
-                    Path::new(workdir),
+                    &effective_workdir,
                     permission_mode,
                     &binary,
                 ) {
                     Ok((dir, started)) => {
+                        let _ = std::fs::write(&marker, now());
+                        launched_report.push(pull.id.clone());
                         let _ = writeln!(
                             lock,
-                            "[{}] launched: {} (run {})",
+                            "[{}] launched: {} (run {}, repo {})",
                             now(),
                             started.describe(),
-                            dir.display()
+                            dir.display(),
+                            effective_workdir.display()
                         );
                     }
                     Err(e) => {
@@ -398,11 +443,12 @@ mod tests {
             seat: "ship-a".into(),
             interval_secs: 30,
         };
-        let plain = beat_body(&cfg.seat, Some("abc".into()), 2, true, None);
+        let plain = beat_body(&cfg.seat, Some("abc".into()), 2, true, None, &[]);
         assert_eq!(plain["ready"], true);
         assert!(plain.get("launch_failed").is_none());
         assert_eq!(plain["seat"], "ship-a");
         assert_eq!(plain["dirty"], 2);
+        assert!(plain.get("launched").is_none(), "no ack field until there is one");
         let failing = beat_body(
             &cfg.seat,
             None,
@@ -412,10 +458,13 @@ mod tests {
                 id: "pull-1-2".into(),
                 error: "claude not found".into(),
             }),
+            &["pull-1-abc".into()],
         );
         assert_eq!(failing["ready"], false);
         assert_eq!(failing["launch_failed"]["id"], "pull-1-2");
         assert_eq!(failing["launch_failed"]["error"], "claude not found");
+        // RELAY-PULL-ACK-001: started ids ride every beat until acked.
+        assert_eq!(failing["launched"], serde_json::json!(["pull-1-abc"]));
     }
 
     #[test]

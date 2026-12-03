@@ -86,7 +86,7 @@ pub const META_SCHEMA_VERSION: &str = "schema_version";
 pub const META_SCHEMA_HISTORY: &str = "schema_history";
 
 /// Latest schema version this binary knows how to write and read.
-pub const SCHEMA_VERSION: i64 = 18;
+pub const SCHEMA_VERSION: i64 = 19;
 
 /// The ledger is newer than this binary — the refusal `migrate` gives an
 /// old build. Typed rather than a formatted string (MCP-SCHEMA-STALE) so a
@@ -500,6 +500,23 @@ fn m18_seat_queue(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// RELAY-PULL-ACK-001: pull dispatches carry their handout time so a
+/// response lost in transit (or a ship that died mid-exit) is reclaimed
+/// back to `pending-pull` instead of sitting at `dispatched` forever.
+/// NULL = not outstanding (never handed out, or handed out and launched).
+fn m19_tasks_dispatched_at(c: &Connection) -> Result<()> {
+    add_column_if_missing(c, "tasks", "dispatched_at INTEGER")?;
+    // Rows handed out before the stamp existed cannot age against a
+    // horizon they don't have — stamp them at migration time so they
+    // reclaim on the fleet's beats one horizon after the upgrade.
+    c.execute(
+        "UPDATE tasks SET dispatched_at = CAST(strftime('%s','now') AS INTEGER)
+         WHERE state = 'dispatched' AND dispatched_at IS NULL",
+        [],
+    )?;
+    Ok(())
+}
+
 /// JOB-PAYLOAD v9: the dispatches table carries the parsed env/data halves
 /// of the job payload trio as JSON (observability + machine consumption).
 /// NULL = the task book declared no trio (legacy shape).
@@ -633,6 +650,11 @@ static MIGRATIONS: &[Migration] = &[
         version: 18,
         description: "seat_queue: per-seat local working queue (pull state, progress, eta, heartbeat) for the health model (TRAY-HEALTH-001)",
         up: m18_seat_queue,
+    },
+    Migration {
+        version: 19,
+        description: "tasks: dispatched_at stamp so lost-response pull dispatches reclaim (RELAY-PULL-ACK-001)",
+        up: m19_tasks_dispatched_at,
     },
 ];
 
