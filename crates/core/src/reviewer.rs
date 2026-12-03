@@ -43,16 +43,46 @@ pub struct ReviewContext {
 }
 
 /// TestGate: run the repo's own test suite; green = pass.
-/// Command chosen by repo kind (cargo/go/vitest); runs with a hard timeout
-/// and only the exit code is judged (stdout is evidence, not the verdict).
+/// Command chosen by repo kind (cargo/go/vitest/make); runs with a hard
+/// timeout and only the exit code is judged (stdout is evidence, not the
+/// verdict). The repo lives under the workspaces root — `$HOME/workspaces`
+/// by default, overridable per instance (`with_root`, for tests) or via
+/// `FLEETD_WORKSPACES_ROOT` (so the default chain stays hermetic too).
 pub struct TestGate {
     pub timeout_secs: u64,
+    pub workspaces_root: std::path::PathBuf,
 }
 
 impl Default for TestGate {
     fn default() -> Self {
-        Self { timeout_secs: 600 }
+        Self {
+            timeout_secs: 600,
+            workspaces_root: default_workspaces_root(),
+        }
     }
+}
+
+impl TestGate {
+    /// A gate pointed at an explicit workspaces root (tests point this at
+    /// a scratch dir; production keeps the default).
+    pub fn with_root(root: impl Into<std::path::PathBuf>) -> Self {
+        Self {
+            timeout_secs: 600,
+            workspaces_root: root.into(),
+        }
+    }
+}
+
+/// The workspaces root the default gate resolves repos against:
+/// `FLEETD_WORKSPACES_ROOT` wins, else `$HOME/workspaces`.
+fn default_workspaces_root() -> std::path::PathBuf {
+    if let Ok(root) = std::env::var("FLEETD_WORKSPACES_ROOT") {
+        if !root.is_empty() {
+            return root.into();
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    std::path::Path::new(&home).join("workspaces")
 }
 
 impl Reviewer for TestGate {
@@ -65,7 +95,8 @@ impl Reviewer for TestGate {
     }
 
     fn review(&self, ctx: &ReviewContext) -> ReviewOutcome {
-        let repo_dir = format!("/home/cui/workspaces/{}", ctx.repo);
+        let repo_dir = self.workspaces_root.join(&ctx.repo);
+        let repo_dir = repo_dir.display().to_string();
         let test_cmd = detect_test_command(&repo_dir);
         let Some(cmd) = test_cmd else {
             return ReviewOutcome::Escalate {
@@ -115,7 +146,10 @@ impl Reviewer for HumanReviewer {
     }
 }
 
-/// Detect the repo's primary test command by its manifest.
+/// Detect the repo's primary test command by its manifest. A plain
+/// Makefile is the controlled-runner shape: `make test` is fast, offline
+/// and deterministic, which is exactly what hermetic gate tests (and
+/// Make-driven repos) want.
 fn detect_test_command(repo_dir: &str) -> Option<String> {
     let has = |f: &str| std::path::Path::new(repo_dir).join(f).exists();
     if has("Cargo.toml") {
@@ -124,6 +158,8 @@ fn detect_test_command(repo_dir: &str) -> Option<String> {
         Some("go test ./...".into())
     } else if has("package.json") {
         Some("npx vitest run --reporter=basic 2>/dev/null || npm test".into())
+    } else if has("Makefile") {
+        Some("make test".into())
     } else {
         None
     }
@@ -207,12 +243,80 @@ mod tests {
         assert!(matches!(out, ReviewOutcome::Fail { .. }));
     }
 
+    /// DISPATCH-LEDGER-001 lesson: tests sharing an env var run one at a
+    /// time — parallel set_var pairs stomp each other silently.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn scratch_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "fleetd-reviewer-{name}-{}-{:#x}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .subsec_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// TEST-REVIEWER-ISOLATION-001: the default chain resolves repos via
+    /// the workspaces root — a repo that is not there escalates, nothing
+    /// runs, and the whole thing works from any cwd with any HOME.
     #[test]
-    fn empty_chain_defaults_to_testgate() {
+    fn empty_chain_defaults_to_testgate_and_escalates_without_a_repo() {
+        let _env = ENV_LOCK.lock().unwrap();
+        let dir = scratch_dir("escalate");
+        std::env::set_var("FLEETD_WORKSPACES_ROOT", &dir);
         let chain: Vec<Box<dyn Reviewer>> = vec![];
         let out = run_chain(&chain, &[], &ctx());
-        // kode repo has Cargo.toml → cargo test runs (long); assert escalation
-        // is NOT the outcome — it either passes or fails on tests, never escalates.
-        assert!(!matches!(out, ReviewOutcome::Escalate { .. }));
+        assert!(
+            matches!(out, ReviewOutcome::Escalate { .. }),
+            "no repo under the root: escalate, run nothing: {out:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// TEST-REVIEWER-ISOLATION-001: a controlled Makefile runner verifies
+    /// the full gate chain hermetically — green runner passes without
+    /// touching any real workspace.
+    #[test]
+    fn testgate_runs_a_controlled_runner_and_passes() {
+        let dir = scratch_dir("pass");
+        let repo = dir.join("myrepo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("Makefile"), "test:\n\t@true\n").unwrap();
+        let gate = TestGate::with_root(&dir);
+        let ctx = ReviewContext {
+            repo: "myrepo".into(),
+            ..ctx()
+        };
+        let out = gate.review(&ctx);
+        assert!(matches!(out, ReviewOutcome::Pass), "{out:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// TEST-REVIEWER-ISOLATION-001: a red runner bounces with the failing
+    /// command named in the reason — the verdict surface stays the same,
+    /// only the repo location became injectable.
+    #[test]
+    fn testgate_reports_the_failing_runner() {
+        let dir = scratch_dir("fail");
+        let repo = dir.join("myrepo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("Makefile"), "test:\n\t@exit 3\n").unwrap();
+        let gate = TestGate::with_root(&dir);
+        let ctx = ReviewContext {
+            repo: "myrepo".into(),
+            ..ctx()
+        };
+        let out = gate.review(&ctx);
+        match out {
+            ReviewOutcome::Fail { reason } => {
+                assert!(reason.contains("make test"), "{reason}");
+            }
+            other => panic!("expected Fail, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
