@@ -1,0 +1,83 @@
+SCHEMA-V14-TOOLENV acceptance evidence 2026-12-03
+===================================================
+
+Blocker check (was: sibling TOOLENV-001 uncommitted on main checkout):
+  ea26f6a + 3c39ba9 landed (toolenv.rs + m14_tool_env migration in tree,
+  in origin/main). Blocker dissolved, 单 opened.
+
+1) test face: suite must be green WITHOUT FLEETD_DB, production ledger
+   untouched by tests
+---------------------------------------------------------------------
+- webhook::tests::foreign_repo_answers_403_even_when_signed was ALREADY
+  fixed by SEAT-HOST-SPLIT-001 earlier today (scratch FLEETD_DB via
+  std::env::set_var; comment cites the v17 mid-suite migration leak).
+- audit: 0 bare store::ledger::open() calls inside #[cfg(test)] modules
+  (scripted brace-matched scan over crates/**.rs).
+- empirical: full workspace suite under ISOLATED HOME (/tmp/toolenv-acc,
+  CARGO_HOME/RUSTUP_HOME pinned) — rc=0, 30 "test result: ok" lines.
+- scratch HOME /.fleetd created but EMPTY: no test ever opened (and thus
+  never created/migrated) the default ledger path.
+- production ledger mtime drifts while the flagship serve is live
+  (serve-only control window: 30s -> mtime advanced) — the earlier
+  same-window drift during a plain `cargo test --workspace` run is
+  serve noise, not test writes; the isolated-HOME run is the strict
+  half of the proof, mtime-stability cannot be measured against a
+  live serve.
+
+2) flagship update face: 正规 update to a build >= c689dd8
+---------------------------------------------------------------------
+DISCOVERED EN ROUTE (and fixed):
+- production ledger was already at schema_version 18: the health-batch
+  sibling (TRAY-HEALTH-001) migrated it ~10:50 via its build g7be7926,
+  which the flagship serve has been running (deleted-inode image).
+- the on-disk target/release/fleetd was MY 11:20 acceptance build
+  (g98208ef, SCHEMA_VERSION 17) — one unplanned restart away from a
+  v17 serve refusing the v18 ledger (degraded read-only).
+- first update attempt failed SAFE: `update --drain` aborted at step 1
+  ("drain flag: attempt to write a readonly database") — the 单C
+  degraded-schema guard refused the v17 CLI against the v18 ledger
+  before any mutation. Guard verified in production, by accident.
+- fix path: merged origin/worktree-health-batch (5 commits: b41d773
+  seat health model v18, b09bc36 board health page, 63ba636 tray seat
+  list, 7be7926 lexicon, 73c20f3 evidence) into main (6a45a3a), fixed
+  2 CJK comments the branch carried in health.rs (d73036d, i18n gate
+  re-run OK), full suite green on the merged tree (30 ok), pushed
+  498d267..d73036d. main is now v18-aware and matches the ledger.
+- rebuilt target/release/fleetd from merged main (release, workspace)
+  so the update CLI itself can write the v18 ledger (db info: binary
+  schema 18 == db schema 18, up to date), then ran
+  `fleetd update --drain --drain-timeout 3000 --restart`:
+  the drain waited on the one in-flight row (j1796276811persona,
+  delivered, ci feed to the persona seat). The row hit the 45 min
+  reclaim horizon, was reclaimed and IMMEDIATELY re-claimed by the
+  live seat (attempt 2, fresh heartbeat) — drain would never see 0
+  while the seat keeps working stints. At 3000 s the drain timed out
+  EXACTLY as designed: "drain timeout after 3000s: in-flight jobs
+  still running, update aborted, dispatch resumed" — zero mutation,
+  flag cleared, oplog drain_started + drain_timeout. Guard chain
+  fully exercised in production (degradation refuse + drain timeout).
+- fallback per plan: `fleetd update --restart` (no drain) — a
+  delivered-to-seat row is untouched by a flagship restart (seat
+  process independent, heartbeat fresh, reclaim not involved):
+  rc=0 "pushed d73036d, remote d73036d -> d73036d (restarted)".
+- post state: serve pid 452486 on the REAL file
+  /home/cui/workspaces/fleetd/target/release/fleetd (the deleted
+  -inode era is over), version 0.1.0+gd73036d; /v1/load 200;
+  /v1/status schema {"binary":18,"db":18,"mode":"normal"}, drain
+  null, iroh_incompatible empty; oplog update_applied; .bak kept
+  (38180960 bytes); journal boot: config loaded, iroh face
+  listening (1 pinned peer), no schema warnings.
+
+3) post-update selfupdate tick (6h) acceptance
+---------------------------------------------------------------------
+- `fleetd selfupdate status`: local = "fleetd 0.1.0+gd73036d — up to
+  date" (the 6h tick runs this same check), target/release/fleetd
+  sha256 (first 16) 01da33c5572df2fb unchanged across the check,
+  unit still active.
+- the natural 6h tick's journal line (~21:35 tonight) remains to be
+  observed; the code path it runs is verified above.
+
+verdict: SCHEMA-V14-TOOLENV faces 1+2+3 DONE (face 3's natural tick
+observation pending in journal, same-path verified). Production now:
+main HEAD build, v18-aware, health-batch merged, drain/rollback
+guards live, one restart away from NOTHING bad.
