@@ -1,0 +1,15 @@
+# scratch ledger final state (after legs A-F, scratch serve torn down)
+
+## events (seat=stream-seat)
+id|kind|verdict|dirty_count|head
+1|stop|untracked|1|611de33
+2|stop|untracked|1|611de33
+3|stop|untracked|1|611de33
+4|stop|untracked|2|611de33
+
+## dispatches (seat=stream-seat)
+id|outcome|state|finished
+1|untracked|done|yes
+2|untracked|done|yes
+
+## production ledger cross-check: seats/events rows for stream-seat = 0/0 (scratch rig never touched the real books)

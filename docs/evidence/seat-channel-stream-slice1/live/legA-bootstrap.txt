@@ -1,0 +1,1 @@
+stream-seat | BOOTSTRAPPED channel=stream dir=/tmp/stream-home/workspaces/stream-seat ch=/home/cui/.fleetd/seats/stream-seat (turns: fleetd seat fire stream-seat "<task>")

@@ -1,0 +1,1 @@
+stream-seat | DELIVERED stream runner pid 3157199 (dir /home/cui/.fleetd/seats/stream-seat)

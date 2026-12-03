@@ -1,0 +1,7 @@
+■ result success dur=17676ms
+--- turn 4 (2026-12-04 02:58:21) resume=5516ea81-1e5c-4952-ab1e-9d398bbffb84 ---
+» after the sleep, also write the file queued.txt with one line: inbox-ran. Then done.
+▷ Write
+◆ Done. The `sleep 15` completed in the previous step, and `queued.txt` now exists with one line `inbox-ran`. Not committed.
+■ result success dur=3201ms
+

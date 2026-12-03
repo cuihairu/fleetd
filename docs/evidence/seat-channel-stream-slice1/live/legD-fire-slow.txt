@@ -1,0 +1,3 @@
+stream-seat | DELIVERED stream runner pid 3159429 (dir /home/cui/.fleetd/seats/stream-seat)
+Error: stream-seat: TURN-IN-FLIGHT (stream seat runs one turn at a time; use `fleetd seat send stream-seat "<text>"` to queue a follow-up)
+stream-seat | QUEUED (turn in flight; runs as the next resume turn)
