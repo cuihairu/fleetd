@@ -252,7 +252,7 @@ fn start_iroh_face(cfg: Option<&FleetConfig>) {
                 if fresh {
                     let _ = store::ledger::record_event(
                         &c,
-                        "local",
+                        &scheduler::loadwatch::ledger_self_name(),
                         "iroh.unknown_peer_claim",
                         None,
                         Some(&note),
@@ -908,7 +908,7 @@ fn cleanup_targets(args: &[String]) -> Result<()> {
     if let Ok(c) = store::ledger::open() {
         let _ = store::ledger::record_event(
             &c,
-            "local",
+            &scheduler::loadwatch::ledger_self_name(),
             "cleanup.targets",
             None,
             Some(&format!("freed_bytes={freed} failed={}", failed.len())),
@@ -1453,7 +1453,7 @@ fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
     for w in cfg.workers() {
         if let Some(caps) = host_caps.get(&w.name).cloned() {
             let host = if w.channel == "local" {
-                "local".to_string()
+                scheduler::loadwatch::ledger_self_name()
             } else {
                 w.channel
                     .strip_prefix("ssh:")
@@ -1494,7 +1494,7 @@ fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
             // every required token.
             let host_ok = cfg.workers().iter().any(|w| {
                 let host_name = if w.channel == "local" {
-                    "local".to_string()
+                    scheduler::loadwatch::ledger_self_name()
                 } else {
                     w.channel
                         .strip_prefix("ssh:")
@@ -4467,7 +4467,13 @@ fn cred_face(args: &[String]) -> Result<()> {
 
 fn cred_note(kind: &str, note: &str) {
     if let Ok(c) = ledger::open() {
-        let _ = ledger::record_event(&c, "local", kind, None, Some(note));
+        let _ = ledger::record_event(
+            &c,
+            &scheduler::loadwatch::ledger_self_name(),
+            kind,
+            None,
+            Some(note),
+        );
     }
 }
 
