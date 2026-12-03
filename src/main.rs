@@ -454,7 +454,7 @@ fn iroh_cli(args: &[String], cfg: Option<&FleetConfig>) -> Result<()> {
             };
             let host = flag("--host")
                 .map(str::to_string)
-                .unwrap_or_else(|| "local".into());
+                .unwrap_or_else(|| scheduler::loadwatch::ledger_self_name());
             let secret = scheduler::iroh_face::load_or_create_secret(
                 &scheduler::iroh_face::secret_file_path(),
             )?;
@@ -640,6 +640,25 @@ fn status(cfg: &FleetConfig) -> Result<()> {
             .map(|(_, g)| g.as_str().to_uppercase())
             .unwrap_or_else(|| "-".into())
     };
+    // SEATS section (SEAT-HOST-SPLIT-001): real seats only — tmux sessions,
+    // containers, processes that run agents. Machine rows cannot appear
+    // here: migration v17 removed them and `seat register` validates the
+    // executor, so a machine name in this table is a bug, not a feature.
+    if let Some(c) = gate_conn.as_ref() {
+        let seats = ledger::presence_rows(c, "").unwrap_or_default();
+        println!("SEATS");
+        if seats.is_empty() {
+            println!("  (no seats registered — fleetd seat bootstrap <name>)");
+        }
+        for s in &seats {
+            println!(
+                "  {:<14} {:<10} open:{:<4} blocked:{:<4}",
+                s.seat, s.state, s.open, s.blocked
+            );
+        }
+        println!();
+    }
+    println!("HOSTS");
     println!(
         "{:12} {:>8} {:>8} {:>8} {:>8}",
         "HOST", "RUNNING", "MAX", "GATE", "VIA"
@@ -731,7 +750,8 @@ fn machines(cfg: &FleetConfig) -> Result<()> {
     // marks it as not observable without the flagship pool.
     for w in cfg.workers() {
         let host = if w.channel == "local" {
-            "local".to_string()
+            // display name of this machine, not the transport sentinel
+            scheduler::loadwatch::ledger_self_name()
         } else {
             w.channel
                 .strip_prefix("ssh:")

@@ -15,6 +15,12 @@ path = "src/main.rs"
 
 [dependencies]
 
+# The pure board renderer (board.rs board_lines) is compiled on Windows and in
+# test builds on every platform (SEAT-HOST-SPLIT-001); the runtime dependency
+# stays windows-only so non-Windows builds carry no JSON crate.
+[dev-dependencies]
+serde_json = "1"
+
 [target.'cfg(target_os = "windows")'.dependencies]
 serde_json = "1"
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_Security", "Win32_System_Pipes", "Win32_System_IO"] }

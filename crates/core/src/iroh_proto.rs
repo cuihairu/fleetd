@@ -141,6 +141,14 @@ fn is_false(b: &bool) -> bool {
 /// claimed host name plus a minimal heartbeat body. `event.seat` is the host
 /// name on purpose — an old flagship that does not know `liveness` ingests
 /// the body, and a `seat = host` row is exactly what its agent_seen reads.
+///
+/// DEPRECATED face (SEAT-HOST-SPLIT-001, 2026-12-03): `seat = host` is a
+/// wire-compat shim only. Since migration v17 the flagship's seats table
+/// holds real seats (tmux/container/native/vm executors) and machines live in
+/// the loadgate/resources planes (`/v1/load`, `/v1/machines`, board `hosts`).
+/// New flagships must not ingest this envelope into `seats`; new senders
+/// should keep sending it (old flagships still rely on it) but treat the
+/// `seat` field as a machine identifier, never a seat.
 pub fn liveness_envelope(host: &str) -> HbEnvelope {
     HbEnvelope {
         host: host.to_string(),

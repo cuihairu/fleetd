@@ -340,9 +340,18 @@ mod tests {
 
     #[test]
     fn foreign_repo_answers_403_even_when_signed() {
+        // handle() opens the real ledger before intake (open() migrates on
+        // first touch — FLEETD-DBMETA-001), so point FLEETD_DB at a scratch
+        // db: this test migrating ~/.fleetd/ledger.db to v17 mid-suite is how
+        // the leak was found (SEAT-HOST-SPLIT-001, 2026-12-03).
+        let scratch =
+            std::env::temp_dir().join(format!("fleetd-webhook-it-{}", std::process::id()));
+        std::fs::create_dir_all(&scratch).unwrap();
+        std::env::set_var("FLEETD_DB", scratch.join("ledger.db"));
         let sig = signed(SECRET, SAMPLE.as_bytes());
         let (code, body) = handle(Some(SECRET), Some(&sig), SAMPLE.as_bytes());
         assert_eq!(code, 403, "unknown repo must not enter the queue: {body}");
         assert!(body.contains("fleetd-tests/no-such-repo"));
+        std::fs::remove_dir_all(&scratch).ok();
     }
 }

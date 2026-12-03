@@ -88,6 +88,124 @@ pub fn resolve_board_url() -> String {
     board_url(&resolve_flagship(env.as_deref(), flagship.as_deref()))
 }
 
+/// Build the native panel's text from one `board` socket answer. Pure, and
+/// living here (not tray.rs) so every platform's tests pin the rendering
+/// contract. SEAT-HOST-SPLIT-001 (2026-12-03 user order: 机器是机器，席位是席位):
+/// the seats section lists real seats only — serve already keeps machine
+/// rows out of `seats` — and each busy seat carries its in-flight task line
+/// (id + repo + state + head + stall marker). Machines render in their own
+/// 主机 section, fed by the board answer's `hosts` array (/v1/load data).
+#[cfg(any(target_os = "windows", test))]
+pub fn board_lines(json: &str) -> Vec<String> {
+    let v: serde_json::Value = match serde_json::from_str(json) {
+        Ok(v) => v,
+        Err(_) => return vec!["flagship 未运行 — flagship.sock 无应答".into()],
+    };
+    let mut lines = Vec::new();
+    let version = v["status"]["version"].as_str().unwrap_or("?");
+    let busy = v["status"]["in_flight"].as_i64().unwrap_or(0);
+    lines.push(format!("fleetd {version} — {busy} 在飞"));
+    lines.push(String::new());
+    lines.push("── 席位 ──".into());
+    if let Some(arr) = v["seats"].as_array() {
+        if arr.is_empty() {
+            lines.push("（无席位）".into());
+        }
+        for s in arr {
+            lines.push(format!(
+                "{:<14} {:<10} open:{} blocked:{} notes:{} review:{}",
+                s["seat"].as_str().unwrap_or("?"),
+                s["state"].as_str().unwrap_or("?"),
+                s["open"].as_i64().unwrap_or(0),
+                s["blocked"].as_i64().unwrap_or(0),
+                s["notes"].as_i64().unwrap_or(0),
+                s["review"].as_i64().unwrap_or(0),
+            ));
+            // The seat's in-flight task (seats_json enrichment): id, repo,
+            // state, progress head, stall marker when task_watch is nagging.
+            if let Some(t) = s["task"].as_object() {
+                let id = match &t["id"] {
+                    serde_json::Value::Number(n) => n.to_string(),
+                    serde_json::Value::String(s) => s.clone(),
+                    _ => "?".into(),
+                };
+                let stall = t["stall_count"].as_i64().unwrap_or(0);
+                let stall_mark = if stall > 0 {
+                    format!(" stall:{stall}")
+                } else {
+                    String::new()
+                };
+                let head: String = t["progress_head"]
+                    .as_str()
+                    .unwrap_or("-")
+                    .chars()
+                    .take(12)
+                    .collect();
+                lines.push(format!(
+                    "  ↳ {} {} {} {}{}",
+                    id,
+                    t["repo"].as_str().unwrap_or("?"),
+                    t["status"].as_str().unwrap_or("?"),
+                    head,
+                    stall_mark
+                ));
+            }
+        }
+    }
+    lines.push(String::new());
+    lines.push("── 主机 ──".into());
+    if let Some(arr) = v["hosts"].as_array() {
+        if arr.is_empty() {
+            lines.push("（无主机样本）".into());
+        }
+        for h in arr {
+            // Value's Display ignores width specs, so pull the numbers out
+            // before padding (percentages render one decimal place at most).
+            let pct = |k: &str| -> String {
+                match h[k].as_f64() {
+                    Some(f) => format!("{f:.0}"),
+                    None => h[k].as_str().unwrap_or("?").to_string(),
+                }
+            };
+            lines.push(format!(
+                "{:<14} cpu:{:>3} mem:{:>3} disk:{:>3} {}",
+                h["host"].as_str().unwrap_or("?"),
+                pct("cpu_pct"),
+                pct("mem_pct"),
+                pct("disk_pct"),
+                h["gate"].as_str().unwrap_or("?"),
+            ));
+        }
+    }
+    lines.push(String::new());
+    lines.push("── 派单（最近）──".into());
+    if let Some(arr) = v["dispatches"].as_array() {
+        for d in arr.iter().take(12) {
+            let id = match &d["id"] {
+                serde_json::Value::Number(n) => n.to_string(),
+                serde_json::Value::String(s) => s.clone(),
+                _ => "?".into(),
+            };
+            lines.push(format!(
+                "{:<18} {:<12} {:<8} {}",
+                id,
+                d["repo"].as_str().unwrap_or("?"),
+                d["status"].as_str().unwrap_or("?"),
+                d["seat"].as_str().unwrap_or("-"),
+            ));
+        }
+    }
+    lines.push(String::new());
+    lines.push("── 事件（最近）──".into());
+    if let Some(arr) = v["events"].as_array() {
+        for e in arr.iter().take(10) {
+            let note: String = e["note"].as_str().unwrap_or("").chars().take(56).collect();
+            lines.push(format!("{}  {}", e["kind"].as_str().unwrap_or("?"), note));
+        }
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,5 +263,83 @@ mod tests {
         let (f, p) = parse_dashboard_conf("garbage\n");
         assert_eq!(f, None);
         assert_eq!(p, None);
+    }
+
+    #[test]
+    fn board_lines_renders_all_sections() {
+        let json = r#"{
+            "status": {"version":"0.1.0","in_flight":2},
+            "seats": [{"seat":"fleetd","state":"busy","open":1,"blocked":0,
+                       "notes":3,"review":0,"executor":"tmux",
+                       "task":{"id":"j1796251319","repo":"fleetd","status":"claimed",
+                               "progress_head":"a3b7652 fix(pkg)","stall_count":0}}],
+            "hosts": [{"host":"coding","cpu_pct":12,"mem_pct":48,"disk_pct":31,"gate":"OPEN"},
+                      {"host":"imac","cpu_pct":3,"mem_pct":22,"disk_pct":55,"gate":"HOLD"}],
+            "dispatches": [{"id":181,"repo":"fleetd","status":"delivered","seat":"fleetd"}],
+            "events": [{"kind":"task.watch.stall","note":"job=x no progress"}]
+        }"#;
+        let lines = board_lines(json);
+        assert!(lines[0].contains("fleetd 0.1.0"), "{lines:?}");
+        assert!(lines[0].contains("2 在飞"));
+        assert!(lines.iter().any(|l| l.contains("席位")));
+        assert!(lines
+            .iter()
+            .any(|l| l.contains("fleetd") && l.contains("busy")));
+        // Task line under the busy seat: id + state + progress head.
+        let task = lines
+            .iter()
+            .find(|l| l.trim_start().starts_with("↳"))
+            .expect("task line under seat");
+        assert!(task.contains("j1796251319"), "{task:?}");
+        assert!(task.contains("claimed"), "{task:?}");
+        assert!(task.contains("a3b7652"), "{task:?}");
+        assert!(!task.contains("stall:"), "stall:0 must not print: {task:?}");
+        // Hosts section: machines in their own block, with gate words.
+        assert!(lines.iter().any(|l| l.contains("主机")), "{lines:?}");
+        let imac = lines.iter().find(|l| l.starts_with("imac")).expect("host row");
+        assert!(imac.contains("HOLD"), "{imac:?}");
+        assert!(imac.contains("cpu:  3"), "{imac:?}");
+        // Machine names stay out of the seats block.
+        let seats_i = lines.iter().position(|l| l.contains("席位")).unwrap();
+        let hosts_i = lines.iter().position(|l| l.contains("主机")).unwrap();
+        assert!(
+            !lines[seats_i..hosts_i].iter().any(|l| l.contains("imac")),
+            "machine row leaked into seats: {:?}",
+            &lines[seats_i..hosts_i]
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("181") && l.contains("delivered")),
+            "{lines:?}"
+        );
+        assert!(lines.iter().any(|l| l.contains("task.watch.stall")));
+    }
+
+    #[test]
+    fn board_lines_stall_marker_and_empty_hosts() {
+        let json = r#"{
+            "status": {"version":"0.1.0","in_flight":1},
+            "seats": [{"seat":"falcon","state":"busy","open":1,"blocked":0,
+                       "notes":0,"review":0,
+                       "task":{"id":"j9","repo":"r","status":"delivered",
+                               "progress_head":null,"stall_count":3}}],
+            "hosts": [],
+            "dispatches": [], "events": []
+        }"#;
+        let lines = board_lines(json);
+        let task = lines
+            .iter()
+            .find(|l| l.trim_start().starts_with("↳"))
+            .expect("task line");
+        assert!(task.contains("stall:3"), "{task:?}");
+        assert!(task.contains("-"), "null head renders as dash: {task:?}");
+        assert!(lines.iter().any(|l| l.contains("（无主机样本）")));
+    }
+
+    #[test]
+    fn board_lines_garbage_reads_as_disconnected() {
+        let lines = board_lines("<html>not ours</html>");
+        assert!(lines[0].contains("未运行"), "{lines:?}");
     }
 }

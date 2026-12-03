@@ -58,7 +58,7 @@ pub const META_SCHEMA_VERSION: &str = "schema_version";
 pub const META_SCHEMA_HISTORY: &str = "schema_history";
 
 /// Latest schema version this binary knows how to write and read.
-pub const SCHEMA_VERSION: i64 = 16;
+pub const SCHEMA_VERSION: i64 = 17;
 
 /// The ledger is newer than this binary — the refusal `migrate` gives an
 /// old build. Typed rather than a formatted string (MCP-SCHEMA-STALE) so a
@@ -183,6 +183,7 @@ const BASELINE_SCHEMA: &str = "
 /// with the version stamp and the history append, so a failed step leaves
 /// the database — and its version number — exactly as before (SQLite DDL is
 /// transactional).
+#[derive(Clone)]
 pub struct Migration {
     pub version: i64,
     pub description: &'static str,
@@ -449,6 +450,17 @@ fn m16_task_queue_review_at(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// SEAT-HOST-SPLIT-001: machine rows out of seats. Machines (fleet.toml
+/// hosts) are hardware — their health lives in the loadgate/resources
+/// plane, never as seats rows. The `executor='machine'` rows (imac,
+/// openclaw, dev, cuihaitao, work-runner, istoreos) were registrations of
+/// hosts in a table that must only hold seats: tmux sessions, containers,
+/// processes that run agents.
+fn m17_seats_machines_out(c: &Connection) -> Result<()> {
+    c.execute("DELETE FROM seats WHERE executor = 'machine'", [])?;
+    Ok(())
+}
+
 /// JOB-PAYLOAD v9: the dispatches table carries the parsed env/data halves
 /// of the job payload trio as JSON (observability + machine consumption).
 /// NULL = the task book declared no trio (legacy shape).
@@ -572,6 +584,11 @@ static MIGRATIONS: &[Migration] = &[
         version: 16,
         description: "task_queue: review_at stamp so stale review verdicts reclaim (REVIEW-STALE-001)",
         up: m16_task_queue_review_at,
+    },
+    Migration {
+        version: 17,
+        description: "seats: machine rows out — hosts live in loadgate/resources, not seats (SEAT-HOST-SPLIT-001)",
+        up: m17_seats_machines_out,
     },
 ];
 
@@ -2034,6 +2051,42 @@ mod tests {
         assert!(spec.is_none(), "verify is a gate key, not a trio key");
         // A path that merely contains the word is a file tag, not text.
         assert!(!tag_is_inline("/home/cui/workspaces/kode/tasks/verify.md"));
+    }
+
+    #[test]
+    fn migration_v17_deletes_machine_rows_keeps_real_seats() {
+        // SEAT-HOST-SPLIT-001: a pre-v17 ledger with host registrations
+        // (executor='machine') and real seats; migrate must delete only the
+        // machine rows.
+        let c = Connection::open_in_memory().unwrap();
+        // v1 baseline already creates seats; migrate to v16 first so the
+        // executor column exists (v2), then plant the legacy rows.
+        let target = MIGRATIONS
+            .iter()
+            .map(|m| m.version)
+            .max()
+            .unwrap()
+            .saturating_sub(1);
+        run_migrations(&c, &MIGRATIONS.iter().filter(|m| m.version <= target).cloned().collect::<Vec<_>>()).unwrap();
+        c.execute_batch(
+            "INSERT INTO seats (seat, cwd, status, executor, updated_at) VALUES
+             ('imac', '/x', 'disabled', 'machine', 1),
+             ('work-runner', '/x', 'disabled', 'machine', 1),
+             ('local', '/x', 'idle', 'machine', 1),
+             ('fleetd', '/w/fleetd', 'busy', 'tmux', 2),
+             ('falcon', '/w/falcon', 'idle', 'tmux', 2);",
+        )
+        .unwrap();
+        run_migrations(&c, MIGRATIONS).unwrap();
+        let seats: Vec<String> = c
+            .prepare("SELECT seat FROM seats ORDER BY seat")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(seats, vec!["falcon", "fleetd"], "machine rows gone: {seats:?}");
+        assert_eq!(schema_version(&c).unwrap(), SCHEMA_VERSION);
     }
 
     #[test]

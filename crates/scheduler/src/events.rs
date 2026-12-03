@@ -965,36 +965,61 @@ pub fn status_json() -> String {
 /// /v1/fleet (seats) body — the reconciled liveness of every seat with
 /// notes/executor/review columns. Shared by the HTTP face and the socket
 /// line protocol (`seats` command).
+///
+/// SEAT-HOST-SPLIT-001: machine rows can never appear here — migration v17
+/// removed them and this executor filter is defense in depth (a
+/// hand-inserted `executor='machine'` row must not masquerade as a seat).
+/// Each row carries the seat's current in-flight task plus the watchdog
+/// progress head, so the board shows running work without a second fetch.
 fn seats_json(state_filter: &str) -> Result<String> {
-    let face = store::ledger::open().and_then(|c| {
-        let rows = store::ledger::presence_rows(&c, state_filter)?;
-        let counts: std::collections::HashMap<String, i64> =
-            store::ledger::memory_seat_counts(&c)?.into_iter().collect();
-        let executors = store::ledger::executor_map(&c)?;
-        // FLEETD-GATE-001: the adversarial-review backlog per seat.
-        let review: std::collections::HashMap<String, i64> =
-            store::ledger::review_counts_by_seat(&c)?
-                .into_iter()
-                .collect();
-        Ok((rows, counts, executors, review))
-    });
-    let (rows, counts, executors, review) = face?;
-    let arr: Vec<serde_json::Value> = rows
-        .iter()
-        .map(|r| {
-            serde_json::json!({
-                "seat": r.seat,
-                "state": r.state,
-                "executor": executors.get(&r.seat).map(String::as_str).unwrap_or("tmux"),
-                "open": r.open,
-                "blocked": r.blocked,
-                "last_event_ts": r.last_event_ts,
-                "last_commit": r.last_commit,
-                "notes": counts.get(&r.seat).copied().unwrap_or(0),
-                "review": review.get(&r.seat).copied().unwrap_or(0),
-            })
+    let c = store::ledger::open()?;
+    let rows = store::ledger::presence_rows(&c, state_filter)?;
+    let counts: std::collections::HashMap<String, i64> =
+        store::ledger::memory_seat_counts(&c)?.into_iter().collect();
+    let executors = store::ledger::executor_map(&c)?;
+    // FLEETD-GATE-001: the adversarial-review backlog per seat.
+    let review: std::collections::HashMap<String, i64> =
+        store::ledger::review_counts_by_seat(&c)?
+            .into_iter()
+            .collect();
+    // in-flight task per seat (first active claimed row wins)
+    let active: Vec<store::queue::QueueRow> = store::queue::all_rows(&c)?
+        .into_iter()
+        .filter(|r| {
+            matches!(r.status.as_str(), "claimed" | "delivered" | "review")
         })
         .collect();
+    let mut arr: Vec<serde_json::Value> = Vec::new();
+    for r in &rows {
+        if executors.get(&r.seat).map(String::as_str) == Some("machine") {
+            continue;
+        }
+        let claimed = active
+            .iter()
+            .find(|w| w.claimed_by.as_deref() == Some(r.seat.as_str()));
+        let task = claimed.map(|w| {
+            let watch = store::watch::get(&c, &w.id).ok().flatten();
+            serde_json::json!({
+                "id": w.id,
+                "repo": w.repo,
+                "status": w.status,
+                "progress_head": watch.as_ref().and_then(|x| x.last_head.clone()),
+                "stall_count": watch.map(|x| x.stall_count),
+            })
+        });
+        arr.push(serde_json::json!({
+            "seat": r.seat,
+            "state": r.state,
+            "executor": executors.get(&r.seat).map(String::as_str).unwrap_or("tmux"),
+            "open": r.open,
+            "blocked": r.blocked,
+            "last_event_ts": r.last_event_ts,
+            "last_commit": r.last_commit,
+            "notes": counts.get(&r.seat).copied().unwrap_or(0),
+            "review": review.get(&r.seat).copied().unwrap_or(0),
+            "task": task,
+        }));
+    }
     Ok(serde_json::to_string(&arr)?)
 }
 
@@ -1045,9 +1070,9 @@ fn queue_json() -> Result<String> {
     .to_string())
 }
 
-/// /v1/load body (FLEETD-DASHBOARD-002): latest water-level sample and
-/// gate word per host.
-fn load_json() -> Result<String> {
+/// The per-host water-level array behind /v1/load and the board's hosts
+/// section (SEAT-HOST-SPLIT-001: machines render as hosts, never seats).
+fn hosts_arr() -> Result<(Vec<serde_json::Value>, i64)> {
     let c = store::ledger::open()?;
     let now = store::loadsample::now_secs();
     let hosts: Vec<serde_json::Value> = store::loadsample::table(&c)?
@@ -1063,6 +1088,13 @@ fn load_json() -> Result<String> {
             })
         })
         .collect();
+    Ok((hosts, now))
+}
+
+/// /v1/load body (FLEETD-DASHBOARD-002): latest water-level sample and
+/// gate word per host.
+fn load_json() -> Result<String> {
+    let (hosts, now) = hosts_arr()?;
     Ok(serde_json::json!({ "hosts": hosts, "generated_at": now }).to_string())
 }
 
@@ -1317,9 +1349,12 @@ pub fn handle_line_conn<S: Read + Write>(stream: &mut S) -> Result<()> {
             events_json(limit).unwrap_or_else(err)
         }
         Some("board") => format!(
-            r#"{{"status":{},"seats":{},"dispatches":{},"events":{}}}"#,
+            r#"{{"status":{},"seats":{},"hosts":{},"dispatches":{},"events":{}}}"#,
             status_json(),
             seats_json("").unwrap_or_else(|_| "[]".into()),
+            hosts_arr()
+                .map(|(h, _)| serde_json::to_string(&h).unwrap_or_else(|_| "[]".into()))
+                .unwrap_or_else(|_| "[]".into()),
             dispatches_json(15).unwrap_or_else(|_| "[]".into()),
             events_json(20).unwrap_or_else(|_| "[]".into()),
         ),

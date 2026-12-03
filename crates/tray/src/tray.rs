@@ -130,64 +130,6 @@ fn parse_status(json: &str) -> Option<(String, i64)> {
     Some((version, in_flight))
 }
 
-/// Build the native panel's text from one `board` socket answer. Pure for
-/// the same reason; the panel is plain text rows, socket data straight in.
-fn board_lines(json: &str) -> Vec<String> {
-    let v: serde_json::Value = match serde_json::from_str(json) {
-        Ok(v) => v,
-        Err(_) => return vec!["flagship 未运行 — flagship.sock 无应答".into()],
-    };
-    let mut lines = Vec::new();
-    let version = v["status"]["version"].as_str().unwrap_or("?");
-    let busy = v["status"]["in_flight"].as_i64().unwrap_or(0);
-    lines.push(format!("fleetd {version} — {busy} 在飞"));
-    lines.push(String::new());
-    lines.push("── 席位 ──".into());
-    if let Some(arr) = v["seats"].as_array() {
-        if arr.is_empty() {
-            lines.push("（无席位）".into());
-        }
-        for s in arr {
-            lines.push(format!(
-                "{:<14} {:<10} open:{} blocked:{} notes:{} review:{}",
-                s["seat"].as_str().unwrap_or("?"),
-                s["state"].as_str().unwrap_or("?"),
-                s["open"].as_i64().unwrap_or(0),
-                s["blocked"].as_i64().unwrap_or(0),
-                s["notes"].as_i64().unwrap_or(0),
-                s["review"].as_i64().unwrap_or(0),
-            ));
-        }
-    }
-    lines.push(String::new());
-    lines.push("── 派单（最近）──".into());
-    if let Some(arr) = v["dispatches"].as_array() {
-        for d in arr.iter().take(12) {
-            let id = match &d["id"] {
-                serde_json::Value::Number(n) => n.to_string(),
-                serde_json::Value::String(s) => s.clone(),
-                _ => "?".into(),
-            };
-            lines.push(format!(
-                "{:<18} {:<12} {:<8} {}",
-                id,
-                d["repo"].as_str().unwrap_or("?"),
-                d["status"].as_str().unwrap_or("?"),
-                d["seat"].as_str().unwrap_or("-"),
-            ));
-        }
-    }
-    lines.push(String::new());
-    lines.push("── 事件（最近）──".into());
-    if let Some(arr) = v["events"].as_array() {
-        for e in arr.iter().take(10) {
-            let note: String = e["note"].as_str().unwrap_or("").chars().take(56).collect();
-            lines.push(format!("{}  {}", e["kind"].as_str().unwrap_or("?"), note));
-        }
-    }
-    lines
-}
-
 // --- Browser board entry (TRAY-001, 2026-11-30; one row since TRAY-MENU-DEDUP)
 // Board URL contract (user 2026-11-30 ruling): bare root, no URL params —
 // serve knows this machine's own host identity. `?host=<name>` is a
@@ -308,7 +250,7 @@ unsafe fn open_panel() {
 /// timeout is the worst case while the flagship is down).
 unsafe fn refresh_panel(hwnd: HWND) {
     let lines = match afunix::fetch("board") {
-        Some(json) => board_lines(&json),
+        Some(json) => crate::board::board_lines(&json),
         None => vec![
             "flagship 未运行 — 5 秒后重试 flagship.sock".into(),
             String::new(),
@@ -743,37 +685,6 @@ mod tests {
         assert_eq!(parse_status("not json"), None);
         assert_eq!(parse_status(r#"{"error":"x"}"#), None);
         assert_eq!(parse_status(r#"{"version":"0.1.0"}"#), None);
-    }
-
-    #[test]
-    fn board_lines_renders_all_sections() {
-        let json = r#"{
-            "status": {"version":"0.1.0","in_flight":2},
-            "seats": [{"seat":"fleetd","state":"busy","open":1,"blocked":0,
-                       "notes":3,"review":0,"executor":"tmux"}],
-            "dispatches": [{"id":181,"repo":"fleetd","status":"delivered","seat":"fleetd"}],
-            "events": [{"kind":"task.watch.stall","note":"job=x no progress"}]
-        }"#;
-        let lines = board_lines(json);
-        assert!(lines[0].contains("fleetd 0.1.0"), "{lines:?}");
-        assert!(lines[0].contains("2 在飞"));
-        assert!(lines.iter().any(|l| l.contains("席位")));
-        assert!(lines
-            .iter()
-            .any(|l| l.contains("fleetd") && l.contains("busy")));
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.contains("181") && l.contains("delivered")),
-            "{lines:?}"
-        );
-        assert!(lines.iter().any(|l| l.contains("task.watch.stall")));
-    }
-
-    #[test]
-    fn board_lines_garbage_reads_as_disconnected() {
-        let lines = board_lines("<html>not ours</html>");
-        assert!(lines[0].contains("未运行"), "{lines:?}");
     }
 
     #[test]

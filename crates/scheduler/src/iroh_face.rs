@@ -345,11 +345,12 @@ pub type LedgerOpener = Arc<dyn Fn() -> Result<Db> + Send + Sync>;
 /// Op name used for the audit row: events `kind = "op.host.iroh_exec"`.
 pub const EXEC_OP: &str = "iroh_exec";
 
-/// The name this ship answers to: `FLEETD_SELF_HOST`, else the placeholder
-/// `local` (an unconfigured ship sends that same placeholder in its own
-/// heartbeats).
+/// The name this ship answers to: `FLEETD_SELF_HOST`, else the configured
+/// self host (SEAT-HOST-SPLIT-001: a configured ship claims its fleet.toml
+/// name, never the raw "local" sentinel), else the placeholder `local` for
+/// a ship with no config at all.
 pub fn self_host() -> String {
-    std::env::var("FLEETD_SELF_HOST").unwrap_or_else(|_| "local".into())
+    crate::loadwatch::configured_self_name().unwrap_or_else(|| "local".into())
 }
 
 /// `(host, EndpointId)` pins declared by `FLEETD_IROH_TRUST`, the trust
