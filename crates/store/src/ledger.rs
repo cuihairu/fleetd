@@ -981,11 +981,34 @@ fn close_dispatch(
     ev: &SeatEvent,
     ts: i64,
 ) -> Result<()> {
-    let decision = if verdict == Verdict::Completed {
-        let spec = task_spec_for_tag(tag);
-        fleetd_core::gate::gate(verdict, &spec)
+    // GATE-SPEC-SNAPSHOT-001: the acceptance the row recorded at dispatch
+    // is the gate's basis — never the task file as it exists at stop time
+    // (a book edited after dispatch cannot downgrade its own gate). Inline
+    // tags carry their text inside the ledger itself, so a legacy row
+    // without the column can still be classified from the immutable tag;
+    // anything else without a trusted snapshot keeps review and says so.
+    let snapshot_raw = dispatch_acceptance(c, id)?;
+    let snapshot = snapshot_raw
+        .as_deref()
+        .and_then(fleetd_core::gate::Acceptance::parse)
+        .or_else(|| tag_is_inline(tag).then(|| task_spec_for_tag(tag).acceptance));
+    let (decision, untrusted) = if verdict == Verdict::Completed {
+        match snapshot {
+            Some(a) => (
+                fleetd_core::gate::gate(
+                    verdict,
+                    &fleetd_core::gate::TaskSpec {
+                        acceptance: a,
+                        ..Default::default()
+                    },
+                ),
+                false,
+            ),
+            // No trusted declaration: keep review — the safe gate.
+            None => (fleetd_core::gate::GateDecision::EnterReview, true),
+        }
     } else {
-        fleetd_core::gate::GateDecision::Reject
+        (fleetd_core::gate::GateDecision::Reject, false)
     };
     match decision {
         fleetd_core::gate::GateDecision::DirectDone => {
@@ -1005,7 +1028,13 @@ fn close_dispatch(
             )?;
         }
         fleetd_core::gate::GateDecision::EnterReview => {
-            let spec = task_spec_for_tag(tag);
+            // Keep the recorded declaration as it stands (NULL stays NULL,
+            // an unknown mode stays visible) — the stop never rewrites the
+            // snapshot from the live file (GATE-SPEC-SNAPSHOT-001).
+            let acceptance_out = match snapshot {
+                Some(a) => Some(a.as_str().to_string()),
+                None => snapshot_raw.clone(),
+            };
             c.execute(
                 "UPDATE dispatches SET finished_at=?1, outcome=?2, head_at_finish=?3,
                  open_at_finish=?4, dirty_at_finish=?5, state='review',
@@ -1016,17 +1045,20 @@ fn close_dispatch(
                     ev.head,
                     ev.open,
                     ev.dirty,
-                    spec.acceptance.as_str(),
+                    acceptance_out,
                     id
                 ],
             )?;
             // Gate notification into the event chain: the orchestrator board
             // (and review list) picks review_pending up from here.
-            let note = match spec.acceptance {
-                fleetd_core::gate::Acceptance::UserVerify => Some(
+            let note = match (untrusted, snapshot) {
+                (true, _) => Some(format!(
+                    "dispatch {id} awaits review: no trusted acceptance snapshot (GATE-SPEC-SNAPSHOT-001)"
+                )),
+                (false, Some(fleetd_core::gate::Acceptance::UserVerify)) => Some(
                     "user-verify required: dispatch awaits the user's personal check".to_string(),
                 ),
-                _ => Some(format!("dispatch {id} awaits adversarial review")),
+                (false, _) => Some(format!("dispatch {id} awaits adversarial review")),
             };
             record_event(
                 c,
@@ -1045,6 +1077,21 @@ fn close_dispatch(
         }
     }
     Ok(())
+}
+
+/// The acceptance string recorded on a dispatch row at dispatch time
+/// (GATE-SPEC-SNAPSHOT-001): the gate classifies against this snapshot.
+/// None = no trusted declaration (a row recorded before the column
+/// existed, or an unknown mode string).
+fn dispatch_acceptance(c: &Connection, id: i64) -> Result<Option<String>> {
+    let a: Option<Option<String>> = c
+        .query_row(
+            "SELECT acceptance FROM dispatches WHERE id=?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(a.flatten())
 }
 
 /// True when a dispatch tag IS the task text (natural-language dispatches
@@ -2336,6 +2383,115 @@ mod tests {
             )
             .unwrap();
         assert!(note.contains("user-verify"), "user-verify marker: {note}");
+    }
+
+    #[test]
+    fn stop_classifies_from_the_dispatch_time_snapshot_not_the_live_file() {
+        // GATE-SPEC-SNAPSHOT-001: the acceptance recorded at dispatch is
+        // the gate's basis. A task book flipped from user-verify to
+        // self-check after dispatch must not downgrade the gate at stop
+        // time — the row keeps review and the recorded declaration.
+        let c = mem();
+        let dir = std::env::temp_dir().join(format!(
+            "fleetd-gss-snap-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let book = dir.join("task.md");
+        std::fs::write(&book, "ship it\nacceptance: user-verify\n").unwrap();
+        let tag = book.to_str().unwrap().to_string();
+        record_dispatch(&c, "kode", &tag, Some("aaa")).unwrap();
+        let id = c.last_insert_rowid();
+        assert_eq!(dispatch_col(&c, id, "acceptance"), "user-verify");
+        // The tamper: the same file now declares the weaker gate.
+        std::fs::write(&book, "ship it\nacceptance: self-check\n").unwrap();
+        ingest(
+            &c,
+            &SeatEvent {
+                seat: "kode".into(),
+                head: Some("bbb".into()),
+                open: Some(0),
+                blocked: Some(0),
+                dirty: Some(0),
+                kind: "stop".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(dispatch_col(&c, id, "state"), "review");
+        assert_eq!(dispatch_col(&c, id, "acceptance"), "user-verify");
+        let note: String = c
+            .query_row(
+                "SELECT note FROM events WHERE kind='review_pending'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(note.contains("user-verify"), "snapshot tier note: {note}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_snapshot_keeps_review_with_an_explicit_note() {
+        // GATE-SPEC-SNAPSHOT-001 legacy rows: a row recorded before the acceptance
+        // column carried no trusted declaration. Even with a readable
+        // self-check book on disk, the gate keeps review and names the
+        // missing snapshot instead of direct-doning on the live file.
+        let c = mem();
+        let dir = std::env::temp_dir().join(format!(
+            "fleetd-gss-legacy-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let book = dir.join("old-task.md");
+        std::fs::write(&book, "old work\nacceptance: self-check\n").unwrap();
+        let tag = book.to_str().unwrap().to_string();
+        c.execute(
+            "INSERT INTO dispatches(seat, tag, baseline_head, fired_at) VALUES('kode', ?1, 'aaa', 1)",
+            rusqlite::params![tag],
+        )
+        .unwrap();
+        let id = c.last_insert_rowid();
+        ingest(
+            &c,
+            &SeatEvent {
+                seat: "kode".into(),
+                head: Some("bbb".into()),
+                open: Some(0),
+                blocked: Some(0),
+                dirty: Some(0),
+                kind: "stop".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(dispatch_col(&c, id, "state"), "review");
+        let acceptance: Option<String> = c
+            .query_row(
+                "SELECT acceptance FROM dispatches WHERE id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(acceptance, None, "the stop never invents a snapshot");
+        let note: String = c
+            .query_row(
+                "SELECT note FROM events WHERE kind='review_pending'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            note.contains("no trusted acceptance snapshot"),
+            "explicit note: {note}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

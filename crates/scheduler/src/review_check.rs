@@ -233,6 +233,19 @@ fn check_one(c: &Connection, row: &ReviewRow, opts: &Options) -> Result<Outcome>
             None,
         ));
     }
+    // GATE-SPEC-SNAPSHOT-001: without a dispatch-time snapshot (baseline
+    // blob unavailable) the verify block on disk may have been rewritten
+    // after dispatch — its checks cannot be trusted to auto-pass. The row
+    // stays exactly where it is and the reason says so.
+    if source == "task file on disk" {
+        return Ok(outcome(
+            Verdict::Skipped,
+            "task book has no dispatch-time snapshot — on-disk declarations \
+             are untrusted; a human or LLM checker owes this review"
+                .into(),
+            None,
+        ));
+    }
     let Some(head) = row.head_at_finish.as_deref() else {
         return Ok(outcome(
             Verdict::Skipped,
@@ -1182,6 +1195,42 @@ mod tests {
                 .unwrap()
                 .outcomes
                 .is_empty());
+        }
+
+        #[test]
+        fn on_disk_book_without_snapshot_is_never_auto_passed() {
+            // GATE-SPEC-SNAPSHOT-001: a file book outside the dispatch
+            // baseline (no blob at the recorded head) carries no trusted
+            // verify block — the checker skips with an explicit reason
+            // instead of running possibly rewritten declarations, and the
+            // row stays in review.
+            let f = Fixture::new("nosnap");
+            let books = f.root.join("books"); // outside the seat workspace
+            std::fs::create_dir_all(&books).unwrap();
+            let path = books.join("task.md");
+            std::fs::write(
+                &path,
+                "build it\nacceptance: adversarial\nverify: test -f x.txt\n",
+            )
+            .unwrap();
+            ledger::record_dispatch(&f.c, SEAT, path.to_str().unwrap(), Some(&f.baseline))
+                .unwrap();
+            let id = f.c.last_insert_rowid();
+            let head = f.commit(&[("x.txt", b"x\n")]);
+            f.stop(&head, 0);
+            assert_eq!(f.row(id).0, "review", "the seat leg must land in review");
+            let mut tick = auto_tick(&f.c, Some(id), &f.opts()).unwrap();
+            assert!(!tick.busy);
+            assert_eq!(tick.outcomes.len(), 1);
+            let o = tick.outcomes.pop().unwrap();
+            assert_eq!(o.verdict, Verdict::Skipped, "{}", o.detail);
+            assert!(
+                o.detail.contains("no dispatch-time snapshot"),
+                "{}",
+                o.detail
+            );
+            let (state, _, _, _) = f.row(id);
+            assert_eq!(state, "review", "the untrusted row stays in review");
         }
 
         #[test]
