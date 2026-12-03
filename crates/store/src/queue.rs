@@ -453,47 +453,82 @@ fn submit_with_locked(c: &rusqlite::Connection, opts: SubmitOpts<'_>) -> Result<
 /// another repo's job (the falcon incident, 2026-12-01/02: `queue claim
 /// falcon` popped kode and seep ci-fail rows and burned their attempts).
 pub fn claim_next(c: &rusqlite::Connection, seat: &str) -> Result<Option<QueueRow>> {
+    claim_next_excluding(c, seat, &[])
+}
+
+/// QUEUE-CAPS-HEAD-001: the dispatcher drain loop needs to hold back the
+/// jobs it already judged capability-blocked this tick (released back to
+/// queued). Without the exclusion the walk hands the same just-released
+/// head straight back — the tick spins on it (the 2026-11-30 livelock),
+/// which is exactly why one blocked head used to pause the whole drain.
+/// The exclusion is caller-owned and dies with the tick: next tick the
+/// head is offered again and dispatches as soon as its capability
+/// registers.
+pub fn claim_next_excluding(
+    c: &rusqlite::Connection,
+    seat: &str,
+    skip: &[String],
+) -> Result<Option<QueueRow>> {
     // "serve" is the dispatcher: it routes to arbitrary hosts by design.
     if seat == DISPATCHER {
-        return claim_next_global(c, seat);
+        return claim_next_global(c, seat, skip);
     }
-    if let Some(row) = claim_next_where(c, seat, Some(seat))? {
+    if let Some(row) = claim_next_where(c, seat, Some(seat), &[])? {
         return Ok(Some(row));
     }
-    claim_next_global(c, seat)
+    claim_next_global(c, seat, &[])
 }
 
 /// The pre-CLAIM-REPO-001 behavior: candidates from the whole queue. Kept
 /// as its own function so the dispatcher face and the seat fallback share
 /// one code path.
-fn claim_next_global(c: &rusqlite::Connection, seat: &str) -> Result<Option<QueueRow>> {
-    claim_next_where(c, seat, None)
+fn claim_next_global(
+    c: &rusqlite::Connection,
+    seat: &str,
+    skip: &[String],
+) -> Result<Option<QueueRow>> {
+    claim_next_where(c, seat, None, skip)
 }
 
 /// Shared claim walk: `repo_filter = Some(r)` restricts candidates to that
 /// repo; `None` = the whole queue. Candidates are ranked by effective
 /// priority (starvation aging) with created_at ASC tie-break, then claimed
-/// with the atomic conditional UPDATE.
+/// with the atomic conditional UPDATE. `skip` drops ids from the candidate
+/// window entirely (dispatcher drain's per-tick caps exclusions).
 fn claim_next_where(
     c: &rusqlite::Connection,
     seat: &str,
     repo_filter: Option<&str>,
+    skip: &[String],
 ) -> Result<Option<QueueRow>> {
     let now = now_secs();
     for _ in 0..32 {
+        let mut sql = format!(
+            "SELECT id, priority, created_at FROM task_queue
+             WHERE status='queued' AND (?1 IS NULL OR repo=?1)"
+        );
+        if !skip.is_empty() {
+            let placeholders: Vec<String> =
+                (0..skip.len()).map(|i| format!("?{}", i + 2)).collect();
+            sql.push_str(&format!(" AND id NOT IN ({})", placeholders.join(", ")));
+        }
+        sql.push_str(" LIMIT 64");
         let mut candidates: Vec<(String, i64, i64)> = {
-            let mut st = c.prepare(
-                "SELECT id, priority, created_at FROM task_queue
-                 WHERE status='queued' AND (?1 IS NULL OR repo=?1) LIMIT 64",
-            )?;
+            let mut st = c.prepare(&sql)?;
             let out = st
-                .query_map(rusqlite::params![repo_filter], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, i64>(1)?,
-                        r.get::<_, i64>(2)?,
-                    ))
-                })?
+                .query_map(
+                    rusqlite::params_from_iter(
+                        std::iter::once(repo_filter)
+                            .chain(skip.iter().map(|s| Some(s.as_str()))),
+                    ),
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, i64>(2)?,
+                        ))
+                    },
+                )?
                 .collect::<std::result::Result<Vec<(String, i64, i64)>, _>>()?;
             out
         };
@@ -1634,6 +1669,47 @@ mod tests {
         assert_eq!(row.status, "queued", "the reclaim result stands");
         assert_eq!(row.evidence_path, None);
         assert_eq!(row.completed_at, None);
+    }
+
+    #[test]
+    fn claim_exclusion_reaches_candidates_behind_a_blocked_head() {
+        // QUEUE-CAPS-HEAD-001: the drain released a caps-blocked head back
+        // to queued this tick — the exclusion list must keep the walk from
+        // handing the same row straight back (the 11-30 livelock) so a
+        // compliant later candidate claims on the same pass.
+        let c = mem_db();
+        let blocked = mk_task("# blocked\n[requires: missing-cap]\n");
+        let good = mk_task("# good\n");
+        let blocked_id = submit(&c, blocked.to_str().unwrap(), "r", 5, true).unwrap();
+        let good_id = submit(&c, good.to_str().unwrap(), "r", 9, true).unwrap();
+        // Nothing excluded: the higher-priority blocked head wins.
+        let head = claim_next(&c, DISPATCHER).unwrap().unwrap();
+        assert_eq!(head.id, blocked_id);
+        // Simulate the drain's caps-miss: release (attempt untouched), then
+        // re-claim with the head excluded.
+        release_waiting(&c, &blocked_id, "waiting-caps: missing-cap").unwrap();
+        let next = claim_next_excluding(&c, DISPATCHER, &[blocked_id.clone()])
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.id, good_id, "the compliant candidate claims same tick");
+        let held = get_row(&c, &blocked_id).unwrap();
+        assert_eq!(held.status, "queued", "the head keeps waiting, untouched");
+        assert_eq!(held.attempt, 0, "a caps release never attempt-counts");
+        // Excluding everything hands back None — no spin material left.
+        release_waiting(&c, &next.id, "waiting-caps").unwrap();
+        assert!(
+            claim_next_excluding(&c, DISPATCHER, &[blocked_id.clone(), next.id.clone()])
+                .unwrap()
+                .is_none()
+        );
+        // Next tick (exclusion dropped): the blocked head is offered again —
+        // capability recovery re-dispatches it.
+        let again = claim_next(&c, DISPATCHER).unwrap().unwrap();
+        assert_eq!(again.id, blocked_id);
+        // And the repo-scoped seat face never applies the dispatcher's
+        // exclusions (different caller, own window).
+        let seat_take = claim_next(&c, "r").unwrap().unwrap();
+        assert_eq!(seat_take.id, good_id, "seat face ignores tick exclusions");
     }
 
     #[test]

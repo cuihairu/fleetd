@@ -1639,6 +1639,11 @@ fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
         .sum();
     let mut running = store::queue::active_count(c)?;
     let mut dispatched = 0usize;
+    // QUEUE-CAPS-HEAD-001: jobs judged capability-blocked this tick live
+    // here; the claim walk excludes them so the drain can reach compliant
+    // candidates behind the head. Dies with the tick — the head is
+    // re-offered next tick and dispatches once its capability registers.
+    let mut caps_blocked: Vec<String> = Vec::new();
     // RES-CAPS-001: the capability facts used by the routing gate. Host
     // caps come from resource rows; seat/worker tags carry host caps into
     // the machine plane on top of their config declaration.
@@ -1695,7 +1700,9 @@ fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
         })
         .collect();
     while running < slots as i64 {
-        let Some(job) = store::queue::claim_next(c, store::queue::DISPATCHER)? else {
+        let Some(job) =
+            store::queue::claim_next_excluding(c, store::queue::DISPATCHER, &caps_blocked)?
+        else {
             break;
         };
         // Capability gate (RES-CAPS-001): a candidate covers the job's
@@ -1763,12 +1770,17 @@ fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
                     job.id,
                     requires.join(", ")
                 );
-                // break, not continue: claim_next would hand back the same
-                // just-released head (still the top candidate) and the
-                // drain loop would spin on it until the next 5 s tick
-                // (livelock, caught live 2026-11-30: 185k lines in 22 s).
-                // One blocked head pauses the drain for this tick only.
-                break;
+                // QUEUE-CAPS-HEAD-001: one blocked head no longer pauses
+                // the drain. Release it (attempt untouched) and exclude it
+                // for the rest of this tick — claim_next would otherwise
+                // hand the same just-released head straight back and the
+                // loop would spin on it (livelock, caught live 2026-11-30:
+                // 185k lines in 22 s). The exclusion lets a compliant later
+                // candidate dispatch on this same pass; the head comes back
+                // into play next tick, dispatching as soon as its
+                // capability registers.
+                caps_blocked.push(job.id.clone());
+                continue;
             }
         }
         // Job-id header injection: the seat must know how to report done
