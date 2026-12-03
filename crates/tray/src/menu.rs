@@ -27,6 +27,19 @@ pub enum MenuRow {
     Board,
     /// Quit (Chinese label, "exit fleetd").
     Quit,
+    /// The seats popup (TRAY-HEALTH-001): one nested submenu per seat, one per
+    /// row below it. Carries no id itself — it is a container.
+    Seats,
+    /// Open one seat's detail panel (the view-details row): task brief,
+    /// evidence, last pane capture. Index into the seat snapshot the menu
+    /// was built from.
+    SeatDetail(usize),
+    /// Attach one seat's pane (Chinese "attach"): tmux locally, ssh+tmux
+    /// remotely. Index into the same snapshot as SeatDetail.
+    SeatAttach(usize),
+    /// Disabled note when the seat list was truncated to MAX_MENU_SEATS —
+    /// the rest stay on the board.
+    SeatNote,
 }
 
 impl MenuRow {
@@ -38,6 +51,10 @@ impl MenuRow {
             MenuRow::Separator => "",
             MenuRow::Board => "打开看板 (flagship)",
             MenuRow::Quit => "退出 fleetd",
+            MenuRow::Seats => "席位",
+            MenuRow::SeatDetail(_) => "查看详情",
+            MenuRow::SeatAttach(_) => "attach",
+            MenuRow::SeatNote => "……（更多席位看看板）",
         }
     }
 }
@@ -46,6 +63,32 @@ impl MenuRow {
 pub fn menu_rows() -> Vec<MenuRow> {
     use MenuRow::*;
     vec![Status, Separator, Board, Separator, Quit]
+}
+
+/// The menu when the flagship answers `health` with seats (TRAY-HEALTH-001):
+/// the base plan, then — | seats popup, one seat per nested submenu carrying
+/// a detail row and an attach row. Truncated at board::MAX_MENU_SEATS with a
+/// disabled note; empty seats answer = exactly the base plan, so a flagship
+/// that does not know the health face looks like today's menu. Gated like
+/// SeatView itself (serde_json is not a non-Windows runtime dependency).
+#[cfg(any(target_os = "windows", test))]
+pub fn menu_rows_for(views: &[crate::board::SeatView]) -> Vec<MenuRow> {
+    use MenuRow::*;
+    let mut rows = menu_rows();
+    if views.is_empty() {
+        return rows;
+    }
+    rows.push(Separator);
+    rows.push(Seats);
+    let shown = views.len().min(crate::board::MAX_MENU_SEATS);
+    for i in 0..shown {
+        rows.push(SeatDetail(i));
+        rows.push(SeatAttach(i));
+    }
+    if views.len() > shown {
+        rows.push(SeatNote);
+    }
+    rows
 }
 
 #[cfg(test)]
@@ -98,5 +141,100 @@ mod tests {
             board_url(&resolve_flagship(Some("http://192.0.2.10:3790"), None)),
             "http://192.0.2.10:3790/"
         );
+    }
+
+    #[test]
+    fn menu_rows_for_extends_the_base_plan_with_seat_pairs() {
+        // No seats = exactly today's menu (a flagship without the health
+        // face must not change the menu's shape).
+        assert_eq!(menu_rows_for(&[]), menu_rows());
+        let seats = vec![
+            crate::board::SeatView {
+                seat: "kode".into(),
+                host: "coding".into(),
+                level: "healthy".into(),
+                inflight: 1,
+                stuck_review: 0,
+                idle_min: Some(0),
+                state: Some("busy".into()),
+                task: None,
+            },
+            crate::board::SeatView {
+                seat: "falcon".into(),
+                host: "-".into(),
+                level: "dead".into(),
+                inflight: 0,
+                stuck_review: 0,
+                idle_min: None,
+                state: None,
+                task: None,
+            },
+        ];
+        let rows = menu_rows_for(&seats);
+        assert_eq!(
+            rows,
+            vec![
+                MenuRow::Status,
+                MenuRow::Separator,
+                MenuRow::Board,
+                MenuRow::Separator,
+                MenuRow::Quit,
+                MenuRow::Separator,
+                MenuRow::Seats,
+                MenuRow::SeatDetail(0),
+                MenuRow::SeatAttach(0),
+                MenuRow::SeatDetail(1),
+                MenuRow::SeatAttach(1),
+            ]
+        );
+        // Container and action rows all speak (from the Seats row on).
+        let seats_i = rows
+            .iter()
+            .position(|r| matches!(r, MenuRow::Seats))
+            .unwrap();
+        let labels: Vec<_> = rows[seats_i..].iter().map(|r| r.label()).collect();
+        assert_eq!(
+            labels,
+            vec!["席位", "查看详情", "attach", "查看详情", "attach"]
+        );
+    }
+
+    #[test]
+    fn menu_rows_for_truncates_at_the_cap_with_a_note() {
+        let many: Vec<crate::board::SeatView> = (0..crate::board::MAX_MENU_SEATS as u32 + 10)
+            .map(|i| crate::board::SeatView {
+                seat: format!("s{i}"),
+                host: "-".into(),
+                level: "healthy".into(),
+                inflight: 0,
+                stuck_review: 0,
+                idle_min: None,
+                state: None,
+                task: None,
+            })
+            .collect();
+        let rows = menu_rows_for(&many);
+        assert_eq!(
+            rows.last(),
+            Some(&MenuRow::SeatNote),
+            "overflow note closes the seats block"
+        );
+        let details = rows
+            .iter()
+            .filter(|r| matches!(r, MenuRow::SeatDetail(_)))
+            .count();
+        assert_eq!(details, crate::board::MAX_MENU_SEATS);
+        assert_eq!(
+            rows.iter()
+                .filter(|r| matches!(r, MenuRow::SeatAttach(_)))
+                .count(),
+            crate::board::MAX_MENU_SEATS
+        );
+        // Exactly at the cap there is no note.
+        let exact: Vec<crate::board::SeatView> = many
+            .into_iter()
+            .take(crate::board::MAX_MENU_SEATS)
+            .collect();
+        assert_ne!(menu_rows_for(&exact).last(), Some(&MenuRow::SeatNote));
     }
 }
