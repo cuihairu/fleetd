@@ -24,6 +24,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use vault::file::FileProvider;
+use vault::seal::ShipKey;
 
 /// Persist agent identity so the loop survives restarts.
 const AGENT_CONF: &str = ".fleetd/agent.toml";
@@ -135,6 +137,9 @@ struct Pull {
     /// AGENT-F2: set for exec dispatches — run the bounded command and
     /// answer with structured JSON instead of launching claude.
     exec: Option<relay::ExecRequest>,
+    /// VAULT-002: set for secret syncs — open the sealed items under this
+    /// ship's key and land them in the file vault, answer a SecretResult.
+    secret: Option<relay::SecretDeliver>,
 }
 
 /// What one heartbeat came back with: `answered` = the flagship took the
@@ -157,6 +162,8 @@ fn beat_body(
     failed: Option<&relay::LaunchFailure>,
     launched: &[String],
     exec_results: &[relay::ExecResult],
+    secret_results: &[relay::SecretResult],
+    pubkey: Option<&str>,
 ) -> serde_json::Value {
     let mut body = json!({ "seat": seat, "head": head, "dirty": dirty, "ready": ready });
     if let Some(f) = failed {
@@ -167,6 +174,15 @@ fn beat_body(
     }
     if !exec_results.is_empty() {
         body["exec_results"] = json!(exec_results);
+    }
+    if !secret_results.is_empty() {
+        body["secret_results"] = json!(secret_results);
+    }
+    // VAULT-002: the public half rides every beat — the flagship's TOFU
+    // registration (and rotation audit) reads it; the private half never
+    // leaves the ship.
+    if let Some(pk) = pubkey {
+        body["pubkey"] = json!(pk);
     }
     body
 }
@@ -181,6 +197,8 @@ fn beat(
     ready: bool,
     launched: &[String],
     exec_results: &[relay::ExecResult],
+    secret_results: &[relay::SecretResult],
+    pubkey: Option<&str>,
 ) -> Beat {
     let body = beat_body(
         &cfg.seat,
@@ -190,6 +208,8 @@ fn beat(
         failed,
         launched,
         exec_results,
+        secret_results,
+        pubkey,
     );
     let unanswered = Beat {
         answered: false,
@@ -225,6 +245,9 @@ fn beat(
             exec: d
                 .get("exec")
                 .and_then(|e| serde_json::from_value(e.clone()).ok()),
+            secret: d
+                .get("secret")
+                .and_then(|s| serde_json::from_value(s.clone()).ok()),
         })
     });
     Beat {
@@ -462,6 +485,16 @@ pub fn run_loop(cfg: AgentConfig, workdir: &str, permission_mode: &str) -> Resul
     // AGENT-F2: structured exec answers not yet taken by the flagship —
     // carried on every beat until one gets through, then cleared.
     let mut exec_report: Vec<relay::ExecResult> = Vec::new();
+    // VAULT-002: secret-delivery answers, same carry-until-taken rule.
+    let mut secret_report: Vec<relay::SecretResult> = Vec::new();
+    // The ship's X25519 half: generated on first use, its pubkey rides
+    // every beat. A key that cannot be created (read-only HOME) only
+    // disables secret sync — the rest of the loop runs on.
+    let ship_key = ShipKey::load_or_init(None).ok();
+    let pubkey_hex = ship_key.as_ref().map(|k| k.pubkey_hex());
+    // The file-vault root the sync lands into (the `file` backend reads
+    // the very same tree — the fill path proves itself by its consumer).
+    let secrets_root = FileProvider::from_env().root().clone();
     loop {
         // Cheap every beat (PATH walk + one stat): a ship whose agent binary
         // went away holds its pull-dispatches instead of failing them one
@@ -474,11 +507,78 @@ pub fn run_loop(cfg: AgentConfig, workdir: &str, permission_mode: &str) -> Resul
             located.is_some(),
             &launched_report,
             &exec_report,
+            &secret_report,
+            pubkey_hex.as_deref(),
         );
         if beat.answered {
             failed = None;
             launched_report.clear();
             exec_report.clear();
+            secret_report.clear();
+        }
+        // VAULT-002: secret syncs run here — no claude binary needed. The
+        // sealed batch opens under this ship's key and lands in the file
+        // vault; the answer rides the next beat. The marker keeps a
+        // re-handout from re-opening the same batch (a re-apply would be
+        // harmless — same values — but the marker is cheaper and keeps the
+        // answer deterministic).
+        if let Some(pull) = &beat.pull {
+            if let Some(deliver) = &pull.secret {
+                let marker = runs_dir.join(format!("{}.secret-done", safe_name(&pull.id)));
+                let (applied, errors) = if marker.exists() {
+                    let _ = writeln!(
+                        lock,
+                        "[{}] secret {} already applied here — ack only",
+                        now(),
+                        pull.id
+                    );
+                    (deliver.items.len(), Vec::new())
+                } else {
+                    launched_report.push(pull.id.clone());
+                    let _ = writeln!(
+                        lock,
+                        "[{}] secret {}: {} item(s) (never logged: values)",
+                        now(),
+                        pull.id,
+                        deliver.items.len()
+                    );
+                    let _ = lock.flush();
+                    let mut applied = 0usize;
+                    let mut errors = Vec::new();
+                    for item in &deliver.items {
+                        match ship_key.as_ref() {
+                            None => errors.push(format!("{}: no ship key", item.reference)),
+                            Some(key) => match vault::sync::apply_one(
+                                key,
+                                &item.reference,
+                                &item.sealed,
+                                &secrets_root,
+                            ) {
+                                Ok(()) => applied += 1,
+                                Err(e) => errors.push(e),
+                            },
+                        }
+                    }
+                    let _ = std::fs::write(&marker, now());
+                    let _ = writeln!(
+                        lock,
+                        "[{}] secret {} applied={} errors={}",
+                        now(),
+                        pull.id,
+                        applied,
+                        errors.len()
+                    );
+                    (applied, errors)
+                };
+                secret_report.push(relay::SecretResult {
+                    id: pull.id.clone(),
+                    applied,
+                    errors,
+                });
+                let _ = lock.flush();
+                std::thread::sleep(Duration::from_secs(cfg.interval_secs));
+                continue;
+            }
         }
         // AGENT-F2: exec dispatches run here — no claude binary needed,
         // the answer rides the next beat, the run-dir marker keeps a
@@ -664,13 +764,15 @@ mod tests {
             seat: "ship-a".into(),
             interval_secs: 30,
         };
-        let plain = beat_body(&cfg.seat, Some("abc".into()), 2, true, None, &[], &[]);
+        let plain = beat_body(&cfg.seat, Some("abc".into()), 2, true, None, &[], &[], &[], Some("ab12"));
         assert_eq!(plain["ready"], true);
         assert!(plain.get("launch_failed").is_none());
         assert_eq!(plain["seat"], "ship-a");
         assert_eq!(plain["dirty"], 2);
+        assert_eq!(plain["pubkey"], "ab12");
         assert!(plain.get("launched").is_none(), "no ack field until there is one");
         assert!(plain.get("exec_results").is_none(), "no exec field until there is one");
+        assert!(plain.get("secret_results").is_none(), "no secret field until there is one");
         let failing = beat_body(
             &cfg.seat,
             None,
@@ -682,6 +784,8 @@ mod tests {
             }),
             &["pull-1-abc".into()],
             &[],
+            &[],
+            None,
         );
         assert_eq!(failing["ready"], false);
         assert_eq!(failing["launch_failed"]["id"], "pull-1-2");
@@ -705,11 +809,22 @@ mod tests {
                 dur_ms: 42,
                 bundle_path: None,
             }],
+            &[relay::SecretResult {
+                id: "secret-7".into(),
+                applied: 2,
+                errors: vec!["llm-automation/nope/api_key: did not open".into()],
+            }],
+            None,
         );
         assert_eq!(execs["exec_results"][0]["id"], "exec-9");
         assert_eq!(execs["exec_results"][0]["exit"], 3);
         assert_eq!(execs["exec_results"][0]["stdout_tail"], "hi");
         assert_eq!(execs["exec_results"][0]["dur_ms"], 42);
+        // VAULT-002: the delivery answer carries counts and failure shapes.
+        assert_eq!(execs["secret_results"][0]["id"], "secret-7");
+        assert_eq!(execs["secret_results"][0]["applied"], 2);
+        assert_eq!(execs["secret_results"][0]["errors"][0], "llm-automation/nope/api_key: did not open");
+        assert!(execs.get("pubkey").is_none(), "no key half until there is one");
     }
 
     #[test]
@@ -725,6 +840,7 @@ mod tests {
             task_text: text.to_string(),
             repo: "repo".into(),
             exec: None,
+            secret: None,
         }
     }
 

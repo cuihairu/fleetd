@@ -1,0 +1,14 @@
+== default-off / negative legs
+$ fleetd tools config sync
+Error: usage: fleetd tools config sync --scope <ship> --ref IDENTITY/ITEM/FIELD [--ref ...]   rc=1
+$ fleetd tools config sync --scope work-runner            (no --ref: nothing to send)
+Error: usage: ... (at least one --ref)   rc=1
+$ fleetd tools config sync --scope imac --ref probe-svc/probe-svc/api_key   (ship never beat: no key)
+Error: ship imac has no registered agent key yet - it registers on its first heartbeat; run the ship's agent first   rc=1
+$ ... PERSONA_CONNECT_TOKEN=pconn-wrong fleetd tools config sync --scope work-runner --ref ...
+Error: credential refused: persona connect token rejected (HTTP 401)   rc=1
+
+== re-sync produces a fresh sealed payload (ephemeral key per seal):
+deliveries: 2  ciphertexts differ: True
+ship log: "secret secret-1796322940-28c32755: 1 item(s)" -> "applied=1 errors=0" (overwrite in place)
+ledger states: [('done',), ('done',)]

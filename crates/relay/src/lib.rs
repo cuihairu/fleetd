@@ -9,6 +9,7 @@
 pub mod forward;
 pub mod relay;
 
-pub use forward::{queue_exec, queue_pull};
+pub use forward::{queue_exec, queue_pull, queue_secret};
 pub use forward::{ExecRequest, ExecResult, PullDispatch};
+pub use forward::{SecretDeliver, SecretItem, SecretResult};
 pub use relay::{heartbeat, Heartbeat, HeartbeatReply, LaunchFailure};

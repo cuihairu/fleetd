@@ -3700,9 +3700,63 @@ fn main() -> Result<()> {
                     ),
                 }
             }
+            Some("config") => match args.get(3).map(String::as_str) {
+                // VAULT-002: the distribution face — flagship pulls the
+                // named persona items, seals each to the ship's registered
+                // public half, and queues the sealed batch on the pull
+                // exchange. Default off: nothing moves without this exact
+                // command naming both a scope and at least one ref.
+                Some("sync") => {
+                    let usage = "usage: fleetd tools config sync --scope <ship> --ref IDENTITY/ITEM/FIELD [--ref ...]";
+                    let scope = args
+                        .iter()
+                        .position(|a| a == "--scope")
+                        .and_then(|i| args.get(i + 1))
+                        .map(String::as_str)
+                        .context(usage)?;
+                    let refs: Vec<String> = args
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, a)| a.as_str() == "--ref")
+                        .filter_map(|(i, _)| args.get(i + 1).cloned())
+                        .collect();
+                    anyhow::ensure!(!refs.is_empty(), "{usage} (at least one --ref)");
+                    let pubkey_hex = register::registry::agent_pubkey(scope)?
+                        .context(format!(
+                            "ship {scope} has no registered agent key yet — it registers on its first heartbeat; run the ship's agent first"
+                        ))?;
+                    let pk = vault::seal::pubkey_from_hex(&pubkey_hex)
+                        .context("registered agent key is malformed")?;
+                    let provider = vault::from_env().context("no credential backend")?;
+                    let mut items = Vec::with_capacity(refs.len());
+                    for raw in &refs {
+                        let r = fleetd_core::cred::SecretRef::parse(raw)?;
+                        let secret = provider.fetch(&r)?;
+                        // Seal, then drop the plaintext: `Secret` zeroes on
+                        // drop and nothing here prints or persists it — the
+                        // ledger only ever sees the sealed batch.
+                        let sealed =
+                            vault::seal::seal_b64(&pk, secret.expose().as_bytes())?;
+                        items.push(relay::SecretItem {
+                            reference: raw.clone(),
+                            sealed,
+                        });
+                    }
+                    let id = relay::queue_secret(scope, &items)?;
+                    let names: Vec<&str> = refs.iter().map(String::as_str).collect();
+                    println!(
+                        "queued secret sync id={id} scope={scope} items={} refs=[{}] (sealed to {scope}'s key; delivered on the next heartbeat)",
+                        items.len(),
+                        names.join(", ")
+                    );
+                }
+                _ => {
+                    println!("usage: fleetd tools config sync --scope <ship> --ref IDENTITY/ITEM/FIELD [--ref ...]");
+                }
+            },
             _ => {
                 println!(
-                    "usage: fleetd tools list | tools install <agent> [--host <alias>] | tools configure <claude|codex> [--host <alias>]"
+                    "usage: fleetd tools list | tools install <agent> [--host <alias>] | tools configure <claude|codex> [--host <alias>] | tools config sync --scope <ship> --ref <IDENTITY/ITEM/FIELD>"
                 );
             }
         },

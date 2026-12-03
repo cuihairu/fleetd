@@ -19,6 +19,12 @@ pub struct PullDispatch {
     /// ExecResult on the next beat. Absent = an agent task.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exec: Option<ExecRequest>,
+    /// VAULT-002: set when this dispatch is a secret delivery (task_text
+    /// stays empty, payload is sealed to the ship's key); the ship opens
+    /// it and lands the values in its file vault, answering a
+    /// SecretResult on the next beat. Absent = an agent task.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret: Option<SecretDeliver>,
 }
 
 /// AGENT-F2: a typed exec request — the ship runs `cmd` (bounded by
@@ -33,6 +39,35 @@ pub struct ExecRequest {
     /// Ship-local paths to tar into the bundle pushed back on completion.
     #[serde(default)]
     pub collect: Vec<String>,
+}
+
+/// VAULT-002: one distributed secret as it rides the pull exchange — the
+/// reference (IDENTITY/ITEM/FIELD, validated flagship-side) and the value
+/// sealed to the ship's registered public key, base64. Only ciphertext
+/// crosses this type: the flagship holds the plaintext in memory long
+/// enough to seal, then drops it.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SecretItem {
+    pub reference: String,
+    pub sealed: String,
+}
+
+/// VAULT-002: the typed payload of a `secret` pull dispatch — a batch of
+/// sealed items the ship opens with its own private half and lands at
+/// `~/.fleetd/secrets/<identity>/<item>/<field>` (0600).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SecretDeliver {
+    pub items: Vec<SecretItem>,
+}
+
+/// VAULT-002: the ship's per-delivery answer — how many items landed and
+/// the per-item failure shapes (references and stages, no values).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SecretResult {
+    pub id: String,
+    pub applied: usize,
+    #[serde(default)]
+    pub errors: Vec<String>,
 }
 
 fn exec_default_timeout() -> u64 {
@@ -104,17 +139,28 @@ pub(crate) fn pending_pull(c: &Connection, seat: &str) -> Result<Option<PullDisp
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )?;
         // AGENT-F2: exec rows carry their typed request in `payload` and
-        // never read a task file; agent tasks keep the file-backed shape.
-        let exec = if kind.as_deref() == Some("exec") {
-            let raw = payload.unwrap_or_default();
-            Some(
-                serde_json::from_str(&raw)
-                    .with_context(|| format!("parse exec payload for {id}"))?,
-            )
-        } else {
-            None
-        };
-        let text = if exec.is_none() {
+        // never read a task file; VAULT-002: secret rows carry the sealed
+        // batch the same way; agent tasks keep the file-backed shape.
+        let mut exec = None;
+        let mut secret = None;
+        match kind.as_deref() {
+            Some("exec") => {
+                let raw = payload.unwrap_or_default();
+                exec = Some(
+                    serde_json::from_str(&raw)
+                        .with_context(|| format!("parse exec payload for {id}"))?,
+                );
+            }
+            Some("secret") => {
+                let raw = payload.unwrap_or_default();
+                secret = Some(
+                    serde_json::from_str(&raw)
+                        .with_context(|| format!("parse secret payload for {id}"))?,
+                );
+            }
+            _ => {}
+        }
+        let text = if exec.is_none() && secret.is_none() {
             std::fs::read_to_string(&task_file).unwrap_or_default()
         } else {
             String::new()
@@ -125,6 +171,7 @@ pub(crate) fn pending_pull(c: &Connection, seat: &str) -> Result<Option<PullDisp
             task_text: text,
             repo,
             exec,
+            secret,
         }));
     }
     Ok(None)
@@ -255,6 +302,58 @@ pub fn queue_exec(seat: &str, req: &ExecRequest) -> Result<String> {
     let note = serde_json::json!({ "id": id, "cmd": req.cmd });
     store::ledger::record_event(&c, seat, "agent.exec.queued", None, Some(&note.to_string()))?;
     Ok(id)
+}
+
+/// Queue a secret delivery for a ship (VAULT-002, flagship side: `fleetd
+/// tools config sync`). `items` carries only ciphertext — the flagship's
+/// plaintext never reaches this call, so the ledger stores nothing but
+/// sealed payloads. The audit event names the references, never values.
+pub fn queue_secret(seat: &str, items: &[SecretItem]) -> Result<String> {
+    anyhow::ensure!(
+        !items.is_empty(),
+        "secret delivery needs at least one item"
+    );
+    let c = db()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let id = format!("secret-{}-{}", now, uuid_lite());
+    let payload = serde_json::to_string(&SecretDeliver {
+        items: items.to_vec(),
+    })
+    .with_context(|| "encode secret payload")?;
+    c.execute(
+        "INSERT INTO tasks(id,host,repo,task_file,state,created_at,kind,payload)
+         VALUES(?1,?2,'','', 'pending-pull',?3,'secret',?4)",
+        rusqlite::params![id, seat, now, payload],
+    )
+    .with_context(|| "queue secret task")?;
+    let refs: Vec<&str> = items.iter().map(|i| i.reference.as_str()).collect();
+    let note = serde_json::json!({ "id": id, "refs": refs, "count": refs.len() });
+    store::ledger::record_event(&c, seat, "vault.sync.queued", None, Some(&note.to_string()))?;
+    Ok(id)
+}
+
+/// The ship answered a secret delivery (VAULT-002): the row settles to
+/// `done` with the per-item outcome stored on the row and in the event
+/// stream. Only a row still out (`dispatched`/`launched`) for that seat
+/// moves — repeated answers and unknown ids are harmless no-ops.
+pub(crate) fn secret_result(c: &Connection, seat: &str, res: &SecretResult) -> Result<()> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let note = serde_json::to_string(res).unwrap_or_default();
+    let changed = c.execute(
+        "UPDATE tasks SET state = 'done', finished_at = ?2, result = ?3
+         WHERE id = ?1 AND host = ?4 AND state IN ('dispatched','launched')",
+        rusqlite::params![res.id, now, note, seat],
+    )?;
+    if changed > 0 {
+        store::ledger::record_event(c, seat, "vault.sync.applied", None, Some(&note))?;
+    }
+    Ok(())
 }
 
 /// The ship answered an exec request (AGENT-F2): the row settles to

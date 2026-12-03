@@ -9,6 +9,11 @@ description = "fleetd vault: credential backends behind the SecretProvider seam 
 fleetd-core = { path = "../core" }
 anyhow.workspace = true
 serde_json.workspace = true
+# VAULT-002: public-key seal for fleet distribution (libsodium sealed-box
+# shape: ephemeral X25519 + XSalsa20-Poly1305). Pure Rust, no openssl.
+crypto_box = { version = "0.9", features = ["std", "seal"] }
+# The sealed payload rides the JSON wire base64'd (same lock as core).
+base64 = "0.22"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Networking_WinSock"] }

@@ -1,0 +1,10 @@
+== wire capture: every byte between ship and flagship (curl proxy :3797 -> flagship :3798)
+-- transcript size: 6144 bytes (multiple heartbeats + 2 secret handouts + answers)
+-- the secret dispatch IS on the wire, as ciphertext only:
+"secret":{"items":[{"reference":"probe-svc/probe-svc/api_key","sealed":"gVSpbECy8NgBdoeYPoSY8ArUQLaVkA3mJ+0cKuZCsk0QALN7Yz9hDQD7B7eg9Ar0MQoj...
+-- plaintext value on the wire (want 0):
+0
+-- plaintext anywhere in the flagship tree incl. ledger (want 0):
+0
+-- plaintext in the ledger specifically (want 0):
+0

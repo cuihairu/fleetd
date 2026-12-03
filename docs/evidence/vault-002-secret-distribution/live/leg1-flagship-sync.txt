@@ -1,0 +1,14 @@
+== flagship sync (explicit, default-off face) — 2026-12-04
+$ FLEETD_PERSONA_SOCK=/tmp/vault-persona/connect.sock PERSONA_CONNECT_TOKEN=pconn-probe \
+  fleetd tools config sync --scope work-runner --ref probe-svc/probe-svc/api_key
+queued secret sync id=secret-1796322843-37258d14 scope=work-runner items=1 refs=[probe-svc/probe-svc/api_key] (sealed to work-runner's key; delivered on the next heartbeat)
+
+-- task row (ledger):
+('secret-1796322843-37258d14', 'work-runner', 'pending-pull', 'secret',
+ '{"items":[{"reference":"probe-svc/probe-svc/api_key","sealed...')
+
+-- audit event:
+('vault.sync.queued', '{"count":1,"id":"secret-1796322843-37258d14","refs":["probe-svc/probe-svc/api_key"]}')
+
+-- TOFU pubkey registration (learned from the heartbeat stream):
+('work-runner', '40f43a2aa77f9551...', first_seen=1796322710)

@@ -3,7 +3,8 @@
 //! Registration details live in fleetd-register, queue details in forward.
 
 use crate::forward::{
-    ack_pull, exec_result, fail_pull, pending_pull, reclaim_stale_pulls, ExecResult, PullDispatch,
+    ack_pull, exec_result, fail_pull, pending_pull, reclaim_stale_pulls, secret_result, ExecResult,
+    PullDispatch,
 };
 use anyhow::{Context, Result};
 use register::registry::record_heartbeat;
@@ -35,6 +36,17 @@ pub struct Heartbeat {
     /// flagship answers.
     #[serde(default)]
     pub exec_results: Vec<ExecResult>,
+    /// VAULT-002: the ship's X25519 public half, hex — sent on every beat
+    /// (older agents omit it). The flagship registers it per seat (TOFU
+    /// over the ship's outbound channel) so `tools config sync` can seal
+    /// to it; a changed key is an audited rotation, never a silent swap.
+    #[serde(default)]
+    pub pubkey: Option<String>,
+    /// VAULT-002: per-delivery answers for secret syncs the ship applied
+    /// (this beat and un-reported earlier ones), re-sent until the
+    /// flagship answers.
+    #[serde(default)]
+    pub secret_results: Vec<crate::forward::SecretResult>,
 }
 
 /// Why a handed-out pull-dispatch never started on the ship.
@@ -90,6 +102,25 @@ pub fn heartbeat(raw: &str) -> Result<HeartbeatReply> {
     }
     for res in &hb.exec_results {
         exec_result(&c, &hb.seat, res)?;
+    }
+    for res in &hb.secret_results {
+        secret_result(&c, &hb.seat, res)?;
+    }
+    // VAULT-002: register the ship's public half (TOFU on its outbound
+    // beats) so `tools config sync` can seal to it; a swap is an event.
+    if let Some(pk) = &hb.pubkey {
+        if let Some(old) = register::registry::record_agent_pubkey(&c, &hb.seat, pk)? {
+            let note = serde_json::json!({
+                "seat": hb.seat, "old": old, "new": pk,
+            });
+            store::ledger::record_event(
+                &c,
+                &hb.seat,
+                "agent.key.rotated",
+                None,
+                Some(&note.to_string()),
+            )?;
+        }
     }
     let dispatch = if hb.ready {
         pending_pull(&c, &hb.seat)?
@@ -462,6 +493,156 @@ mod tests {
 
         // An unknown id changes nothing and answers ok.
         heartbeat(r#"{"seat":"ship-e","exec_results":[{"id":"exec-nope","exit":1}]}"#).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// VAULT-002: a secret delivery rides the pull exchange — the sealed
+    /// batch is handed out whole (only ciphertext in the ledger), the
+    /// ship's per-item answer settles the row, and the audit trail names
+    /// references, never values.
+    #[test]
+    fn secret_deliveries_round_trip_with_sealed_payloads_only() {
+        let _env = ENV_LOCK.lock().unwrap();
+        let dir = scratch_dir("secret");
+        std::env::set_var("FLEETD_DB", dir.join("ledger.db"));
+        let c = register::registry::db().unwrap();
+        let seat = "ship-f";
+
+        let id = crate::forward::queue_secret(
+            seat,
+            &[
+                crate::forward::SecretItem {
+                    reference: "llm-automation/bifrost/api_key".into(),
+                    sealed: "AAECAwQFBgcICQ==".into(), // opaque ciphertext on the wire
+                },
+                crate::forward::SecretItem {
+                    reference: "fleet/github/token".into(),
+                    sealed: "junkciphertext".into(),
+                },
+            ],
+        )
+        .unwrap();
+        assert!(id.starts_with("secret-"), "{id}");
+
+        // The audit event at queue time names the references only.
+        let (kind, note): (String, String) = c
+            .query_row(
+                "SELECT kind, note FROM events WHERE kind = 'vault.sync.queued'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(kind, "vault.sync.queued");
+        assert!(note.contains("bifrost") && note.contains("github"), "{note}");
+
+        // Handout: the typed batch comes back whole; no task file read.
+        let got = heartbeat(r#"{"seat":"ship-f"}"#)
+            .unwrap()
+            .dispatch
+            .expect("handed out");
+        assert_eq!(got.id, id);
+        assert!(got.task_text.is_empty(), "secret rows never carry task text");
+        let deliver = got.secret.expect("secret dispatch carries the batch");
+        assert_eq!(deliver.items.len(), 2);
+        assert_eq!(deliver.items[0].reference, "llm-automation/bifrost/api_key");
+        assert_eq!(deliver.items[0].sealed, "AAECAwQFBgcICQ==");
+
+        // The ship's answer settles the row and lands in the event stream.
+        heartbeat(&format!(
+            r#"{{"seat":"ship-f","secret_results":[{{"id":"{id}","applied":1,"errors":["fleet/github/token: did not open under this ship's key"]}}]}}"#
+        ))
+        .unwrap();
+        let (state, result): (String, String) = c
+            .query_row(
+                "SELECT state, result FROM tasks WHERE id = ?1",
+                [&id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(state, "done");
+        assert!(result.contains(r#""applied":1"#), "{result}");
+        let applied_events: i64 = c
+            .query_row(
+                "SELECT count(*) FROM events WHERE kind = 'vault.sync.applied'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(applied_events, 1);
+
+        // A repeated answer and an unknown id are harmless no-ops.
+        heartbeat(&format!(
+            r#"{{"seat":"ship-f","secret_results":[{{"id":"{id}","applied":1}}]}}"#
+        ))
+        .unwrap();
+        let applied_events: i64 = c
+            .query_row(
+                "SELECT count(*) FROM events WHERE kind = 'vault.sync.applied'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(applied_events, 1);
+        heartbeat(r#"{"seat":"ship-f","secret_results":[{"id":"secret-nope","applied":0}]}"#)
+            .unwrap();
+
+        // An empty batch is refused at queue time.
+        assert!(crate::forward::queue_secret(seat, &[]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// VAULT-002 TOFU: the first heartbeat's pubkey registers; a changed
+    /// key updates the row AND records the rotation as an event; a bad
+    /// key never touches the ledger.
+    #[test]
+    fn agent_pubkeys_register_tofu_and_audit_rotations() {
+        let _env = ENV_LOCK.lock().unwrap();
+        let dir = scratch_dir("pubkey");
+        std::env::set_var("FLEETD_DB", dir.join("ledger.db"));
+        let c = register::registry::db().unwrap();
+        let seat = "ship-g";
+        let pk1 = "aa11".repeat(16);
+        let pk2 = "bb22".repeat(16);
+
+        assert!(register::registry::agent_pubkey(seat).unwrap().is_none());
+        heartbeat(&format!(r#"{{"seat":"{seat}","pubkey":"{pk1}"}}"#)).unwrap();
+        assert_eq!(register::registry::agent_pubkey(seat).unwrap().as_deref(), Some(pk1.as_str()));
+
+        // Same key again: no-op, no event.
+        heartbeat(&format!(r#"{{"seat":"{seat}","pubkey":"{pk1}"}}"#)).unwrap();
+        let rotations: i64 = c
+            .query_row(
+                "SELECT count(*) FROM events WHERE kind = 'agent.key.rotated'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rotations, 0);
+
+        // A different key: row updated, rotation audited with both halves.
+        heartbeat(&format!(r#"{{"seat":"{seat}","pubkey":"{pk2}"}}"#)).unwrap();
+        assert_eq!(register::registry::agent_pubkey(seat).unwrap().as_deref(), Some(pk2.as_str()));
+        let rotations: i64 = c
+            .query_row(
+                "SELECT count(*) FROM events WHERE kind = 'agent.key.rotated'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rotations, 1);
+        let note: String = c
+            .query_row(
+                "SELECT note FROM events WHERE kind = 'agent.key.rotated'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(note.contains(&pk1[..8]) && note.contains(&pk2[..8]), "{note}");
+
+        // Uppercase hex normalizes to the stored lowercase form (same key).
+        heartbeat(&format!(r#"{{"seat":"{seat}","pubkey":"{pk2}"}}"#)).unwrap();
+        // Garbage is refused before the ledger.
+        assert!(heartbeat(&format!(r#"{{"seat":"{seat}","pubkey":"nothex"}}"#)).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

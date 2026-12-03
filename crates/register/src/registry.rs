@@ -2,7 +2,7 @@
 //! Its own crate fleetd-register since 2026-11-27 (registry and forwarding split).
 
 use anyhow::{Context, Result};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 pub const TABLE: &str = "
 CREATE TABLE IF NOT EXISTS agent_seen (
@@ -14,11 +14,73 @@ CREATE TABLE IF NOT EXISTS agent_seen (
 );
 ";
 
+/// VAULT-002: the ships' registered X25519 public halves (hex), learned
+/// TOFU from the heartbeat stream. Public halves only — no secret key
+/// material ever lands here.
+pub const KEY_TABLE: &str = "
+CREATE TABLE IF NOT EXISTS agent_keys (
+    seat TEXT PRIMARY KEY,
+    pubkey TEXT NOT NULL,
+    first_seen INTEGER NOT NULL
+);
+";
+
 pub fn db() -> Result<Connection> {
     let c = store::ledger::open()?;
     c.execute_batch(TABLE)
         .with_context(|| "create agent_seen table")?;
+    c.execute_batch(KEY_TABLE)
+        .with_context(|| "create agent_keys table")?;
     Ok(c)
+}
+
+/// Register a seat's public half (VAULT-002). TOFU with an audit trail:
+/// the first sighting is recorded silently; a DIFFERENT key returns the
+/// old one so the caller can record the rotation (and the row is updated
+/// — the ship that beats last wins, the operator reads the event stream).
+/// The key is validated as 64 hex chars before it touches the ledger.
+/// Returns `Some(old)` on a rotation, `None` on first sighting or no-op.
+pub fn record_agent_pubkey(c: &Connection, seat: &str, pubkey: &str) -> Result<Option<String>> {
+    let pk = pubkey.trim().to_ascii_lowercase();
+    if pk.len() != 64 || !pk.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        anyhow::bail!("agent pubkey is not 64 hex chars");
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let existing: Option<String> = c
+        .query_row("SELECT pubkey FROM agent_keys WHERE seat = ?1", [seat], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    match existing {
+        Some(old) if old == pk => Ok(None),
+        Some(old) => {
+            c.execute(
+                "UPDATE agent_keys SET pubkey = ?2 WHERE seat = ?1",
+                rusqlite::params![seat, pk],
+            )?;
+            Ok(Some(old))
+        }
+        None => {
+            c.execute(
+                "INSERT INTO agent_keys(seat,pubkey,first_seen) VALUES(?1,?2,?3)",
+                rusqlite::params![seat, pk, now],
+            )?;
+            Ok(None)
+        }
+    }
+}
+
+/// The registered public half for a seat (VAULT-002 sync face), hex.
+pub fn agent_pubkey(seat: &str) -> Result<Option<String>> {
+    let c = db()?;
+    c.query_row("SELECT pubkey FROM agent_keys WHERE seat = ?1", [seat], |r| {
+        r.get(0)
+    })
+    .optional()
+    .map_err(Into::into)
 }
 
 /// Record one heartbeat's liveness payload.

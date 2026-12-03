@@ -32,6 +32,11 @@ impl FileProvider {
     pub fn path_for(&self, r: &SecretRef) -> PathBuf {
         self.root.join(&r.identity).join(&r.item).join(&r.field)
     }
+
+    /// The tree root (VAULT-002: the agent lands synced secrets here).
+    pub fn root(&self) -> &PathBuf {
+        &self.root
+    }
 }
 
 impl SecretProvider for FileProvider {

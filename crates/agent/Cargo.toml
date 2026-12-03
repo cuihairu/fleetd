@@ -9,6 +9,7 @@ description = "fleetd agent face: heartbeat pull loop and executor (runs on ever
 store = { path = "../store" }
 fleetd-core = { path = "../core" }
 relay = { path = "../relay" }
+vault = { path = "../vault" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

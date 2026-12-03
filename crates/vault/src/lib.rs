@@ -10,6 +10,8 @@
 pub mod file;
 pub mod http;
 pub mod persona;
+pub mod seal;
+pub mod sync;
 
 use fleetd_core::cred::SecretProvider;
 

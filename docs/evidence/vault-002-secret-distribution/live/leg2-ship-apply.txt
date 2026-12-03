@@ -1,0 +1,14 @@
+[1796322861] secret secret-1796322843-37258d14: 1 item(s) (never logged: values)
+[1796322861] secret secret-1796322843-37258d14 applied=1 errors=0
+[1796322891] beat ok (no dispatch)
+[1796322921] beat ok (no dispatch)
+[1796322951] secret secret-1796322940-28c32755: 1 item(s) (never logged: values)
+[1796322951] secret secret-1796322940-28c32755 applied=1 errors=0
+[1796322981] beat ok (no dispatch)
+[1796323011] beat ok (no dispatch)
+-- landed file:
+/tmp/fleetd-vault/.fleetd/secrets/probe-svc/probe-svc/api_key mode=600 size=23
+-- value (synthetic probe, not a real key):
+sk-probe-vault-002-live
+-- VAULT-001 file backend reads it (cred check):
+ok backend=file source=/tmp/fleetd-vault/.fleetd/secrets ref=probe-svc/probe-svc/api_key len=23 sha256=f6026eeff275
