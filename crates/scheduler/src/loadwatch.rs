@@ -287,18 +287,35 @@ pub fn face_load(host_filter: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// The configured NAME of the self host (the host whose ssh alias is
-/// "local"). Falls back to "coding" when config is unavailable.
-pub fn ledger_self_name() -> String {
-    fleetd_core::config::FleetConfig::load(None)
-        .ok()
-        .and_then(|cfg| {
-            cfg.hosts
-                .iter()
-                .find(|h| h.ssh == "local")
-                .map(|h| h.name.clone())
+/// The configured NAME of the self host, for display and ledger records
+/// (SEAT-HOST-SPLIT-001: "local" is an ssh transport sentinel, never a
+/// machine display name). Resolution: a host whose ssh alias is "local",
+/// else the host matching this machine's hostname (the usual shape —
+/// this box is `coding` with `ssh = "coding"`), else None.
+pub fn configured_self_name() -> Option<String> {
+    if let Ok(env_name) = std::env::var("FLEETD_SELF_HOST") {
+        if !env_name.trim().is_empty() {
+            return Some(env_name);
+        }
+    }
+    let cfg = fleetd_core::config::FleetConfig::load(None).ok()?;
+    cfg.hosts
+        .iter()
+        .find(|h| h.ssh == "local")
+        .or_else(|| {
+            let hostname = std::process::Command::new("hostname")
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())?;
+            cfg.hosts.iter().find(|h| h.name == hostname)
         })
-        .unwrap_or_else(|| "coding".into())
+        .map(|h| h.name.clone())
+}
+
+/// The display/record name of this machine (ledger samples, board faces).
+/// Falls back to "coding" when nothing identifies the box.
+pub fn ledger_self_name() -> String {
+    configured_self_name().unwrap_or_else(|| "coding".into())
 }
 
 /// `fleetd load sample`: one local sample through the gate flow.
@@ -396,7 +413,27 @@ pub fn load_tick(cfg: &fleetd_core::config::FleetConfig, round: u64) -> Result<(
                 Ok(sample) => {
                     let _ = record_and_gate(&c, &host.name, &sample, &gcfg);
                 }
-                Err(e) => eprintln!("LOAD remote sample {} failed: {e:#}", host.name),
+                Err(e) => {
+                    // A failed sample must not blind the gate: reuse the most
+                    // recent valid sample (stays fresh for sample_max_age_secs,
+                    // so a dead host still gates OPEN as "unknown"). Without
+                    // this, a transient scp/ssh blip (imac once gap 1254s)
+                    // leaves the gate stale for 5+ minutes — any spike in
+                    // that window is invisible and the host looks free.
+                    // Reuse cadence: at most once per sample round so a
+                    // permanently dead host still goes stale via age.
+                    eprintln!("LOAD remote sample {} failed: {e:#}", host.name);
+                    if let Ok(Some((sample, _gate))) =
+                        store::loadsample::latest(&c, &host.name)
+                    {
+                        if gcfg.sample_max_age_secs
+                            >= store::loadsample::now_secs() - sample.sampled_at
+                        {
+                            let _ = record_and_gate(&c, &host.name, &sample, &gcfg);
+                            eprintln!("LOAD {} reused last valid sample", host.name);
+                        }
+                    }
+                }
             }
         }
     }
