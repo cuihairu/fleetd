@@ -1,0 +1,13 @@
+build	Build flagship + tray (native msvc)	2026-12-01T19:20:08.9125175Z error[E0433]: cannot find `unix` in `os`
+build	Build flagship + tray (native msvc)	2026-12-01T19:20:08.9127207Z  --> crates\vault\src\http.rs:8:14
+build	Build flagship + tray (native msvc)	2026-12-01T19:20:08.9128445Z   |
+build	Build flagship + tray (native msvc)	2026-12-01T19:20:08.9147425Z 8 | use std::os::unix::net::UnixStream;
+build	Build flagship + tray (native msvc)	2026-12-01T19:20:08.9306972Z   |              ^^^^ could not find `unix` in `os`
+build	Build flagship + tray (native msvc)	2026-12-01T19:20:08.9314204Z   |
+build	Build flagship + tray (native msvc)	2026-12-01T19:20:08.9463555Z note: found an item that was configured out
+build	Build flagship + tray (native msvc)	2026-12-01T19:20:08.9466435Z  --> /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std\src\os\mod.rs:49:4
+build	Build flagship + tray (native msvc)	2026-12-01T19:20:08.9575068Z   |
+build	Build flagship + tray (native msvc)	2026-12-01T19:20:08.9643069Z   = note: the item is gated behind the `unix` feature
+build	Build flagship + tray (native msvc)	2026-12-01T19:20:08.9782284Z 
+build	Build flagship + tray (native msvc)	2026-12-01T19:20:08.9879635Z warning: unused import: `self`
+build	Build flagship + tray (native msvc)	2026-12-01T19:20:08.9911921Z  --> crates\store\src\dispatch_io.rs:5:26
