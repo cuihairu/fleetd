@@ -8,7 +8,7 @@
 //!
 //! The per-OS EXPECTED lists are the task-book catalogs: what a host of
 //! this os *would* carry. A manager missing from the probe rows is
-//! reported `present=false` so "列全" (list them all) is verifiable
+//! reported `present=false` so listing every expected item is verifiable
 //! against the expected set, not just against what happened to be found.
 
 use serde::{Deserialize, Serialize};

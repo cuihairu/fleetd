@@ -90,7 +90,7 @@ pub fn read_cmd(os: &str, mgr: &str) -> Option<String> {
         }
         "scoop" => "scoop bucket list".into(),
         // NB: `source list` on winget 1.29 rejects --accept-source-agreements
-        // ("当前命令无法识别参数名称", exit 2) — that flag belongs to other
+        // ("unrecognized parameter name", exit 2) — that flag belongs to other
         // subcommands; the plain form lists without interaction.
         "winget" => "winget source list".into(),
         "brew" => {
@@ -436,7 +436,7 @@ pub enum MirrorKind {
     /// env exports into the shell profile (brew)
     ProfileEnv(&'static [(&'static str, &'static str)]),
     /// winget/scoop: no China mirror exists; the supported switch is
-    /// resetting to the vendor source ("官方源配置法")
+    /// resetting to the vendor source (the official-source reset method)
     VendorReset,
 }
 

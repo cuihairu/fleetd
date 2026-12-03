@@ -90,11 +90,12 @@ pub fn resolve_board_url() -> String {
 
 /// Build the native panel's text from one `board` socket answer. Pure, and
 /// living here (not tray.rs) so every platform's tests pin the rendering
-/// contract. SEAT-HOST-SPLIT-001 (2026-12-03 user order: 机器是机器，席位是席位):
-/// the seats section lists real seats only — serve already keeps machine
-/// rows out of `seats` — and each busy seat carries its in-flight task line
-/// (id + repo + state + head + stall marker). Machines render in their own
-/// 主机 section, fed by the board answer's `hosts` array (/v1/load data).
+/// contract. SEAT-HOST-SPLIT-001 (2026-12-03 user order: machines are
+/// machines, seats are seats): the seats section lists real seats only —
+/// serve already keeps machine rows out of `seats` — and each busy seat
+/// carries its in-flight task line (id + repo + state + head + stall
+/// marker). Machines render in their own hosts section, fed by the board
+/// answer's `hosts` array (/v1/load data).
 #[cfg(any(target_os = "windows", test))]
 pub fn board_lines(json: &str) -> Vec<String> {
     let v: serde_json::Value = match serde_json::from_str(json) {

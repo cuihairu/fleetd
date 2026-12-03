@@ -19,6 +19,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cjk_comment_lexer import cjk_comment_spans, line_of_offset  # noqa: E402
 
+# The report prints the offending CJK text; on Windows the console codec is
+# cp1252 and printing it raises UnicodeEncodeError, turning a clean gate
+# failure into a traceback. Never let encoding mask the real verdict.
+for _stream in (sys.stdout, sys.stderr):
+    _stream.reconfigure(encoding="utf-8", errors="replace")
+
 EXTS = ("*.rs", "*.py", "*.sh")
 
 
