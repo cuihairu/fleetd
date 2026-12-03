@@ -5,7 +5,7 @@
 //! channel directory and the ledger writes.
 //!
 //! Channel layout under `<fleetd_home>/seats/<seat>/`:
-//!   stream.jsonl   raw stream-json lines, every turn appended (落盘 全量)
+//!   stream.jsonl   raw stream-json lines, every turn appended in full
 //!   transcript.txt human digest (assistant text / tools / result lines)
 //!   session-id     the last claude session id (--resume power-cycle face)
 //!   state.json     runner heartbeat: phase, pid, exit, result facts
