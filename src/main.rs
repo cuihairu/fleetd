@@ -4615,7 +4615,11 @@ fn seat_feed_list(c: &Connection, limit: i64) -> Result<()> {
     for r in rows {
         let (ts, seat, note) = r?;
         let when = chrono::DateTime::from_timestamp(ts, 0)
-            .map(|d| d.format("%m-%d %H:%M").to_string())
+            .map(|d| {
+                d.with_timezone(&chrono::Local)
+                    .format("%m-%d %H:%M")
+                    .to_string()
+            })
             .unwrap_or_else(|| ts.to_string());
         println!("{when} {seat:16} {}", note.unwrap_or_default());
     }
