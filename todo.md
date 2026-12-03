@@ -92,7 +92,7 @@
 - [ ] TOOLFACE-001 [P3] 席位工具面集中管理 skill/mcp/tools，`fleetd mcp list` 显示各席注册状态；不做技能内容审核：验收=bootstrap 装的席全绿
 - [ ] COMPONENT-TREE-001 [P3] 组件树：机器能力树形组织与路由（用户令 11-28）；依赖 MCP-TOOLS（capabilities 实体）+ DBMETA（已交付）：验收=树查询 API + 路由命中单测
 - [ ] RITUAL-001 [P3] 需求流程化：需求拆解→用户核对（硬门）→原子化 todo（格式 `- [ ] ID：动词一句 + 验收一行 + 依赖`），执行席只拿原子 todo（用户令 11-28）：验收=一份真实需求走完全链
-- [ ] TRAY-ROLLOUT-MENU [P3] 船上 tray.exe（cuihaitao / imac）换血到含 c98bb82 的 windows msvc artifact，右键菜单只剩 5 行（状态行 / — / 打开看板 / — / 退出 fleetd）：验收=UIA 读两船 tray 菜单各 5 行、无「打开面板」「本机看板」「全局看板」字样
+- [x] TRAY-ROLLOUT-MENU [P3] 船上 tray.exe（cuihaitao / imac）换血到含 c98bb82 的 windows msvc artifact，右键菜单只剩 5 行（状态行 / — / 打开看板 / — / 退出 fleetd）：验收=UIA 读两船 tray 菜单各 5 行、无「打开面板」「本机看板」「全局看板」字样 —— **2026-12-04 收口**：nightly artifact d7c1f40c… certutil 双端对齐换血两船（in-place 文件名不动，.bak-rollout 急退）；imac 解锁会话真输入驱动（UIA 定位图标+物理右键）实拍 5 行纯菜单 live/imac-menu.png（状态行/—/打开看板 (flagship)/—/退出 fleetd，零退役词）；cuihaitao 控制台锁定（黑像素+UIA 0 节点+MSAA 挂死）按 tray-health 先例组合证据：活窗口（host hwnd owner pid==活 pid，菜单 rect 204×90=五行形）+运行 exe 字面量扫描（打开看板/退出 True，打开面板/本机看板/全局看板全 False）。坑与拍板见 lessons/tray-rollout-menu.md、decisions/tray-rollout-menu.md，证据 docs/evidence/tray-rollout-menu/
 - [ ] LINKSTAB-001 [P3] 隧道稳定性工程（任务书 FLEETD-LINKSTAB-001 完整方案）：验收=按任务书验收节
 - [ ] OPS-BROWSER-001 [P3] 浏览器控制面集成微软 Playwright（Node.js 目标机校验；依赖 HOSTRUN-001 已交付）：验收=按任务书
 - [ ] OPS-GUI-001 [P3] wingman 能力复刻进 fleet（Rust 原生实现）：验收=按任务书

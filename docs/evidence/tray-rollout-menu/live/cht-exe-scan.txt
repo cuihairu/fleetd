@@ -1,0 +1,10 @@
+pattern0 utf8 hit -> True
+pattern1 utf8 hit -> True
+pattern2 utf8 hit -> False
+pattern3 utf8 hit -> False
+pattern4 utf8 hit -> False
+pattern5 utf8 hit -> True
+pattern0 utf16 hit -> False
+pattern1 utf16 hit -> False
+pattern2 utf16 hit -> False
+pattern3 utf16 hit -> False
