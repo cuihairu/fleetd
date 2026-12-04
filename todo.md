@@ -1,5 +1,25 @@
 # fleetd TODO
 
+## fleet 体验改进时间表（2026-12-04 用户令「插队」）
+
+> 在飞批次带预计完成时刻的排程；按表顺序执行，每完成一项就地补实际完成时刻。预计时刻基于本席当前速度（单件代码≈20–40 分钟、真机验收另计）。用户目标：今日 ATTACH-REMOTE-001 验收过。
+
+| 项 | 内容 | 预计完成 | 验收 |
+|---|---|---|---|
+| ① croupier 迁移收尾 | 迁 stream 已在 13:30 完成（a3923b9）；turn 7 自动续派中，其 completed stop 落 feed 行即收 | 已完成 13:30 | 迁移三席全流+全舰队 9/9 exec=stream、tmux 零残留 |
+| ② feed journal 可见性 | 代码已落 a3923b9；待一次 EVENTS feed 生产行实证（serve 重启已生效，silent 死亡未复现） | 17:15 | `journalctl -u fleetd` 可见 EVENTS feed 行 |
+| ③ F1 看板公网化 | 用户已实测 200+HTTPS+Let's Encrypt 证；勾 F1/SEAT-CHANNEL-STREAM 验收段+落证据 | 17:25 | docs/evidence/fleet-board-public-access/（curl 200+SSE 实测+证书指纹） |
+| ④ ATTACH-REMOTE-001 面① SSE 远程模式 | `fleetd seat attach <seat> --via flagship-url`：HTTP SSE 消费+本地终端渲染，Ctrl-C 不影响席位；work-runner 真机 | 18:10 | work-runner attach kode 流式 2 分钟，Ctrl-C 后席位回合不受影响 |
+| ⑤ ATTACH-REMOTE-001 面② relay 封装 | 无旗舰 HTTP 直达时经 relay exec tail transcript 的封装 | 18:40 | work-runner 无直达路径同验（relay 模式） |
+| ⑥ 静态 musl 前置 | DIST-SH-WINGET release job 产物推 work-runner，免 LD_LIBRARY_PATH 手跑（FLEET-REMOTE-VIEW-001 前置） | 19:00 | 产物落到 work-runner+版本指纹核对 |
+| ⑦ 总验收 | work-runner terminal attach kode 2 分钟+imac 同验 | 19:30 | 用户目标达成 |
+| ⑧ FLEET-REMOTE-VIEW-001 面① | task computer terminal attach 经 iroh/relay（静态产物落地后） | 20:30 | work-runner terminal attach kode 流式 2 分钟 |
+| ⑨ FLEET-REMOTE-VIEW-001 面② | fleetd-tray 席位流视图（Windows+Linux 同面），旗舰 SSE 数据源 | 21:00 | imac tray 面板看 kode/falcon 实时状态行 |
+| ⑩ FLEET-DESKTOP-UI-001 | 桌面托盘完整化（Windows 原生面板+Linux AppIndicator+macOS NSStatusItem），数据走 flagship.sock | 22:00 | 三平台桌面不解终端看舰队状态 |
+| ⑪ SEAT-FEED-B1 falcon live 链 | 欠一发 completed stop→feed；不硬杀（用户令），随其用户补充单回合收口自动落 | 回合结束后 10 分钟内 | events seat_feed 行+transcript |
+
+> 时间表维护：本席每完成一项就地改本表（实际完成时刻）。⑪ 受用户补充单回合时长影响，不在硬性序列内。
+
 > 依据 docs/design/DECISIONS.md、docs/design-decisions-2026-11-28.md、docs/{relay,vault,worker}-design.md 与 ~/.hermes/cache/scratch/tasks/FLEETD-*.md 任务书整理。2026-11-30 补建——此前本席唯一没有 todo.md，后续单散在任务书「不做」段与席位 memory 里，R5 自动续派对自家席位失明。每项可独立验收；标「阻塞=」的行自动续派跳过。无对应任务书的 ID（IROH-003/004/005、GATE-002/003、EXECUTOR-002/003、QUEUE-002、CLI-002、DASH-AUTH、PRESENCE-PUBLIC、TMUX-*）为本次整理临时编号，立单时以任务书为准。P 级为整理建议，可改。
 
 ## 传输层续篇（IROH-001 已落 1b216f1，接着做）
