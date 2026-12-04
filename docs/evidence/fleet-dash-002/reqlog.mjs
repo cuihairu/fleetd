@@ -1,0 +1,11 @@
+import { chromium } from 'playwright-core';
+const browser = await chromium.launch({ executablePath: process.env.CHROME, args: ['--no-sandbox'] });
+const page = await browser.newPage();
+const urls = [];
+page.on('response', (r) => urls.push(`${r.status()} ${r.request().resourceType()} ${r.url().replace(/^http:\/\/127\.0\.0\.1:3819/, '')}`));
+page.on('console', (m) => { if (m.type() === 'error') urls.push('console.error: ' + m.text().slice(0, 120)); });
+await page.goto(process.env.BOARD_URL, { waitUntil: 'networkidle' });
+await page.click('button:has-text("machines")');
+await page.waitForTimeout(2000);
+console.log([...new Set(urls)].sort().join('\n'));
+await browser.close();

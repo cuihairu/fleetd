@@ -1,0 +1,10 @@
+fleetd serve: fleet config not loaded (config not found: tried /tmp/fleetview-rig/home/.fleetd/fleet.toml, /tmp/fleetview-rig/home/.hermes/fleet.toml)
+fleetd serve: agent disabled on this box (pure control plane; dispatch skips its own host entry)
+job saved: queue-snapshot (every 1m)
+job saved: queue-archive (every 60m)
+job saved: load-sample (every 1m)
+fleetd: tmux death-awareness skipped (--no-tmux-hooks)
+fleetd: iroh faces skipped (--no-iroh)
+fleetd event endpoint: http://127.0.0.1:3818/v1/events
+fleetd flagship socket: "/tmp/fleetview-rig/home/.fleetd/flagship.sock" (local tray face)
+presence: reconciled 9 seat(s)

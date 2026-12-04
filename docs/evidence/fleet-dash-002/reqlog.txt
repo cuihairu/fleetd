@@ -1,0 +1,42 @@
+FLEET-DASH-002 — scratch serve request log
+==========================================
+Serve invocation (scratch, never touches the production ledger):
+
+  HOME=/tmp/fleetview-rig/home \
+  XDG_RUNTIME_DIR=/tmp/fleetview-rig/run \
+  FLEETD_DB=/tmp/fleetview-rig/serve.db \
+  PATH=/tmp/fleetview-rig/bin:$PATH \
+  FLEETD_NO_IROH=1 FLEETD_NO_TMUX_HOOKS=1 \
+  ./target/debug/fleetd serve --http --port 3818 \
+    --no-agent --no-iroh --no-tmux-hooks
+
+  /tmp/fleetview-rig/bin/tmux  = PATH wrapper:
+    exec /usr/bin/tmux -S /tmp/fleetview-rig/scratch.sock "$@"
+
+  Ledger source: read-only `.backup` copy of ~/.fleetd/ledger.db placed
+  at /tmp/fleetview-rig/ (the production serve on pid 360907 kept running
+  against the real DB the whole time).
+
+--- serve stdout/stderr (serve.log) ---
+fleetd serve: fleet config not loaded (config not found: tried
+  /tmp/fleetview-rig/home/.fleetd/fleet.toml, /tmp/fleetview-rig/home/.hermes/fleet.toml)
+fleetd serve: agent disabled on this box (pure control plane; dispatch
+  skips its own host entry)
+job saved: queue-snapshot (every 1m)
+job saved: queue-archive (every 60m)
+job saved: load-sample (every 1m)
+fleetd: tmux death-awareness skipped (--no-tmux-hooks)
+fleetd: iroh faces skipped (--no-iroh)
+fleetd event endpoint: http://127.0.0.1:3818/v1/events
+fleetd flagship socket: "/tmp/fleetview-rig/home/.fleetd/flagship.sock"
+presence: reconciled 9 seat(s)
+
+--- per-face HTTP status (reqlog.mjs, board + machines tab, networkidle) ---
+200 /                     200 /v1/fleet/map         200 /v1/fleet/summary
+200 /v1/load              200 /v1/machines          200 /v1/queue
+200 /v1/resources         200 /v1/routes
+
+--- before the favicon fix only ---
+console: 404 favicon.ico  (the browser asks on every load; the serve has
+no static face for it — fixed with the inline data-URI SVG favicon in
+dashboard/index.html, rebuild, re-verify => errors=0).

@@ -1,0 +1,43 @@
+FLEET-DASH-002 board machine map — headless Chromium render check
+=================================================================
+Harness: playwright-core (npm i in /tmp/fleetview-rig/pw, outside the repo)
++ cached chromium-1255. Scratch serve (--http --port 3818 --no-agent
+--no-iroh --no-tmux-hooks) pointed at a read-only backup copy of the live
+ledger so the panel shows real fleet rows.
+
+--- desktop 1280x900, machines tab ---
+--- panel text ---
+MACHINES · TASK DISTRIBUTION · 1
+coding  9  64  1  4.3%  19.9%  89.0%  open  41s
+fleet  9  64  1  generated 0s ago
+--- rows=2 errors=0 ---
+console errors: none
+
+Row read (one machine present, the box itself):
+  coding  seats=9  in flight=64  queue=1  cpu=4.3%  mem=19.9%  disk=89.0%
+  gate=open  sample age 41s
+Totals row (fleet 9 64 1).
+
+Cross-checked against direct SQL on the ledger copy:
+  seats=9, open dispatches=64, review queue rows=1.
+
+--- phone 390x844 visible columns ---
+["machine","seats","in flight","queue"]
+
+The cpu/mem/disk/gate/age load columns are cut at <=480px
+(app.css: table.narrow th:nth-child(n+5) hidden); machine/seats/in
+flight/queue stay.
+
+--- request log (reqlog.mjs) ---
+200 /                      board shell
+200 /v1/fleet/map          the machine map (polled)
+200 /v1/fleet/summary
+200 /v1/load
+200 /v1/machines
+200 /v1/queue
+200 /v1/resources
+200 /v1/routes
+
+The one console 404 seen BEFORE the fix (favicon.ico) is gone after the
+inline data-URI SVG favicon landed in dashboard/index.html; final run
+reported errors=0.
