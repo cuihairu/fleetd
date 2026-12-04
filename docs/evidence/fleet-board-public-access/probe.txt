@@ -1,0 +1,44 @@
+# fleet-board.cuihairu.site public access — acceptance probe (2026-12-04 16:51 local)
+
+```
+$ curl -sSI https://fleet-board.cuihairu.site/
+HTTP/2 401 
+server: nginx/1.28.3 (Ubuntu)
+date: Fri, 04 Dec 2026 08:52:01 GMT
+content-type: text/html
+content-length: 188
+www-authenticate: Basic realm="fleet-board"
+
+$ curl -sS -u <board-creds> -o /dev/null -w 'status=%{http_code} time=%{time_total}s' https://fleet-board.cuihairu.site/
+status=200 time=0.096042s
+
+$ openssl s_client ... | openssl x509 -noout -issuer -subject -dates -fingerprint -sha256
+issuer=C=US, O=Let's Encrypt, CN=YE1
+subject=CN=fleet-board.cuihairu.site
+notBefore=Dec  4 03:51:43 2026 GMT
+notAfter=Mar  4 03:51:42 2027 GMT
+sha256 Fingerprint=67:FE:05:81:D7:93:5D:5C:68:EF:47:1B:4A:DC:5D:60:0B:A6:B1:AC:23:07:6C:C8:65:88:90:F3:95:4C:88:26
+
+$ curl -sS -u <board-creds> https://fleet-board.cuihairu.site/v1/seats | head -c 300
+[{"blocked":1,"executor":"stream","last_commit":1796337680,"last_event_ts":null,"notes":0,"open":1,"review":2,"seat":"BigWorld","state":"idle","task":null},{"blocked":0,"executor":"tmux","last_commit":null,"last_event_ts":1796299815,"notes":0,"open":0,"review":0,"seat":"Playsmith","state":"idle","tacurl: (23) Failure writing output to destination, passed 4096 returned 38
+
+
+$ timeout 6 curl -sS -N -u <board-creds> https://fleet-board.cuihairu.site/v1/seats/kode/stream | head -c 400
+event: ready
+data: connected
+
+id: 14881341890989342675:93124:9:8353435357011755444
+data: ▷ Bash
+
+id: 14881341890989342675:93133:9:8353435357011755444
+data: ▷ Bash
+
+id: 14881341890989342675:93194:61:4154621894331610962
+data: ◆ Ratchet green (1384→1346)。现在执行 tsc + lint：
+
+id: 14881341890989342675:93203:9:8353435357011755444
+data: ▷ Bash
+
+id: 14881341890989342675:93212:9:83534353curl: (23) client returned ERROR on write of 4096 bytes
+
+```
