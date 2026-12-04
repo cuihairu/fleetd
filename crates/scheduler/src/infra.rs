@@ -179,6 +179,23 @@ pub fn check_round(path: &std::path::Path) -> Result<Vec<(String, String)>> {
         }
         state.insert(host.name.to_string(), if up { "up" } else { "down" }.into());
     }
+    // The flagship binary rides the same round (FLAGSHIP-PATH-001): one
+    // pseudo-host, same transition dedup, the note carries what was seen.
+    let (exists, deleted) = flagship_drift_facts();
+    let drift = flagship_drift(exists, &deleted);
+    let event = transition(state.get(FLAGSHIP_PSEUDO_HOST).map(String::as_str), drift.up);
+    if let Some(kind) = event {
+        let c = store::ledger::open()?;
+        store::ledger::record_event(&c, FLAGSHIP_PSEUDO_HOST, kind, None, Some(&drift.note))
+            .with_context(|| format!("record {kind} for {FLAGSHIP_PSEUDO_HOST}"))?;
+        let word = if drift.up { "up" } else { "down" };
+        eprintln!("infra-watch: {FLAGSHIP_PSEUDO_HOST} {word} ({kind}) — {}", drift.note);
+        written.push((FLAGSHIP_PSEUDO_HOST.to_string(), kind.to_string()));
+    }
+    state.insert(
+        FLAGSHIP_PSEUDO_HOST.to_string(),
+        if drift.up { "up" } else { "down" }.into(),
+    );
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| "create state dir")?;
     }
@@ -188,6 +205,84 @@ pub fn check_round(path: &std::path::Path) -> Result<Vec<(String, String)>> {
     )
     .with_context(|| "write state file")?;
     Ok(written)
+}
+
+/// FLAGSHIP-PATH-001: the flagship binary itself is infrastructure — the
+/// unit's ExecStart and the scheduled jobs' command paths all name it — so
+/// the watch round carries it as a pseudo-host. Its state rides the same
+/// map and the same transition dedup as the real hosts.
+pub const FLAGSHIP_PSEUDO_HOST: &str = "flagship-binary";
+
+/// One drift observation about the flagship binary. `up` feeds the same
+/// transition dedup as the hosts; `note` carries the specifics either way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlagshipDrift {
+    pub up: bool,
+    pub note: String,
+}
+
+/// Pure core of the flagship-binary drift check: from "does the canonical
+/// path exist" and "which fleetd processes are running a replaced image",
+/// decide the round's verdict. A missing path is the 2026-12-02 incident
+/// class (the unit cannot restart and every job naming the path fails); a
+/// `(deleted)` image is its warning shot (the process still runs, but its
+/// next restart dies). Missing outranks replaced images: one note, the
+/// worse fact.
+pub fn flagship_drift(canonical_exists: bool, deleted_pids: &[u32]) -> FlagshipDrift {
+    if !canonical_exists {
+        return FlagshipDrift {
+            up: false,
+            note: format!(
+                "{} missing: the unit cannot restart and jobs naming the path fail",
+                crate::selfupdate::FLAGSHIP_BINARY
+            ),
+        };
+    }
+    if deleted_pids.is_empty() {
+        return FlagshipDrift {
+            up: true,
+            note: "ok".to_string(),
+        };
+    }
+    let pids = deleted_pids
+        .iter()
+        .map(|p| p.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    FlagshipDrift {
+        up: false,
+        note: format!("running a replaced image: pid {pids}"),
+    }
+}
+
+/// The drift facts off this box: does the canonical path exist, and which
+/// fleetd processes hold a `(deleted)` image — the exe the file system no
+/// longer has. Unreadable /proc entries (foreign users, races) are skipped,
+/// not failures.
+pub fn flagship_drift_facts() -> (bool, Vec<u32>) {
+    let exists = std::path::Path::new(crate::selfupdate::FLAGSHIP_BINARY).exists();
+    let mut pids = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return (exists, pids);
+    };
+    for entry in entries.flatten() {
+        let Ok(pid) = entry.file_name().to_str().unwrap_or("").parse::<u32>() else {
+            continue;
+        };
+        let Ok(exe) = std::fs::read_link(entry.path().join("exe")) else {
+            continue;
+        };
+        let Some(s) = exe.to_str() else { continue };
+        // fleetd processes only: an image named fleetd whose file is gone.
+        // The marker rides inside the basename ("/bin/fleetd (deleted)"), so
+        // strip it before comparing the name.
+        if let Some(live) = s.strip_suffix(" (deleted)") {
+            if live.rsplit('/').next() == Some("fleetd") {
+                pids.push(pid);
+            }
+        }
+    }
+    (exists, pids)
 }
 
 #[cfg(test)]
@@ -232,5 +327,61 @@ mod tests {
         assert_eq!(local_face_port(None), DEFAULT_PORT);
         assert_eq!(local_face_port(Some("0.0.0.0")), DEFAULT_PORT);
         assert_eq!(local_face_port(Some("junk")), DEFAULT_PORT);
+    }
+
+    #[test]
+    fn flagship_drift_is_quiet_when_the_path_lives_and_no_image_is_replaced() {
+        let d = flagship_drift(true, &[]);
+        assert!(d.up);
+        assert_eq!(d.note, "ok");
+    }
+
+    #[test]
+    fn flagship_drift_names_the_missing_path() {
+        let d = flagship_drift(false, &[]);
+        assert!(!d.up);
+        assert!(d.note.contains(crate::selfupdate::FLAGSHIP_BINARY), "{}", d.note);
+        assert!(d.note.contains("missing"), "{}", d.note);
+    }
+
+    #[test]
+    fn flagship_drift_reports_replaced_images_by_pid() {
+        let d = flagship_drift(true, &[123, 4567]);
+        assert!(!d.up);
+        assert!(d.note.contains("123"), "{}", d.note);
+        assert!(d.note.contains("4567"), "{}", d.note);
+        assert!(d.note.contains("replaced"), "{}", d.note);
+    }
+
+    #[test]
+    fn flagship_drift_missing_outranks_replaced_images() {
+        let d = flagship_drift(false, &[9]);
+        assert!(!d.up);
+        assert!(d.note.contains("missing"), "{}", d.note);
+    }
+
+    #[test]
+    fn flagship_drift_facts_only_match_fleetd_named_replaced_images() {
+        // The (deleted) marker rides INSIDE the basename
+        // ("/tmp/x/bin/fleetd (deleted)"), so a bare basename compare never
+        // matches — this exact shape shipped broken and the live rig caught
+        // it (state said up while a serve held a deleted image).
+        let f = |s: &str| {
+            s.strip_suffix(" (deleted)")
+                .map(|live| live.rsplit('/').next() == Some("fleetd"))
+                .unwrap_or(false)
+        };
+        assert!(f("/tmp/fp001/bin/fleetd (deleted)"));
+        assert!(!f("/tmp/fp001/bin/someother (deleted)"));
+        assert!(!f("/tmp/fp001/bin/fleetd"));
+    }
+
+    #[test]
+    fn flagship_drift_facts_see_the_live_flagship_path() {
+        // This box is the flagship's: the canonical path must exist and the
+        // /proc walk must not crash. Which processes (if any) hold replaced
+        // images is live state — the decision core above owns that logic.
+        let (exists, _pids) = flagship_drift_facts();
+        assert!(exists, "{} should exist on the flagship", crate::selfupdate::FLAGSHIP_BINARY);
     }
 }

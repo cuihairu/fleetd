@@ -172,6 +172,21 @@ pub fn on_disk_path(exe: std::path::PathBuf) -> std::path::PathBuf {
 /// unit runs.
 pub const LOCAL_REPO: &str = "/home/cui/workspaces/fleetd";
 
+/// The flagship's production binary: the systemd unit's ExecStart target and
+/// the command path the scheduled jobs invoke (taskwatch x27, queue-snapshot,
+/// load-sample, infra-watch, resources probe, ...). One literal, here — the
+/// guard in `infra::check_round` watches it as a pseudo-host, and the doc
+/// (`docs/flagship-binary.md`) records who leans on it.
+///
+/// It was deleted once: the 03:00 cleanup job swept the target dir on 12-02,
+/// the unit could not have restarted, and every job naming the path failed
+/// for 15 minutes until the same-hash artifact was put back
+/// (docs/evidence/incident-20261202-flagship-binary-swept/). The scripts are
+/// excluded now; moving the binary out of workspaces (e.g. ~/.fleetd/bin)
+/// remains the root fix and is blocked on the user's call (unit edit +
+/// daemon-reload).
+pub const FLAGSHIP_BINARY: &str = "/home/cui/workspaces/fleetd/target/release/fleetd";
+
 /// The checkout a fleetd binary was built from: cargo puts it at
 /// `<repo>/target/<profile>/fleetd`, so three levels up is the repo — as long
 /// as that dir has a Cargo.toml. `/usr/bin`, a scratch copy or a `.bak` falls
@@ -1325,10 +1340,8 @@ mod tests {
     fn on_disk_path_drops_the_deleted_marker_of_a_replaced_image() {
         use std::path::PathBuf;
         assert_eq!(
-            on_disk_path(PathBuf::from(
-                "/home/cui/workspaces/fleetd/target/release/fleetd (deleted)"
-            )),
-            PathBuf::from("/home/cui/workspaces/fleetd/target/release/fleetd")
+            on_disk_path(PathBuf::from(format!("{FLAGSHIP_BINARY} (deleted)"))),
+            PathBuf::from(FLAGSHIP_BINARY)
         );
         // A live image, and a directory that merely ends like the marker, are
         // left alone.
@@ -1337,6 +1350,17 @@ mod tests {
         // Whatever /proc says about this very test binary, never the marker.
         let exe = std::env::current_exe().unwrap();
         assert!(!on_disk_path(exe).to_string_lossy().ends_with(" (deleted)"));
+    }
+
+    #[test]
+    fn flagship_binary_is_the_local_repo_build_output() {
+        // Two literals for one fact must not drift: the unit and the jobs
+        // point at FLAGSHIP_BINARY, the update face builds into
+        // LOCAL_REPO/target/release.
+        assert_eq!(
+            std::path::Path::new(FLAGSHIP_BINARY),
+            std::path::Path::new(LOCAL_REPO).join("target/release/fleetd")
+        );
     }
 
     #[test]
