@@ -178,6 +178,33 @@ pub fn tmux_kill_session(socket_name: Option<&str>, seat: &str) -> Result<()> {
     })
 }
 
+/// Paste multi-line text into the seat's composer (SEAT-FEED-TMUX-001: the
+/// events consumer's tmux face shares the one channel a human `seat send`
+/// uses — one implementation, two callers). Write faces stay tmux CLI per
+/// order (reads ride libtmux): load the buffer on stdin, paste bracketed
+/// (`-p`, so a multi-line prompt never submits per line), and leave the
+/// Enter to the caller after it verified the text landed.
+#[cfg(unix)]
+pub fn tmux_paste_buffer(socket_name: Option<&str>, seat: &str, text: &str) -> Result<()> {
+    let _ = socket_name; // the CLI write face talks to the default server
+    let _ = std::process::Command::new("tmux")
+        .args(["delete-buffer", "-b", "fleetd-send"])
+        .output()?;
+    let mut paste = std::process::Command::new("tmux")
+        .args(["load-buffer", "-b", "fleetd-send", "-"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = paste.stdin.take() {
+        use std::io::Write;
+        stdin.write_all(text.as_bytes())?;
+    }
+    paste.wait()?;
+    std::process::Command::new("tmux")
+        .args(["paste-buffer", "-b", "fleetd-send", "-t", seat, "-p"])
+        .output()?;
+    Ok(())
+}
+
 /// Windows compile-alikes (windows CI builds `-p fleetd`, which pulls this
 /// crate transitively): the same signatures, a clean runtime error instead
 /// of a real answer — windows has no tmux server, and today's shell-outs
@@ -185,6 +212,11 @@ pub fn tmux_kill_session(socket_name: Option<&str>, seat: &str) -> Result<()> {
 #[cfg(not(unix))]
 pub fn tmux_session_alive(_socket_name: Option<&str>, _seat: &str) -> Result<bool> {
     anyhow::bail!("tmux session probe is unix-only")
+}
+
+#[cfg(not(unix))]
+pub fn tmux_paste_buffer(_socket_name: Option<&str>, _seat: &str, _text: &str) -> Result<()> {
+    anyhow::bail!("tmux paste is unix-only")
 }
 
 #[cfg(not(unix))]

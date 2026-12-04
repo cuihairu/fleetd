@@ -20,6 +20,7 @@ pub mod pyhost;
 pub mod review_check;
 pub mod route_state;
 pub mod scheduler;
+pub mod seatfeed;
 pub mod seatstream;
 mod transcript;
 pub mod svcwatch;

@@ -83,22 +83,9 @@ fn tmux_capture(seat: &str, lines: usize) -> anyhow::Result<String> {
 }
 
 fn tmux_paste(seat: &str, text: &str) -> anyhow::Result<()> {
-    let _ = std::process::Command::new("tmux")
-        .args(["delete-buffer", "-b", "fleetd-send"])
-        .output()?;
-    let mut paste = std::process::Command::new("tmux")
-        .args(["load-buffer", "-b", "fleetd-send", "-"])
-        .stdin(std::process::Stdio::piped())
-        .spawn()?;
-    if let Some(mut stdin) = paste.stdin.take() {
-        use std::io::Write;
-        stdin.write_all(text.as_bytes())?;
-    }
-    let _ = paste.wait();
-    let _ = std::process::Command::new("tmux")
-        .args(["paste-buffer", "-b", "fleetd-send", "-t", seat, "-p"])
-        .output()?;
-    Ok(())
+    // SEAT-FEED-TMUX-001: one paste implementation for both callers (the
+    // human send face here and the events consumer's tmux feed face).
+    fleetd_core::executor::tmux_paste_buffer(None, seat, text)
 }
 
 fn seat_dirty_count(seat: &str) -> Option<i64> {

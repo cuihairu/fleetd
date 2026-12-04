@@ -185,25 +185,6 @@ pub fn parse_body(raw: &str) -> Result<SeatEvent> {
     Ok(ev)
 }
 
-/// R5 auto-continuation (2026-11-29 user order: finish the fleet features first):
-/// when a seat completes a round and its repo still has actionable todo
-/// items, submit the next item as a queued job automatically (now through
-/// the TodoSource adapter — SRCQUEUE-001: inline body, dedup on the item's
-/// hash, dispatch-time staleness re-check). Returns Some(job_id) when a
-/// follow-up was enqueued.
-fn auto_continue(c: &rusqlite::Connection, seat: &str, open: i64, blocked: i64) -> Option<String> {
-    if open <= 0 || open <= blocked {
-        return None; // nothing actionable
-    }
-    let todo = std::path::Path::new("/home/cui/workspaces")
-        .join(seat)
-        .join("todo.md");
-    let content = std::fs::read_to_string(&todo).ok()?;
-    // First non-blocked open item, verbatim, becomes the task body.
-    let item = crate::sources::first_actionable(&content)?;
-    crate::sources::submit_todo(c, seat, &item).ok()
-}
-
 /// Queue wakeup (WEBHOOK-001 item 4): a seat's Stop-hook POST proves the
 /// seat just went idle, so the queue drain should run NOW instead of at the
 /// next 5 s tick. The flag is the whole channel — serve's queue loop polls
@@ -246,6 +227,10 @@ pub fn ingest_and_dispatch(raw: &str, auto: bool) -> Result<(String, String)> {
     // Same adopted-job release as ingest(): both faces carry Stop hooks.
     fleetd_core::adopt::release_seat_at(&ev.seat, now_secs());
     let c = ledger::open()?;
+    // Stop-hook POST = seat liveness proof (D-4 heartbeat-fix), same as the
+    // plain ingest face: refresh any queued job the seat holds so reclaim
+    // doesn't eat live work.
+    let _ = store::queue::heartbeat_for_seat(&c, &ev.seat);
     let verdict = ledger::ingest(&c, &ev)?;
     // CLI-002 callback rides on the same path as the plain ingest face.
     let _ = crate::callback::deliver(&c, &ev, verdict);
@@ -260,26 +245,34 @@ pub fn ingest_and_dispatch(raw: &str, auto: bool) -> Result<(String, String)> {
     let decision =
         fleetd_core::dispatcher::decide(v, open, blocked, None, dirty, true, true, false);
     // R5 execution (2026-11-29 user order): when a round completes and the repo
-    // still has actionable todo items, auto-enqueue the next one. This is
-    // the "completion -> continuation" loop that ends manual re-dispatch.
+    // still has actionable todo items, the seat continues. This is the
+    // "completion -> continuation" loop that ends manual re-dispatch.
+    // SEAT-CHANNEL-STREAM slice 2 + SEAT-FEED-TMUX-001: both faces ride the
+    // same trigger and the same todo source — the delivery channel is the
+    // only difference. Stream seats feed in-process (their own runner);
+    // tmux seats get the continuation order pasted into their pane — the
+    // face the retired fleet-idle-watch watcher used to own, and the
+    // consumer the hook POSTs had none of (auto_continue below was dead:
+    // its only caller runs for stream seats).
     let mut executed = String::new();
     if matches!(v, fleetd_core::verdict::Verdict::Completed) && open > blocked {
-        // SEAT-CHANNEL-STREAM slice 2: stream seats continue through their
-        // own channel (direct feed, no queue hop); tmux seats keep the R5
-        // queue continuation. Same trigger, same todo source — the delivery
-        // is the only difference.
-        let is_stream = ledger::executor_of(&c, &ev.seat)
-            .ok()
-            .as_deref()
-            == Some("stream");
-        if is_stream {
-            executed = match crate::seatstream::feed(&c, &ev.seat) {
-                Ok(Some(how)) => format!(" auto-fed({how})"),
-                Ok(None) => " auto-feed gated (noauto)".into(),
-                Err(e) => format!(" auto-feed failed: {e:#}"),
-            };
-        } else if let Some(job_id) = auto_continue(&c, &ev.seat, open, blocked) {
-            executed = format!(" auto-queued {job_id}");
+        match ledger::executor_of(&c, &ev.seat).ok().as_deref() {
+            Some("stream") => {
+                executed = match crate::seatstream::feed(&c, &ev.seat) {
+                    Ok(Some(how)) => format!(" auto-fed({how})"),
+                    Ok(None) => " auto-feed gated (noauto)".into(),
+                    Err(e) => format!(" auto-feed failed: {e:#}"),
+                };
+            }
+            Some("tmux") => {
+                executed = match crate::seatfeed::request(&ev.seat) {
+                    Ok(()) => " auto-feed(tmux) requested".into(),
+                    Err(e) => format!(" auto-feed failed: {e:#}"),
+                };
+            }
+            other => {
+                executed = format!(" auto-feed skipped (executor {other:?})");
+            }
         }
     }
     let summary = match &decision {
@@ -599,8 +592,14 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
             } else if let Some(g) = schema_write_guard() {
                 g
             } else {
-                match ingest(&body) {
-                    Ok(v) => {
+                // SEAT-FEED-TMUX-001: the hook POST runs the full consumer
+                // decision now (the tmux continuation face included) — the
+                // plain ingest left every tmux stop with no consumer, the
+                // vacuum since the fleet-idle-watch watcher retired. The
+                // pane work itself runs on a detached worker (the hook's
+                // curl only waits 3 s); the handler stays fast.
+                match ingest_and_dispatch(&body, true) {
+                    Ok((v, _decision)) => {
                         // Seat went idle: pull queued work from every source
                         // immediately (WEBHOOK-001 item 4), not only the
                         // todo continuation.
