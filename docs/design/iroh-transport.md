@@ -57,6 +57,7 @@ hb        = { "host", "liveness", "event": { "seat", "head", "dirty", "open", "b
 - 风险：iroh 1.x API 仍在演进 → 锁定 minor 版本 + 升级走 CI 全量回归。
 - Windows：iroh 官方支持（fleet Windows 舰可用，无 SSH 依赖——兑现 relay-design F2 承诺）。
 
+- 自建 relay 用各节点的 `FLEETD_IROH_RELAY_URL=https://<dev-relay>` 启用。设置后只使用该地址，拨号仍携带可用的直连提示，也可以只用 EndpointId 经该 relay 拨号。空值保持直连模式。配置需使用可信 TLS 证书，首次上线仍须在旗舰与船端验证连接，并观察直连恢复。
 ## 7. 验收（并入 remote-exec-001 证据目录）
 
 1. 两机（flagship ↔ work-runner）iroh 直连打通：exec.req/exec.res 全链，`status via=direct`。

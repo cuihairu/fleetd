@@ -7,9 +7,8 @@
 //!
 //! Design anchors (docs/design/iroh-transport.md, remote-exec-route.md §4):
 //! - Node identity = `EndpointId` (the public half of the local secret key).
-//! - `presets::Minimal` + `RelayMode::Disabled` for this ticket: outbound
-//!   fallback must not ride a third-party relay, and the LAN PoC has no
-//!   relay yet (dev relay deployment is a later ticket).
+//! - `presets::Minimal` starts direct-only by default. A fleet-configured
+//!   HTTPS relay can supply a route without using public relay defaults.
 //! - fleetd keeps the routing brain; iroh only carries bytes (end-to-end
 //!   encrypted by QUIC/TLS, no home-grown crypto).
 //! - Exec runs only for known peers: an EndpointId no heartbeat ever
@@ -26,7 +25,7 @@ use std::{net::SocketAddr, path::Path, sync::Arc, time::Duration};
 use anyhow::{Context, Result};
 use iroh::{
     endpoint::{presets, Connection, RecvStream, SendStream},
-    Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr,
+    Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr,
 };
 use rusqlite::Connection as Db;
 
@@ -85,6 +84,37 @@ pub async fn build_endpoint(secret: &SecretKey) -> Result<Endpoint> {
     build_endpoint_on(secret, None).await
 }
 
+const RELAY_URL_ENV: &str = "FLEETD_IROH_RELAY_URL";
+
+fn parse_relay_url(value: &str) -> Result<RelayUrl> {
+    let url: RelayUrl = value.trim().parse().context("invalid iroh relay URL")?;
+    anyhow::ensure!(
+        url.scheme() == "https"
+            && url.host().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "{RELAY_URL_ENV} must be an HTTPS URL without credentials, query or fragment"
+    );
+    Ok(url)
+}
+
+fn configured_relay() -> Result<Option<RelayUrl>> {
+    match std::env::var(RELAY_URL_ENV) {
+        Ok(value) if !value.trim().is_empty() => parse_relay_url(&value).map(Some),
+        Ok(_) | Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(error).context(RELAY_URL_ENV),
+    }
+}
+
+fn relay_mode(relay: Option<RelayUrl>) -> RelayMode {
+    match relay {
+        Some(url) => RelayMode::custom([url]),
+        None => RelayMode::Disabled,
+    }
+}
+
 /// Like [`build_endpoint`], with an optional explicit bind address (e.g.
 /// `127.0.0.1:0` for loopback tests). Default bind is the unspecified
 /// address on all interfaces, which is what serve and the CLI want.
@@ -96,7 +126,7 @@ pub async fn build_endpoint_on(secret: &SecretKey, bind: Option<&str>) -> Result
             iroh_proto::ALPN_EXEC.to_vec(),
             iroh_proto::ALPN_GATEWAY.to_vec(),
         ])
-        .relay_mode(RelayMode::Disabled);
+        .relay_mode(relay_mode(configured_relay()?));
     if let Some(addr) = bind {
         b = b.bind_addr(addr).context("invalid bind address")?;
     }
@@ -119,7 +149,19 @@ pub fn dial_addr(id: EndpointId, direct_hint: Option<SocketAddr>) -> EndpointAdd
 /// [`dial_addr`] with several direct hints (every address a flagship
 /// hostname resolved to, in order): iroh tries them until one answers.
 pub fn dial_addr_many(id: EndpointId, hints: &[SocketAddr]) -> EndpointAddr {
-    EndpointAddr::new(id).with_addrs(hints.iter().map(|sa| TransportAddr::Ip(*sa)))
+    // Endpoint construction already validated this configuration. Add the
+    // trusted relay as a hint even when there is no direct address.
+    dial_addr_with_relay(id, hints, configured_relay().ok().flatten())
+}
+
+fn dial_addr_with_relay(
+    id: EndpointId,
+    hints: &[SocketAddr],
+    relay: Option<RelayUrl>,
+) -> EndpointAddr {
+    let addrs = hints.iter().copied().map(TransportAddr::Ip)
+        .chain(relay.into_iter().map(TransportAddr::Relay));
+    EndpointAddr::new(id).with_addrs(addrs)
 }
 
 /// The endpoint this process bound for the accept face: `(id, bound
@@ -868,17 +910,36 @@ mod tests {
     #[test]
     fn dial_addr_carries_the_hint() {
         let id = SecretKey::generate().public();
-        let bare = dial_addr(id, None);
+        let bare = dial_addr_with_relay(id, &[], None);
         assert!(bare.addrs.is_empty());
         let hint: SocketAddr = "10.0.0.5:4242".parse().unwrap();
-        let with = dial_addr(id, Some(hint));
+        let with = dial_addr_with_relay(id, &[hint], None);
         assert_eq!(with.addrs.len(), 1);
         assert_eq!(with.id, id);
         // Several hints (a hostname with several addresses) all ride along.
         let second: SocketAddr = "[fd00::5]:4242".parse().unwrap();
-        let many = dial_addr_many(id, &[hint, second]);
+        let many = dial_addr_with_relay(id, &[hint, second], None);
         assert_eq!(many.id, id);
         assert_eq!(many.addrs.len(), 2);
+    }
+
+    #[test]
+    fn configured_relay_uses_only_the_fleet_url_and_supplies_a_relay_only_hint() {
+        let relay = parse_relay_url("https://relay.example.invalid").unwrap();
+        let RelayMode::Custom(map) = relay_mode(Some(relay.clone())) else {
+            panic!("expected a custom relay map");
+        };
+        assert_eq!(map.len(), 1);
+        assert!(map.contains(&relay));
+        assert_eq!(relay_mode(None), RelayMode::Disabled);
+
+        let id = SecretKey::generate().public();
+        let target = dial_addr_with_relay(id, &[], Some(relay.clone()));
+        assert_eq!(target.id, id);
+        assert_eq!(target.addrs.into_iter().collect::<Vec<_>>(), [TransportAddr::Relay(relay)]);
+        for invalid in ["http://relay.example.invalid", "https://name:password@relay.example.invalid", "https://relay.example.invalid/?token=secret"] {
+            assert!(parse_relay_url(invalid).is_err());
+        }
     }
 
     /// The full echo roundtrip over loopback, through the same
