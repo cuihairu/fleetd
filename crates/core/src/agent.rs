@@ -102,6 +102,52 @@ pub fn tmux_run(host: &str, args: &[&str]) -> std::io::Result<std::process::Outp
     }
 }
 
+/// Capture the active pane locally through libtmux or remotely through SSH.
+pub fn tmux_capture(host: &str, seat: &str) -> Result<String> {
+    #[cfg(unix)]
+    if host == "local" {
+        return crate::executor::tmux_pane_capture(None, seat, None);
+    }
+    let out = tmux_run(host, &["capture-pane", "-p", "-t", seat])?;
+    anyhow::ensure!(out.status.success(), "failed to capture tmux pane on {host}");
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+pub(crate) fn tmux_stop(host: &str, seat: &str) -> Result<()> {
+    #[cfg(unix)]
+    if host == "local" {
+        return crate::executor::tmux_kill_session(None, seat);
+    }
+    let out = tmux_run(host, &["kill-session", "-t", seat])?;
+    anyhow::ensure!(out.status.success(), "failed to stop tmux session on {host}");
+    Ok(())
+}
+
+fn send_tmux_line(host: &str, seat: &str, line: &str) -> Result<()> {
+    #[cfg(unix)]
+    if host == "local" {
+        return crate::executor::tmux_send_line(None, seat, line);
+    }
+    let literal = tmux_run(host, &["send-keys", "-t", seat, "-l", "--", line])?;
+    anyhow::ensure!(literal.status.success(), "tmux refused literal input on {host}");
+    let enter = tmux_run(host, &["send-keys", "-t", seat, "C-m"])?;
+    anyhow::ensure!(enter.status.success(), "tmux refused Enter on {host}");
+    Ok(())
+}
+
+fn deliver_tmux_line(host: &str, seat: &str, line: &str) -> Result<String, Delivery> {
+    let no_delivery = || {
+        #[cfg(unix)]
+        if host == "local" && crate::executor::tmux_session_alive(None, seat).ok() == Some(false) {
+            return Delivery::NoSession;
+        }
+        Delivery::NotDelivered
+    };
+    send_tmux_line(host, seat, line).map_err(|_| no_delivery())?;
+    std::thread::sleep(std::time::Duration::from_millis(3000));
+    tmux_capture(host, seat).map_err(|_| no_delivery())
+}
+
 /// Naive single-quote shell join for remote tmux arg passing.
 fn shell_join(args: &[&str]) -> String {
     args.iter()
@@ -217,16 +263,10 @@ impl Agent for ClaudeAgent {
     }
 
     fn dispatch(&self, host: &str, seat: &str, task_text: &str) -> Delivery {
-        // Literal send-keys avoids shell-quoting the task text.
-        let _ = tmux_run(host, &["send-keys", "-t", seat, "-l", task_text]);
-        let _ = tmux_run(host, &["send-keys", "-t", seat, "C-m"]);
-        std::thread::sleep(std::time::Duration::from_millis(3000));
-        let pane = tmux_run(host, &["capture-pane", "-p", "-t", seat])
-            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-            .unwrap_or_default();
-        if pane.contains("can't find") || pane.contains("no server") {
-            return Delivery::NoSession;
-        }
+        let pane = match deliver_tmux_line(host, seat, task_text) {
+            Ok(pane) => pane,
+            Err(outcome) => return outcome,
+        };
         if pane.contains("esc to interrupt")
             || pane.contains("queued messages")
             || pane.contains("✻")
@@ -285,15 +325,10 @@ impl Agent for GenericAgent {
     }
 
     fn dispatch(&self, host: &str, seat: &str, task_text: &str) -> Delivery {
-        let _ = tmux_run(host, &["send-keys", "-t", seat, "-l", task_text]);
-        let _ = tmux_run(host, &["send-keys", "-t", seat, "C-m"]);
-        std::thread::sleep(std::time::Duration::from_millis(3000));
-        let pane = tmux_run(host, &["capture-pane", "-p", "-t", seat])
-            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-            .unwrap_or_default();
-        if pane.contains("can't find") || pane.contains("no server") {
-            return Delivery::NoSession;
-        }
+        let pane = match deliver_tmux_line(host, seat, task_text) {
+            Ok(pane) => pane,
+            Err(outcome) => return outcome,
+        };
         match self.classify(&pane) {
             Busy::Working => Delivery::Delivered,
             _ => Delivery::NotDelivered,

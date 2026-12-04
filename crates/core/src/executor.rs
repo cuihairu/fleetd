@@ -9,11 +9,9 @@
 //! libtmux (pin =0.1.2, D5 survey): the typed API is now production for the
 //! read faces (LIBTMUX-PROD-001, 2026-12-03): `tmux_session_names`,
 //! `tmux_session_alive`, `tmux_pane_capture` serve presence reconcile, attach
-//! routing/snapshot and the CLI capture helper. Deliberately still CLI (each
-//! with a reason, revisit per site):
-//! - send-keys / paste-buffer injection — write faces stay on the tmux CLI
-//!   (the injection paths predate the typed API and are being superseded by
-//!   MCP dispatch anyway);
+//! routing/snapshot and the CLI capture helper. Local agent dispatch also
+//! uses typed line input and exact session teardown. Remaining CLI faces:
+//! - paste-buffer workflows and remote tmux over SSH;
 //! - presence `tmux_seats_checked` — its "no server running" → zero
 //!   sessions special case is load-bearing for the dead-seat sweep
 //!   (DEAD-SEAT-001) and libtmux does not surface that distinct exit;
@@ -130,22 +128,8 @@ pub fn tmux_pane_capture(
     use libtmux::CaptureOptions;
 
     let (server, runtime) = tmux_server(socket_name)?;
-    let seat = seat.to_string();
-    runtime.run(async move {
-        let session = server
-            .sessions()
-            .await?
-            .into_iter()
-            .find(|s| *s.name().to_string_lossy() == *seat)
-            .with_context(|| format!("tmux session {seat:?} not found"))?;
-        let window = session
-            .active_window()
-            .await?
-            .with_context(|| format!("tmux session {seat:?} has no window"))?;
-        let pane = window
-            .active_pane()
-            .await?
-            .with_context(|| format!("active window of {seat:?} has no pane"))?;
+    runtime.run(async {
+        let pane = active_pane(&server, seat).await?;
         let options = match lines {
             Some(n) => CaptureOptions::visible().start(-(n as i32)),
             None => CaptureOptions::visible(),
@@ -157,6 +141,40 @@ pub fn tmux_pane_capture(
             out.push('\n');
         }
         Ok(out)
+    })
+}
+
+#[cfg(unix)]
+async fn session_for(server: &libtmux::Server, seat: &str) -> Result<libtmux::Session> {
+    server.sessions().await?.into_iter()
+        .find(|session| session.name().to_string_lossy() == seat)
+        .with_context(|| format!("tmux session {seat:?} not found"))
+}
+
+#[cfg(unix)]
+async fn active_pane(server: &libtmux::Server, seat: &str) -> Result<libtmux::Pane> {
+    let session = session_for(server, seat).await?;
+    let window = session.active_window().await?
+        .with_context(|| format!("tmux session {seat:?} has no window"))?;
+    window.active_pane().await?
+        .with_context(|| format!("active window of {seat:?} has no pane"))
+}
+
+#[cfg(unix)]
+pub fn tmux_send_line(socket_name: Option<&str>, seat: &str, line: &str) -> Result<()> {
+    let (server, runtime) = tmux_server(socket_name)?;
+    runtime.run(async {
+        active_pane(&server, seat).await?.send_line(line).await?;
+        Ok(())
+    })
+}
+
+#[cfg(unix)]
+pub fn tmux_kill_session(socket_name: Option<&str>, seat: &str) -> Result<()> {
+    let (server, runtime) = tmux_server(socket_name)?;
+    runtime.run(async {
+        session_for(&server, seat).await?.kill().await?;
+        Ok(())
     })
 }
 
@@ -193,6 +211,36 @@ mod tests {
         assert_eq!(Executor::from_str("docker"), None);
         assert_eq!(Executor::from_str(""), None);
         assert_eq!(Executor::from_str("TMUX"), None);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn typed_line_input_and_kill_target_the_exact_local_session() {
+        use std::process::Command;
+
+        let socket = format!("fleetd-libtmux-write-{}", std::process::id());
+        let run = |args: &[&str]| {
+            Command::new("tmux").args(["-L", &socket, "-f", "/dev/null"]).args(args).output().unwrap()
+        };
+        for seat in ["probe", "probe-other"] {
+            assert!(run(&["new-session", "-d", "-s", seat, "cat"]).status.success());
+        }
+        let line = "fleetd literal C-c";
+        tmux_send_line(Some(&socket), "probe", line).unwrap();
+        let mut captured = String::new();
+        for _ in 0..20 {
+            captured = tmux_pane_capture(Some(&socket), "probe", None).unwrap();
+            if captured.matches(line).count() >= 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(captured.matches(line).count() >= 2, "{captured}");
+        assert!(tmux_kill_session(Some(&socket), "pro").is_err());
+        tmux_kill_session(Some(&socket), "probe").unwrap();
+        assert!(!tmux_session_alive(Some(&socket), "probe").unwrap());
+        assert!(tmux_session_alive(Some(&socket), "probe-other").unwrap());
+        let _ = run(&["kill-server"]);
     }
 
     /// Real libtmux call (acceptance 3): spin an isolated tmux server on its

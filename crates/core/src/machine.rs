@@ -360,7 +360,7 @@ impl Executor for TmuxExecutor {
         let seat = seat.to_string();
         tokio::task::spawn_blocking(move || {
             // Layer 1: the session itself.
-            let _ = agent::tmux_run(&host, &["kill-session", "-t", &seat]);
+            let _ = agent::tmux_stop(&host, &seat);
             // Layer 2: processes living in the seat workdir.
             let pkill = if host == "local" {
                 Command::new("pkill")

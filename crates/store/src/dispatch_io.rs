@@ -40,9 +40,7 @@ pub fn run(
     let seat_flag = fleetd_core::paths::noauto_flag_set(seat);
 
     // 2) live busy check (never stack on a working seat)
-    let pane = fleetd_core::agent::tmux_run(host, &["capture-pane", "-p", "-t", seat])
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-        .unwrap_or_default();
+    let pane = agent::tmux_capture(host, seat).unwrap_or_default();
     let agent_busy = matches!(agent.classify(&pane), fleetd_core::agent::Busy::Working);
 
     // 3) cooldown: refuse if this seat was dispatched < 90s ago
@@ -61,14 +59,6 @@ pub fn run(
 
     // record the new dispatch so the next event has a fresh baseline
     if let Ok(c) = crate::ledger::open() {
-        let head = fleetd_core::agent::tmux_run(
-            host,
-            &["display-message", "-p", "-t", seat, "#{session_name}"],
-        )
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
-        let _ = head; // seat liveness only; baseline comes from git
         let tag = match &decision {
             Decision::DispatchQueued { tag } => tag.clone(),
             Decision::NudgeTodo { .. } => "auto-todo".to_string(),
