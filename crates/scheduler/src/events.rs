@@ -279,6 +279,14 @@ pub fn ingest_and_dispatch(raw: &str, auto: bool) -> Result<(String, String)> {
         fleetd_core::dispatcher::Decision::Noop { reason } => format!("noop: {reason}{executed}"),
         _ => format!("would: {:?}{executed}", decision),
     };
+    // The auto-feed verdicts ride the HTTP response body, which the hook
+    // discards — a feed that failed to spawn its runner was invisible
+    // everywhere (found live 2026-12-04: beacon's session_end feed wrote
+    // dispatch 117 + turn.md, the runner spawn died, and the only record
+    // of it was this string handed to a curl that throws stdout away).
+    if !executed.is_empty() {
+        eprintln!("EVENTS feed {}: {}{}", ev.seat, verdict.as_str(), executed);
+    }
     Ok((verdict.as_str().into(), summary))
 }
 

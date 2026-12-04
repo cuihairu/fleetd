@@ -914,6 +914,37 @@ pub fn set_machine(c: &Connection, seat: &str, machine: &str) -> Result<()> {
     Ok(())
 }
 
+/// Bootstrap row write (SEAT-FEED-B1): create the seat row, or — when one
+/// already exists, which is every seat a migration touches — flip the
+/// executor and refresh cwd/updated_at in the same statement, leaving
+/// operational status alone. The stream bootstrap used a plain INSERT OR
+/// IGNORE here, which on an existing row (executor 'tmux' since the seat
+/// was first seen) did nothing at all: `bootstrap --stream` reported
+/// success while the seat kept running on the tmux dimension (found live
+/// migrating falcon/beacon/croupier, the kode migration hit it first).
+/// The tmux bootstrap deliberately keeps create-if-missing — re-running it
+/// over a stream seat must not silently downgrade the executor.
+pub fn upsert_seat_executor(
+    c: &Connection,
+    seat: &str,
+    cwd: &str,
+    executor: &str,
+) -> Result<()> {
+    fleetd_core::executor::Executor::from_str(executor)
+        .with_context(|| format!("unknown executor: {executor} (tmux/container/native/vm/stream)"))?;
+    let now = chrono::Utc::now().timestamp();
+    c.execute(
+        "INSERT INTO seats (seat, cwd, status, executor, updated_at)
+         VALUES (?1, ?2, 'idle', ?3, ?4)
+         ON CONFLICT(seat) DO UPDATE SET
+           cwd = excluded.cwd, executor = excluded.executor,
+           updated_at = excluded.updated_at",
+        rusqlite::params![seat, cwd, executor, now],
+
+    )?;
+    Ok(())
+}
+
 /// A seat's executor; tmux when the seat has no row (workspace-scan seats
 /// default to tmux, per the ticket). Never errors on a missing seat.
 pub fn executor_of(c: &Connection, seat: &str) -> Result<String> {
@@ -1838,6 +1869,46 @@ mod tests {
             classify(Some("aaa"), Some("AAA"), Some(0)),
             Verdict::Completed
         );
+    }
+
+    #[test]
+    fn stream_bootstrap_upsert_flips_executor_on_an_existing_seat() {
+        let c = mem();
+        // The migration shape: a seat first seen on tmux, cwd never
+        // registered, mid-turn. Bootstrap --stream must flip the executor
+        // and refresh cwd without touching operational status.
+        c.execute(
+            "INSERT INTO seats (seat, cwd, status, executor, updated_at)
+             VALUES ('mig-seat', '', 'busy', 'tmux', 1)",
+            [],
+        )
+        .unwrap();
+        upsert_seat_executor(&c, "mig-seat", "/tmp/mig", "stream").unwrap();
+        let (ex, cwd, status): (String, String, String) = c
+            .query_row(
+                "SELECT executor, cwd, status FROM seats WHERE seat = 'mig-seat'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(ex, "stream");
+        assert_eq!(cwd, "/tmp/mig");
+        assert_eq!(status, "busy", "bootstrap must not reset a live status");
+
+        // A seat with no row yet is created idle.
+        upsert_seat_executor(&c, "mig-new", "/tmp/new", "stream").unwrap();
+        let (ex, status): (String, String) = c
+            .query_row(
+                "SELECT executor, status FROM seats WHERE seat = 'mig-new'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(ex, "stream");
+        assert_eq!(status, "idle");
+
+        // The closed executor enum stays closed.
+        assert!(upsert_seat_executor(&c, "mig-bad", "/tmp", "docker").is_err());
     }
 
     #[test]

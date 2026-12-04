@@ -4808,12 +4808,11 @@ fn seat_bootstrap(
                     .output();
             }
         }
-        let now = chrono::Utc::now().timestamp();
-        c.execute(
-            "INSERT OR IGNORE INTO seats (seat, cwd, status, executor, updated_at)
-             VALUES (?1, ?2, 'idle', 'stream', ?3)",
-            rusqlite::params![name, seat_dir, now],
-        )?;
+        // SEAT-FEED-B1: upsert, not insert-or-ignore — every seat a
+        // migration touches already has a row, and the old write left its
+        // executor column untouched (bootstrap reported success, the seat
+        // stayed on tmux).
+        ledger::upsert_seat_executor(c, name, &seat_dir, "stream")?;
         // FLEET-FLEETVIEW-001: this machine owns the seat from bootstrap on.
         ledger::set_machine(c, name, &topology::hostname())?;
         println!(
