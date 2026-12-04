@@ -620,6 +620,10 @@ pub fn fire(c: &rusqlite::Connection, seat: &str, task: &str, callback: Option<&
             "{seat}: TURN-IN-FLIGHT (stream seat runs one turn at a time; use `fleetd seat send {seat} \"<text>\"` to queue a follow-up)"
         );
     }
+    // FLEET-FLEETVIEW-001: a turn spawned here runs on this machine — keep
+    // the seat's machine attribution fresh for the fleet map (no-op when
+    // the seat has no ledger row yet).
+    store::ledger::set_machine(c, seat, &fleetd_core::topology::hostname())?;
     let kb = store::kb::read_kb(seat).unwrap_or_default();
     let prompt = format!(
         "{kb}\n执行 {task} (dispatch {})",
@@ -657,6 +661,8 @@ pub fn fire_queued(
         launch::locate(agent_kind(&dir).binary()).is_some(),
         "{seat}: stream agent is unavailable"
     );
+    // FLEET-FLEETVIEW-001: same machine stamp as `fire` — the turn runs here.
+    store::ledger::set_machine(c, seat, &fleetd_core::topology::hostname())?;
     let tx = c.unchecked_transaction()?;
     let claim = store::queue::get_row(&tx, &job.id)?;
     anyhow::ensure!(

@@ -13,7 +13,7 @@ use ::probe::discover;
 use agent::agent_loop;
 use fleetd_core::topology;
 use probe::probe;
-use report::{fleet_view, summary};
+use report::{fleet_view, map as fleet_map, summary};
 use scheduler::jobs;
 use scheduler::watch;
 use scheduler::{events, headless, presence, pyhost};
@@ -2526,6 +2526,51 @@ fn main() -> Result<()> {
                         total_fired, total_stalled
                     );
                 }
+                // Seat-machine map (FLEET-FLEETVIEW-001): machine -> seats
+                // / in-flight / queue / load, self ledger + pulled ships.
+                // One command answers "which machines run how many tasks",
+                // consistent with the ledger.
+                Some("map") => {
+                    let m = fleet_map::build()?;
+                    println!(
+                        "{:<18}{:>7}{:>9}{:>7}  {:>7}{:>6}{:>6}  {:<6}{:>7}",
+                        "MACHINE", "SEATS", "INFLIGHT", "QUEUE", "CPU%", "MEM%", "DISK%",
+                        "GATE", "AGE"
+                    );
+                    let mut ts = (0, 0, 0);
+                    for r in &m.machines {
+                        let (cpu, mem, disk, gate, age) = match &r.load {
+                            Some(l) => (
+                                format!("{:.1}", l.cpu_pct),
+                                format!("{:.1}", l.mem_pct),
+                                format!("{:.1}", l.disk_pct),
+                                l.gate.clone(),
+                                format!("{}s", l.age_secs.max(0)),
+                            ),
+                            None => (
+                                "-".into(),
+                                "-".into(),
+                                "-".into(),
+                                "-".into(),
+                                "-".into(),
+                            ),
+                        };
+                        println!(
+                            "{:<18}{:>7}{:>9}{:>7}  {:>7}{:>6}{:>6}  {:<6}{:>7}",
+                            r.machine, r.seats, r.inflight, r.queued, cpu, mem, disk, gate, age
+                        );
+                        ts.0 += r.seats;
+                        ts.1 += r.inflight;
+                        ts.2 += r.queued;
+                    }
+                    println!(
+                        "FLEET: machines={} seats={} inflight={} queue={} (self + pulled ships)",
+                        m.machines.len(),
+                        ts.0,
+                        ts.1,
+                        ts.2
+                    );
+                }
                 _ => {
                     // Presence face (FLEETD-PRESENCE-001): live seat
                     // classification, same verdicts the 60 s reconciler
@@ -4769,6 +4814,8 @@ fn seat_bootstrap(
              VALUES (?1, ?2, 'idle', 'stream', ?3)",
             rusqlite::params![name, seat_dir, now],
         )?;
+        // FLEET-FLEETVIEW-001: this machine owns the seat from bootstrap on.
+        ledger::set_machine(c, name, &topology::hostname())?;
         println!(
             "{name} | BOOTSTRAPPED channel=stream agent={} dir={seat_dir} ch={} (turns: fleetd seat fire {name} \"<task>\")",
             kind.binary(),
@@ -4833,6 +4880,8 @@ fn seat_bootstrap(
         "INSERT OR IGNORE INTO seats (seat, cwd, status, executor) VALUES (?1, ?2, 'idle', 'tmux')",
         rusqlite::params![name, seat_dir],
     )?;
+    // FLEET-FLEETVIEW-001: same ownership stamp as the stream channel above.
+    ledger::set_machine(c, name, &topology::hostname())?;
     println!(
         "{name} | BOOTSTRAPPED dir={seat_dir} mcp=fleetd (native tools: queue heartbeat/done/status)"
     );
@@ -4856,6 +4905,9 @@ fn seat_fire(c: &Connection, name: &str, task: &str, callback: Option<&str>) -> 
     if !has {
         anyhow::bail!("{name}: NO_SESSION");
     }
+    // FLEET-FLEETVIEW-001: a seat fired here runs here — stamp the machine
+    // so the fleet map keeps its attribution fresh (no-op without a row).
+    ledger::set_machine(c, name, &topology::hostname())?;
     // SEATKB-001: the seat's KB quick sheet rides in front of the task
     // text — a new session reads the pit list before touching anything.
     // Missing KB = silent skip.

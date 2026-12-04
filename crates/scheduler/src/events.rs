@@ -670,6 +670,21 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
                 }
             }
         }
+        // Seat-machine map (FLEET-FLEETVIEW-001): machine -> seats /
+        // in-flight / queue / load for the whole fleet, the same answer
+        // `fleetd fleet map` prints — the board reads the distribution
+        // without a ledger of its own. Board data face: open per
+        // read_face_peer, like /v1/fleet.
+        Some("GET") if request_line.contains("/v1/fleet/map") => {
+            if !read_face_peer(stream) {
+                (403, r#"{"error":"loopback only"}"#.to_string())
+            } else {
+                match report::map::build_json() {
+                    Ok(j) => (200, j),
+                    Err(e) => (500, format!(r#"{{"error":"{}"}}"#, e)),
+                }
+            }
+        }
         // Local status face for the tray (2026-11-27 user order: the tray
         // should talk over the UNIX socket): loopback-only, no token — the
         // tray pulls version/port/in-flight from here each tick instead of
@@ -992,7 +1007,8 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
         // adversarial review pass — the gate backlog, board-visible.
         Some("GET")
             if (request_line.contains("/v1/fleet") || request_line.contains("/v1/seats"))
-                && !request_line.contains("/v1/fleet/summary") =>
+                && !request_line.contains("/v1/fleet/summary")
+                && !request_line.contains("/v1/fleet/map") =>
         {
             // Board data face: open per read_face_peer (DASHBOARD-001).
             if !read_face_peer(stream) {

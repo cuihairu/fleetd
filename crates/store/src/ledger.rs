@@ -86,7 +86,7 @@ pub const META_SCHEMA_VERSION: &str = "schema_version";
 pub const META_SCHEMA_HISTORY: &str = "schema_history";
 
 /// Latest schema version this binary knows how to write and read.
-pub const SCHEMA_VERSION: i64 = 21;
+pub const SCHEMA_VERSION: i64 = 22;
 
 /// The ledger is newer than this binary — the refusal `migrate` gives an
 /// old build. Typed rather than a formatted string (MCP-SCHEMA-STALE) so a
@@ -578,6 +578,22 @@ fn m21_queue_snapshot_counter(c: &Connection) -> Result<()> {
     set_meta(c, "queue_snapshot_writes_base", "0")
 }
 
+/// v22: seats gains `machine` — the registered host name of the machine the
+/// seat runs on (FLEET-FLEETVIEW-001, 2026-12-04: "which machines run how
+/// many tasks" had no answer in the ledger). Backfilled with this machine's
+/// own host name: every row of a ledger was written here, so the local
+/// host is the only fact this migration can assert. Rows written after the
+/// backfill without a value (gate/executor inserts) stay NULL and read as
+/// their ledger's owner at the aggregation site.
+fn m22_seat_machine(c: &Connection) -> Result<()> {
+    add_column_if_missing(c, "seats", "machine TEXT")?;
+    c.execute(
+        "UPDATE seats SET machine = ?1 WHERE machine IS NULL OR machine = ''",
+        rusqlite::params![fleetd_core::topology::hostname()],
+    )?;
+    Ok(())
+}
+
 /// The ordered migration list. New schema changes append entries with
 /// version = previous + 1; existing entries are frozen history.
 static MIGRATIONS: &[Migration] = &[
@@ -686,6 +702,11 @@ static MIGRATIONS: &[Migration] = &[
         version: 21,
         description: "task_queue: persistent write counter for snapshots",
         up: m21_queue_snapshot_counter,
+    },
+    Migration {
+        version: 22,
+        description: "seats: machine column (FLEET-FLEETVIEW-001 seat-to-machine map)",
+        up: m22_seat_machine,
     },
 ];
 
@@ -876,6 +897,19 @@ pub fn set_executor(c: &Connection, seat: &str, executor: &str) -> Result<()> {
         "INSERT OR IGNORE INTO seats (seat, cwd, status, executor, updated_at)
          VALUES (?1, '', 'idle', ?2, ?3)",
         rusqlite::params![seat, kind.as_str(), now],
+    )?;
+    Ok(())
+}
+
+/// Stamp which machine a seat runs on (FLEET-FLEETVIEW-001): bootstrap and
+/// fire call this with the local registered host name — the machine
+/// executing the call owns the seat from then on. A seat with no row yet
+/// is left alone (fire against a never-bootstrapped seat must not invent
+/// a seats row); such rows read as their ledger's owner at the map site.
+pub fn set_machine(c: &Connection, seat: &str, machine: &str) -> Result<()> {
+    c.execute(
+        "UPDATE seats SET machine = ?2 WHERE seat = ?1",
+        rusqlite::params![seat, machine],
     )?;
     Ok(())
 }
@@ -2746,6 +2780,49 @@ mod tests {
             cols.iter().any(|c| c == "requires"),
             "requires added: {cols:?}"
         );
+        assert_eq!(schema_version(&c).unwrap(), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn migration_v22_backfills_seat_machine_with_local_host() {
+        // FLEET-FLEETVIEW-001: the migration adds seats.machine and
+        // backfills it with the ledger-owning machine's host name — every
+        // pre-existing row was written here, so the local host is the only
+        // fact the migration can assert. Replays the migration body over a
+        // legacy-shaped row to cover the presence guard + idempotent UPDATE.
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        c.execute(
+            "INSERT INTO seats (seat, cwd, status, machine, updated_at)
+             VALUES ('legacy', '/tmp', 'idle', NULL, 0)",
+            [],
+        )
+        .unwrap();
+        m22_seat_machine(&c).unwrap(); // replay on a migrated database
+        let backfilled: Option<String> = c
+            .query_row(
+                "SELECT machine FROM seats WHERE seat = 'legacy'",
+                [],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .unwrap();
+        assert_eq!(backfilled.as_deref(), Some(fleetd_core::topology::hostname().as_str()));
+        // set_machine: stamps an existing row, no-ops on an unknown seat.
+        c.execute(
+            "INSERT INTO seats (seat, cwd, status, updated_at) VALUES ('map-seat', '/tmp', 'idle', 0)",
+            [],
+        )
+        .unwrap();
+        set_machine(&c, "map-seat", "work-runner").unwrap();
+        set_machine(&c, "no-such-seat", "nowhere").unwrap(); // must not error nor create a row
+        let machine: String = c
+            .query_row("SELECT machine FROM seats WHERE seat = 'map-seat'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(machine, "work-runner");
+        let rows: i64 = c
+            .query_row("SELECT COUNT(*) FROM seats WHERE seat = 'no-such-seat'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "set_machine must not invent seats rows");
         assert_eq!(schema_version(&c).unwrap(), SCHEMA_VERSION);
     }
 
