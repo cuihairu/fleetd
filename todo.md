@@ -6,7 +6,8 @@
 > 复盘实证：imac 侧 fleetd-*.log 显示各单**全部真跑完**（kode=KB-VIS-001 落地 0a8d4584、boundless/seep/croupier/falcon/cockpit/wavemaker 均有 origin 提交）。
 > claude -p 是一次性进程，跑完即退——「进程=0」是已完成，不是没启动。真正的问题=观测面三处口径错+台账孤儿，逐项修复：
 
-- [ ] BOARD-R1 [P0] `ADOPTED` 回执无画像：dispatch 成功后操作者无法区分「已启动/已完成/未启动」。修法=ADOPTED 输出补 job 的 scratch 日志路径（imac 侧 `fleetd-<seat>.log`），加 `fleetd job status <id>` 查询面（读 ledger dispatches + 远端 log mtime/字节数），验收=灌单后 status 能报出「running/done + log 尾行」。
+- [x] BOARD-R1 [P0] `ADOPTED` 回执无画像：dispatch 成功后操作者无法区分「已启动/已完成/未启动」。修法=ADOPTED 输出补 job 的 scratch 日志路径（imac 侧 `fleetd-<seat>.log`），加 `fleetd job status <id>` 查询面（读 ledger dispatches + 远端 log mtime/字节数），验收=灌单后 status 能报出「running/done + log 尾行」。
+  - 2eff7f3（2026-12-05）ADOPTED（machine 路由）与 LEDGER（legacy 路由）都带 `log=<scratch>/fleetd-<seat>.log`；`fleetd job status <id>` 双采样远端 log 报 running/done/unknown（判定核心纯函数 `fleetd_core::jobstatus`，ledger 读取 `store::ledger::task_row` 带内存库单测）。实测 imac：新灌 kode 单 58s 龄报 running（log 880B age47s）→ 303s 龄报 done（尾行=probe 输出）；旧单/缺 id 错误路径各验。证据 docs/evidence/board-r1/README.md。schedule ⑬
 - [ ] BOARD-R2 [P0] `/v1/machines` running 口径错：claude -p 退出后 running 不回落（实测 30s 双采样 9→9 但进程=0）。修法=running 改为「活跃 job 数 = dispatches active 且远端 log 近 N 分钟有写入」，或 job 完成事件（claude 进程退出码回传）即减。验收=灌单→完成→running 从 1 回 0。
 - [ ] BOARD-R3 [P0] 孤儿单收口机制：claude -p 完成后 dispatches.state 停在 active（实测 51 条 active 中 39 条已完成）。修法=windows 派发的 launcher ps1 末尾回传完成事件（Invoke-RestMethod POST flagship /v1/machines/job-done），或 reconcile 扫远端 log mtime 超 idle 阈值标 done。验收=现 51 条 active 与远端 log 比对批量收口；新单完成 5 分钟内 state=done。
 - [ ] BOARD-R4 [P1] 同仓双跑防重：同仓同刻多单并发（seep=rillane 双跑实锤）。修法=dispatch 入口按 repo 查活跃 job（task_queue queued/active 或 dispatches active），同仓已有未结单时拒收并提示「已有在飞 <job_id>」，`--force` 才放行。验收=同仓连发两单第二单被拒。
@@ -31,6 +32,7 @@
 | ⑩ FLEET-DESKTOP-UI-001 | 桌面托盘完整化（Windows 原生面板+Linux AppIndicator+macOS NSStatusItem），数据走 flagship.sock | 22:00 | 三平台桌面不解终端看舰队状态 |
 | ⑪ SEAT-FEED-B1 falcon live 链 | 欠一发 completed stop→feed；不硬杀（用户令），随其用户补充单回合收口自动落 | 回合结束后 10 分钟内 | events seat_feed 行+transcript |
 | ⑫ FLAGSHIP-PATH-001（插队单） | 旗舰二进制定路径常量化+漂移防护+文档化（根修迁 `~/.fleetd/bin` 仍阻塞=用户拍板） | 已完成 19:35 | 8ebcafd；伪主机实弹 down 精确报 pid/去重/恢复三臂+11+1 新测+docs/flagship-binary.md |
+| ⑬ BOARD-R1 | ADOPTED/LEDGER 回执带 scratch 日志路径 + `fleetd job status <id>`（远端 log 双采样 running/done/unknown，判定纯函数化） | 已完成 07:40 | 2eff7f3；imac 实弹 running→done 全弧+13+1 新测+docs/evidence/board-r1/README.md |
 
 > 时间表维护：本席每完成一项就地改本表（实际完成时刻）。⑪ 受用户补充单回合时长影响，不在硬性序列内。
 
