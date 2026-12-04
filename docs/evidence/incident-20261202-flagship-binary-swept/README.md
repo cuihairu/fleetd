@@ -23,3 +23,24 @@ queue-snapshot | 1670 | 1655 | 0 | 12-02 03:14
 ## open
 - root fix is FLAGSHIP-PATH-001 in todo.md: move the unit's ExecStart and built_binary() out of workspaces (needs the user's call: unit file + daemon-reload).
 - the same job ran on 2026-12-01 03:00:12 (15 dirs) — the directory only came back because the TOOLENV-001 seat rebuilt there later that day.
+
+## Stable service executable
+
+The local updater can now publish a Cargo release artifact directly to the
+running executable's installed path. It checks the artifact revision before
+publication, stages beside the installed binary and retains the previous image
+as `.bak`. Use `FLEETD_UPDATE_REPO` in the unit and in interactive update
+invocations when the source checkout is outside the default location. Cargo's
+reported artifact path also supports a separate `CARGO_TARGET_DIR`.
+
+The isolated acceptance run invoked the updater from a copied
+`~/.fleetd/bin/fleetd`, built a fixture against a local Git origin, and checked
+the stable binary and its backup with `--version`. Both the checkout path and
+Cargo target path contained spaces. The existing service was left running.
+
+For the production cutover, stage a verified copy at the stable path, preserve
+the installed unit's existing arguments and environment when changing
+`ExecStart`, and update scheduled commands that still point into the checkout.
+Restart after the running work drains. Verify `/v1/status` reports the expected
+build and normal schema, and verify a scheduled job launches from the new
+path before retiring the old executable path.

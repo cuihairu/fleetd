@@ -193,7 +193,10 @@ pub(crate) fn repo_of(binary: &std::path::Path, fallback: &std::path::Path) -> s
 
 /// The checkout this binary's update face works on (see `repo_of`).
 pub fn local_repo() -> std::path::PathBuf {
-    repo_of(&built_binary(), std::path::Path::new(LOCAL_REPO))
+    std::env::var_os("FLEETD_UPDATE_REPO")
+        .filter(|path| !path.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| repo_of(&built_binary(), std::path::Path::new(LOCAL_REPO)))
 }
 
 /// `git -C <repo> …`: this module's git calls run in the checkout, not in
@@ -646,8 +649,8 @@ fn note(kind: &str, note: &str) {
     }
 }
 
-/// Local update: the systemd unit points at target/release, so "replace" is
-/// a rebuild plus a unit restart. The `.bak` keeps the pre-update binary for
+/// Local update builds in the checkout and publishes to the running
+/// binary's path. The `.bak` keeps the pre-update binary for
 /// `update --rollback`. The swap is read off the files, not off this CLI's
 /// build hash (see `Swap`). Two steps, so the tick can tell "nothing touched
 /// yet" from "the pre-update image is in `.bak`": the backup, then the rest.
@@ -681,17 +684,26 @@ fn update_local_backed_up(
     restart: bool,
 ) -> Result<Swap> {
     let repo = local_repo();
-    let repo = repo.display().to_string();
-    sh(&format!("git -C '{repo}' pull --ff-only"))
-        .context("git pull failed; local tree left untouched")?;
-    sh(&format!(
-        "cargo build --release --manifest-path '{repo}/Cargo.toml'"
-    ))
-    .context("release build failed; old binary still in place")?;
+    let pull = git_in(&repo, &["pull", "--ff-only"]).context("start git pull")?;
+    anyhow::ensure!(
+        pull.status.success(),
+        "git pull failed: {}",
+        String::from_utf8_lossy(&pull.stderr).trim()
+    );
+    let head = git_in(&repo, &["rev-parse", "--short", "HEAD"]).context("read source revision")?;
+    anyhow::ensure!(head.status.success(), "cannot read fleetd source revision");
+    let pushed = String::from_utf8_lossy(&head.stdout).trim().to_string();
+    let artifact = cargo_release(&repo)?;
+    let candidate = version_of(&artifact);
+    anyhow::ensure!(
+        candidate != "?" && candidate == pushed,
+        "release binary reports {candidate}, expected {pushed}"
+    );
+    publish_release(&artifact, active)?;
     let swap = Swap {
-        pushed: sh(&format!("git -C '{repo}' rev-parse --short HEAD"))?,
+        pushed,
         remote_before: version_of(bak),
-        remote_after: version_of(active),
+        remote_after: candidate,
     };
     // Recorded before the restart: from the serve's own tick the restart
     // ends this process, and the event must still land.
@@ -703,6 +715,54 @@ fn update_local_backed_up(
         sh(&restart_cmd()).context("restart fleetd")?;
     }
     Ok(swap)
+}
+
+/// Cargo reports the actual artifact path, including custom target dirs.
+fn cargo_release(repo: &std::path::Path) -> Result<std::path::PathBuf> {
+    let out = Command::new("cargo")
+        .current_dir(repo)
+        .args(["build", "--release", "--bin", "fleetd", "--message-format=json-render-diagnostics"])
+        .output()
+        .context("start cargo build")?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    if !out.status.success() {
+        let diagnostics = stdout.lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter_map(|message| message["message"]["rendered"].as_str().map(str::to_owned))
+            .collect::<Vec<_>>().join("");
+        bail!("release build failed: {}{diagnostics}", String::from_utf8_lossy(&out.stderr));
+    }
+    cargo_fleetd_artifact(&stdout).context("Cargo did not report a fleetd executable")
+}
+
+fn cargo_fleetd_artifact(stdout: &str) -> Option<std::path::PathBuf> {
+    stdout.lines().filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|message| {
+            message["reason"] == "compiler-artifact"
+                && message["target"]["name"] == "fleetd"
+                && message["target"]["kind"].as_array().is_some_and(|kinds| kinds.iter().any(|kind| kind == "bin"))
+        })
+        .filter_map(|message| message["executable"].as_str().map(std::path::PathBuf::from))
+        .last()
+}
+
+/// Stage beside the service binary so publishing is an atomic rename
+/// even when the checkout and the install live on different filesystems.
+fn publish_release(artifact: &std::path::Path, active: &std::path::Path) -> Result<()> {
+    let artifact_path = artifact.canonicalize()?;
+    if active.canonicalize().ok().as_ref() == Some(&artifact_path) {
+        return Ok(());
+    }
+    let staged = active.with_extension(format!("new-{}-{}", std::process::id(), now_nanos()));
+    let result = (|| {
+        std::fs::copy(artifact, &staged).context("stage release binary")?;
+        std::fs::OpenOptions::new().write(true).open(&staged)?.sync_all()?;
+        std::fs::rename(&staged, active).context("publish release binary")
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&staged);
+    }
+    result
 }
 
 /// The libpython shared library this binary dynamically links (pyhost
@@ -1466,6 +1526,39 @@ mod tests {
             .output()
             .map(|o| o.status.success())
             .unwrap_or(false)
+    }
+
+    #[test]
+    fn cargo_fleetd_artifact_selects_the_binary_under_a_custom_target_dir() {
+        let messages = r#"
+{"reason":"compiler-artifact","target":{"name":"fleetd","kind":["lib"]},"executable":null}
+{"reason":"compiler-artifact","target":{"name":"fleetd-tray","kind":["bin"]},"executable":"/built/fleetd-tray"}
+{"reason":"compiler-artifact","target":{"name":"fleetd","kind":["bin"]},"executable":"/custom target/release/fleetd"}
+{"reason":"build-finished","success":true}
+"#;
+        assert_eq!(
+            cargo_fleetd_artifact(messages),
+            Some(std::path::PathBuf::from("/custom target/release/fleetd"))
+        );
+        assert!(cargo_fleetd_artifact("not cargo JSON").is_none());
+    }
+
+    #[test]
+    fn release_publish_updates_only_the_stable_binary() {
+        let tmp = std::env::temp_dir().join(format!("fleetd-stable-release-{}-{}", std::process::id(), now_nanos()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let artifact = tmp.join("cargo-artifact");
+        let active = tmp.join("installed-fleetd");
+        std::fs::write(&artifact, b"candidate").unwrap();
+        std::fs::write(&active, b"running").unwrap();
+        publish_release(&artifact, &active).unwrap();
+        assert_eq!(std::fs::read(&active).unwrap(), b"candidate");
+        assert_eq!(std::fs::read(&artifact).unwrap(), b"candidate");
+        publish_release(&artifact, &artifact).unwrap();
+        std::fs::remove_file(&active).unwrap();
+        publish_release(&artifact, &active).unwrap();
+        assert_eq!(std::fs::read(&active).unwrap(), b"candidate");
+        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     #[test]
