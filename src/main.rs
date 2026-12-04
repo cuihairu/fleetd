@@ -5235,7 +5235,7 @@ fn export_update_token(cfg: Option<&FleetConfig>) -> Result<UpdateToken> {
 }
 
 /// CLI serve path: flags respected (`--port`, `--public`, `--bind host:port`,
-/// `--no-scheduler`, `--no-agent`). Bind resolution (FLEETD-DASHBOARD-001): default
+/// `--no-scheduler`, `--no-agent`, `--no-iroh`, `--no-tmux-hooks`). Bind resolution (FLEETD-DASHBOARD-001): default
 /// loopback < config `[serve] bind` < CLI flags. Config load is best-effort —
 /// serve must not depend on fleet.toml being valid.
 fn run_serve_cli(args: &[String]) -> Result<()> {
@@ -5516,8 +5516,12 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
         eprintln!("fleetd: tmux death-awareness installed (remain-on-exit, pane-died hooks)");
     }
     // Presence watch (FLEETD-PRESENCE-001): reconcile seat liveness into the
-    // presence table every 60 s, independent of the job scheduler flag.
-    std::thread::spawn(move || scheduler::presence::watch_forever(port));
+    // presence table every 60 s, independent of the job scheduler flag. With
+    // `--no-tmux-hooks` (SERVE-NO-IROH-001) the rounds only reconcile: the
+    // watch would otherwise re-install the death hooks within a minute, so
+    // skipping the startup install alone would not keep a scratch serve
+    // side-effect-free.
+    std::thread::spawn(move || scheduler::presence::watch_forever(port, !no_tmux_hooks));
     // Fleet health mirror (TRAY-SEATS-EMPTY): a ship pulls the flagship's
     // /v1/health into ~/.fleetd/fleet-health.json every 60 s so the tray
     // seats block and `fleetd health` show the whole fleet. Not configured
@@ -5604,11 +5608,12 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
         // IROH-HB-PERIODIC: on a ship (FLEETD_FLAGSHIP_URL set) the periodic
         // liveness beat to the flagship; without the variable it is one line.
         scheduler::iroh_liveness::start_from_env();
+        // GATEWAY-FORWARD-001: on a ship, the loopback listener forwarding LLM
+        // traffic to the flagship's gateway over the mesh; without a flagship
+        // configured it is one line and nothing listens. The tunnel rides the
+        // iroh mesh, so `--no-iroh` skips it together with the faces above.
+        scheduler::gateway::start_from_env();
     }
-    // GATEWAY-FORWARD-001: on a ship, the loopback listener forwarding LLM
-    // traffic to the flagship's gateway over the mesh; without a flagship
-    // configured it is one line and nothing listens.
-    scheduler::gateway::start_from_env();
     #[cfg(unix)]
     {
         if http {

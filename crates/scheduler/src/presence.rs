@@ -214,9 +214,14 @@ pub fn ensure_tmux_death_awareness(port: u16) -> bool {
 /// Long-running presence watch: one round every 60 seconds (serve thread).
 /// Each round re-ensures the death-awareness hooks first — a tmux server
 /// restart drops hooks and options, and this heals them within one cycle.
-pub fn watch_forever(port: u16) -> ! {
+/// With `tmux_hooks` false (`serve --no-tmux-hooks`, SERVE-NO-IROH-001) the
+/// rounds only reconcile: a scratch serve must never point the global hooks
+/// at its own socket.
+pub fn watch_forever(port: u16, tmux_hooks: bool) -> ! {
     loop {
-        let _ = ensure_tmux_death_awareness(port);
+        if tmux_hooks {
+            let _ = ensure_tmux_death_awareness(port);
+        }
         match reconcile_round() {
             Ok(n) if n > 0 => eprintln!("presence: reconciled {n} seat(s)"),
             Ok(_) => {}
