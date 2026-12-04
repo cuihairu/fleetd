@@ -265,48 +265,28 @@ pub fn render_line(line: &str) -> Option<String> {
     line_fact(line).ok()?.and_then(|f| render_fact(&f))
 }
 
-/// Presence classification for a stream seat (SEAT-CHANNEL-STREAM ①:
-/// presence from the event stream, pane scraping gone). Inputs are the
-/// runner's own state file facts — `running` (the claude process is alive
-/// under this runner), `result_seen` (a terminal result line landed in the
-/// stream), and the stream file's mtime age.
-///
-/// States (same vocabulary as the tmux classifier):
-/// - running + fresh mtime        → Active (events flowing)
-/// - running + hysteresis band    → Draining (90–240 s silent)
-/// - running + stale mtime        → Stuck (process alive, stream silent —
-///                                  the in-flight-command shape)
-/// - exited + result seen         → Idle (turn finished; ready for work)
-/// - exited + no result           → Dead (crashed before a verdict)
-/// - no artifacts at all          → Gone (caller maps a missing dir here)
-pub fn classify_stream(
-    running: bool,
-    result_seen: bool,
-    mtime_age: f64,
-    now: f64,
-) -> (presence::State, presence::Evidence) {
-    let mut ev = presence::Evidence {
-        mtime_age: Some(mtime_age),
-        ..Default::default()
-    };
-    if running {
-        if mtime_age < presence::ACTIVE_FRESH_SECS {
-            ev.signal = "stream-fresh".into();
-            return (presence::State::Active, ev);
+/// The channel facts are independent of how recently the agent wrote output.
+#[derive(Clone, Copy)]
+pub enum StreamPhase {
+    Queued,
+    Running,
+    Idle,
+    Failed,
+}
+
+pub fn classify_stream(phase: StreamPhase, output_age: Option<f64>) -> presence::State {
+    use presence::State;
+    match phase {
+        StreamPhase::Queued => State::Queued,
+        StreamPhase::Running
+            if output_age.is_some_and(|age| age < presence::ACTIVE_FRESH_SECS) =>
+        {
+            State::Active
         }
-        if mtime_age < presence::IDLE_AFTER_SECS {
-            ev.signal = "stream-quiet".into();
-            return (presence::State::Draining, ev);
-        }
-        ev.signal = "stream-stalled".into();
-        return (presence::State::Stuck, ev);
+        StreamPhase::Running => State::Thinking,
+        StreamPhase::Idle => State::Idle,
+        StreamPhase::Failed => State::Dead,
     }
-    if result_seen {
-        ev.signal = "stream-result".into();
-        return (presence::State::Idle, ev);
-    }
-    ev.signal = "stream-no-result".into();
-    (presence::State::Dead, ev)
 }
 
 #[cfg(test)]
@@ -521,40 +501,18 @@ mod tests {
         assert!(!argv.contains("do the thing"));
     }
 
-    const NOW: f64 = 1_800_000_000.0;
-
     #[test]
-    fn running_with_fresh_stream_is_active() {
-        let (s, ev) = classify_stream(true, false, 5.0, NOW);
-        assert_eq!(s, presence::State::Active);
-        assert_eq!(ev.signal, "stream-fresh");
-    }
-
-    #[test]
-    fn running_in_the_hysteresis_band_is_draining() {
-        let (s, ev) = classify_stream(true, false, 150.0, NOW);
-        assert_eq!(s, presence::State::Draining);
-        assert_eq!(ev.signal, "stream-quiet");
-    }
-
-    #[test]
-    fn running_but_silent_long_is_stuck() {
-        let (s, ev) = classify_stream(true, false, 400.0, NOW);
-        assert_eq!(s, presence::State::Stuck);
-        assert_eq!(ev.signal, "stream-stalled");
-    }
-
-    #[test]
-    fn finished_turn_is_idle() {
-        let (s, ev) = classify_stream(false, true, 30.0, NOW);
-        assert_eq!(s, presence::State::Idle);
-        assert_eq!(ev.signal, "stream-result");
-    }
-
-    #[test]
-    fn exited_without_a_result_is_dead() {
-        let (s, ev) = classify_stream(false, false, 30.0, NOW);
-        assert_eq!(s, presence::State::Dead);
-        assert_eq!(ev.signal, "stream-no-result");
+    fn presence_uses_the_current_turn_phase_and_output() {
+        use presence::State;
+        for (phase, age, expected) in [
+            (StreamPhase::Queued, Some(1.0), State::Queued),
+            (StreamPhase::Running, None, State::Thinking),
+            (StreamPhase::Running, Some(5.0), State::Active),
+            (StreamPhase::Running, Some(400.0), State::Thinking),
+            (StreamPhase::Idle, Some(1.0), State::Idle),
+            (StreamPhase::Failed, Some(1.0), State::Dead),
+        ] {
+            assert_eq!(classify_stream(phase, age), expected);
+        }
     }
 }

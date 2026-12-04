@@ -39,6 +39,8 @@ const TAIL_CHUNK: u64 = 64 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     Active,
+    Queued,
+    Thinking,
     Draining,
     Idle,
     Stuck,
@@ -50,6 +52,8 @@ impl State {
     pub fn as_str(&self) -> &'static str {
         match self {
             State::Active => "active",
+            State::Queued => "queued",
+            State::Thinking => "thinking",
             State::Draining => "draining",
             State::Idle => "idle",
             State::Stuck => "stuck",

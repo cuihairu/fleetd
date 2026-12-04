@@ -154,10 +154,11 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
-/// Best-effort unix pid liveness (`kill -0`). False on non-unix and on
-/// any probe failure — a stale state then reads as exited, which is the
-/// honest default (presence shows dead, not a phantom busy).
+/// Check the runner rather than guessing from age of the transcript.
 fn pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
     #[cfg(unix)]
     {
         Command::new("kill")
@@ -166,21 +167,60 @@ fn pid_alive(pid: u32) -> bool {
             .map(|o| o.status.success())
             .unwrap_or(false)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = pid;
+        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+        };
+        // A nonblocking wait distinguishes an exited process from a live
+        // runner without starting a subprocess or asking for kill rights.
+        unsafe {
+            let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let result = WaitForSingleObject(handle, 0);
+            CloseHandle(handle);
+            result == WAIT_TIMEOUT
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
         false
     }
 }
 
-/// True when a turn is in flight: phase running AND the runner pid still
-/// alive. A runner that died hard (phase stuck at "running", pid gone)
-/// reads as not busy — fire may proceed, presence shows dead.
-pub fn busy(dir: &Path) -> bool {
-    match state_read(dir) {
-        Some(s) => s.phase == "running" && pid_alive(s.pid),
-        None => false,
+fn file_age(path: &Path, now: f64) -> Option<f64> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    let stamp = modified.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64();
+    Some((now - stamp).max(0.0))
+}
+
+fn stream_presence(dir: &Path, now: f64) -> fleetd_core::presence::State {
+    use core_stream::StreamPhase;
+    let state = state_read(dir);
+    if let Some(running) = state.as_ref().filter(|s| s.phase == "running" && pid_alive(s.pid)) {
+        let turn_age = (now - running.updated_at as f64).max(0.0);
+        let output_age = file_age(&dir.join("stream.jsonl"), now).filter(|age| *age <= turn_age);
+        return core_stream::classify_stream(StreamPhase::Running, output_age);
     }
+    let phase = match file_age(&dir.join("turn.md"), now) {
+        Some(age) if age < fleetd_core::presence::IDLE_AFTER_SECS => StreamPhase::Queued,
+        Some(_) => StreamPhase::Failed,
+        None if state.is_none_or(|s| s.phase == "exited" && s.result.is_some()) => StreamPhase::Idle,
+        None => StreamPhase::Failed,
+    };
+    core_stream::classify_stream(phase, None)
+}
+
+/// A prompt already handed to a launching runner occupies the seat as well.
+pub fn busy(dir: &Path) -> bool {
+    use fleetd_core::presence::State;
+    matches!(
+        stream_presence(dir, now_secs() as f64),
+        State::Queued | State::Active | State::Thinking
+    )
 }
 
 /// Append one raw line to the seat's stream.jsonl and its digest (when it
@@ -920,26 +960,13 @@ pub fn reconcile_round(c: &rusqlite::Connection, now: f64) -> Result<usize> {
     for seat in seats {
         let dir = channel_dir(&seat);
         let stream_path = dir.join("stream.jsonl");
-        let mtime_age = std::fs::metadata(&stream_path)
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|m| m.elapsed().ok())
-            .map(|d| d.as_secs_f64());
-        let state_str = match state_read(&dir) {
-            None => fleetd_core::presence::State::Idle.as_str().to_string(),
-            Some(s) => {
-                let running = s.phase == "running" && pid_alive(s.pid);
-                let age = mtime_age.unwrap_or(f64::INFINITY);
-                let (st, _ev) =
-                    core_stream::classify_stream(running, s.result.is_some(), age, now);
-                st.as_str().to_string()
-            }
-        };
+        let mtime_age = file_age(&stream_path, now);
+        let state = stream_presence(&dir, now);
         let (open, blocked) = fleetd_core::presence::todo_counts(&seat);
         store::ledger::presence_upsert(
             c,
             &seat,
-            &state_str,
+            state.as_str(),
             Some(stream_path.to_string_lossy().as_ref()),
             None,
             mtime_age.map(|a| a as i64),
@@ -956,6 +983,35 @@ pub fn reconcile_round(c: &rusqlite::Connection, now: f64) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_presence_distinguishes_queue_live_turn_and_idle() {
+        use fleetd_core::presence::State;
+        let dir = temp("presence-phases");
+        let now = now_secs() as f64;
+        assert_eq!(stream_presence(&dir, now), State::Idle);
+        std::fs::write(dir.join("turn.md"), "waiting").unwrap();
+        assert_eq!(stream_presence(&dir, now), State::Queued);
+        assert!(busy(&dir));
+        assert_eq!(
+            stream_presence(&dir, now + fleetd_core::presence::IDLE_AFTER_SECS + 1.0),
+            State::Dead
+        );
+        std::fs::remove_file(dir.join("turn.md")).unwrap();
+        let mut state = RunState::running(std::process::id(), 1);
+        state.write(&dir).unwrap();
+        assert!(pid_alive(std::process::id()));
+        assert!(!pid_alive(0));
+        assert_eq!(stream_presence(&dir, now_secs() as f64), State::Thinking);
+        std::fs::write(dir.join("stream.jsonl"), "{}\n").unwrap();
+        assert_eq!(stream_presence(&dir, now_secs() as f64), State::Active);
+        state.phase = "exited".into();
+        state.result = Some("success".into());
+        state.write(&dir).unwrap();
+        assert_eq!(stream_presence(&dir, now_secs() as f64), State::Idle);
+        assert!(!busy(&dir));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn temp(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

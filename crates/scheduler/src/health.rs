@@ -169,7 +169,8 @@ pub fn classify(i: &HealthInputs) -> (Level, Vec<String>) {
     if i.stuck_review > 0 {
         reasons.push(format!("{} stuck in review", i.stuck_review));
     }
-    if i.inflight > 0 && matches!(i.idle_min, Some(m) if m > IDLE_WHILE_HELD_MIN) {
+    let stream_busy = matches!(i.presence_state.as_deref(), Some("queued" | "thinking"));
+    if !stream_busy && i.inflight > 0 && matches!(i.idle_min, Some(m) if m > IDLE_WHILE_HELD_MIN) {
         reasons.push(format!(
             "idle {}m while holding a task",
             i.idle_min.unwrap_or(0)
@@ -185,7 +186,7 @@ pub fn classify(i: &HealthInputs) -> (Level, Vec<String>) {
         return (Level::Stuck, reasons);
     }
     // busy: alive with work in hand and nothing stuck.
-    if i.inflight > 0 || i.stuck_review > 0 {
+    if stream_busy || i.inflight > 0 || i.stuck_review > 0 {
         return (Level::Busy, reasons);
     }
     // idle: alive, no work. Not an alert by itself — notes ride along when
@@ -369,7 +370,7 @@ pub fn health_rows(
             self_host,
             Some(matches!(
                 state.as_str(),
-                "active" | "idle" | "draining" | "stuck"
+                "active" | "queued" | "thinking" | "idle" | "draining" | "stuck"
             )),
             Some(state.clone()),
             idle_min,
@@ -639,6 +640,19 @@ mod tests {
         i.inflight = 1;
         i.idle_min = Some(5);
         assert_eq!(classify(&i).0, Level::Busy);
+    }
+
+    #[test]
+    fn queued_or_thinking_streams_are_busy_without_fresh_output() {
+        let mut i = inputs();
+        i.idle_min = Some(IDLE_WHILE_HELD_MIN + 1);
+        i.inflight = 1;
+        for state in ["queued", "thinking"] {
+            i.presence_state = Some(state.into());
+            assert_eq!(classify(&i).0, Level::Busy);
+        }
+        i.task_overdue = true;
+        assert_eq!(classify(&i).0, Level::Stuck);
     }
 
     #[test]
