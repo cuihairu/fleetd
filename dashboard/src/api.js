@@ -16,6 +16,16 @@ export function ago(ts) {
   return `${Math.floor(s / 86400)}d`;
 }
 
+// Relative seconds as a compact label (the fleet map's sample age carries a
+// delta, not a timestamp).
+export function secs(n) {
+  const s = Math.max(0, Math.floor(Number(n) || 0));
+  if (s < 90) return `${s}s`;
+  if (s < 5400) return `${Math.floor(s / 60)}m`;
+  if (s < 172800) return `${Math.floor(s / 3600)}h`;
+  return `${Math.floor(s / 86400)}d`;
+}
+
 export function hm(ts) {
   if (!ts) return '-';
   const d = new Date(ts * 1000);

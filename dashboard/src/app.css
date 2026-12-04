@@ -84,6 +84,10 @@ table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th { text-align: left; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; padding: 4px 8px; border-bottom: 1px solid var(--edge); }
 td { padding: 5px 8px; border-bottom: 1px solid #21262d; }
 tr:hover td { background: #1a212b; }
+/* Fleet machine map (FLEET-FLEETVIEW-001): the distribution table's totals
+   row, plus its honest-staleness row (same grey as .card.stale). */
+tr.total td { font-weight: 700; color: var(--fg); border-top: 1px solid var(--edge); }
+tr.stale-row td { color: var(--dim); }
 
 .chip { font-size: 11px; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--edge); color: var(--dim); }
 .chip.queued { color: var(--accent); border-color: var(--accent); }
@@ -142,4 +146,7 @@ pre.stream {
   table { font-size: 14px; }
   th, td { padding: 8px 6px; }
   .card { padding: 14px; }
+  /* The fleet map's phone cut: machine/seats/in flight/queue only — load
+     columns would push the table past the viewport. */
+  table.narrow th:nth-child(n + 5), table.narrow td:nth-child(n + 5) { display: none; }
 }

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { get, ago, hm, STALE_SECS, parseParams, setParams } from './api.js';
+import { get, ago, hm, secs, STALE_SECS, parseParams, setParams } from './api.js';
 
 const REFRESH_MS = 30000;
 
@@ -208,7 +208,74 @@ function HostOverview({ onPick }) {
   const { data: machines } = usePoll('/v1/machines');
   const { data: resources } = usePoll('/v1/resources');
   const { data: routes } = usePoll('/v1/routes');
-  return <MachineGrid loads={loads} machines={machines} resources={resources} routes={routes} onPick={onPick} />;
+  return (
+    <>
+      <FleetMapView onPick={onPick} />
+      <MachineGrid loads={loads} machines={machines} resources={resources} routes={routes} onPick={onPick} />
+    </>
+  );
+}
+
+// Fleet machine map (FLEET-FLEETVIEW-001 / FLEET-DASH-002): which machines
+// carry how many seats and tasks, from GET /v1/fleet/map — the board face
+// of `fleetd fleet map`. Rows are one per machine across the fleet, not per
+// ssh host: a pulled ship's snapshot joins here too. A row's load comes
+// from the ledger's own sample, so "-" means "no sample", never zero.
+function FleetMapView({ onPick }) {
+  const { data, error } = usePoll('/v1/fleet/map');
+  const rows = data?.machines || [];
+  const totals = rows.reduce(
+    (acc, r) => ({
+      seats: acc.seats + (r.seats || 0),
+      inflight: acc.inflight + (r.inflight || 0),
+      queued: acc.queued + (r.queued || 0),
+    }),
+    { seats: 0, inflight: 0, queued: 0 }
+  );
+  const stale = (r) => r.load && r.load.age_secs > STALE_SECS;
+  return (
+    <section className="panel">
+      <h2>Machines · task distribution · {rows.length}</h2>
+      {error && <div style={{ color: 'var(--bad)' }}>{error}</div>}
+      {!rows.length && <div style={{ color: 'var(--dim)' }}>no machines reported yet</div>}
+      {rows.length > 0 && (
+        <table className={window.innerWidth <= 480 ? 'narrow' : ''}>
+          <thead>
+            <tr>
+              <th>machine</th><th>seats</th><th>in flight</th><th>queue</th>
+              <th>cpu</th><th>mem</th><th>disk</th><th>gate</th><th>sampled</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.machine} className={stale(r) ? 'stale-row' : ''} onClick={() => onPick?.(r.machine)} style={{ cursor: 'pointer' }} title={`open ${r.machine}`}>
+                <td>{r.machine}</td>
+                <td>{r.seats}</td>
+                <td>{r.inflight}</td>
+                <td>{r.queued}</td>
+                <td>{r.load ? `${Number(r.load.cpu_pct).toFixed(1)}%` : '-'}</td>
+                <td>{r.load ? `${Number(r.load.mem_pct).toFixed(1)}%` : '-'}</td>
+                <td>{r.load ? `${Number(r.load.disk_pct).toFixed(1)}%` : '-'}</td>
+                <td>{r.load ? <span className={`badge ${r.load.gate}`}>{r.load.gate}</span> : '-'}</td>
+                <td>{r.load ? secs(r.load.age_secs) : '-'}</td>
+              </tr>
+            ))}
+            <tr className="total">
+              <td>fleet</td>
+              <td>{totals.seats}</td>
+              <td>{totals.inflight}</td>
+              <td>{totals.queued}</td>
+              <td colSpan={5}>generated {ago(data.generated_at)} ago</td>
+            </tr>
+          </tbody>
+        </table>
+      )}
+      <p className="barlbl">
+        <span>cli twin: fleetd fleet map · face /v1/fleet/map</span>
+        <span>rows merge the local ledger with every pulled ship snapshot</span>
+      </p>
+    </section>
+  );
 }
 
 // Health page (TRAY-HEALTH-001): the /v1/health face read-only. Worst seats
