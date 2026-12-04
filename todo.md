@@ -1,5 +1,18 @@
 # fleetd TODO
 
+## 2026-12-05 跨机派发实战修复（用户令「发现问题就修」；证据=1204-05 灌单实战）
+
+> 背景：1204-05 向 imac 定向灌单 30+，dispatch 报 ADOPTED，但编码侧 tasklist 观察 claude.exe=0，误判「派发链断」。
+> 复盘实证：imac 侧 fleetd-*.log 显示各单**全部真跑完**（kode=KB-VIS-001 落地 0a8d4584、boundless/seep/croupier/falcon/cockpit/wavemaker 均有 origin 提交）。
+> claude -p 是一次性进程，跑完即退——「进程=0」是已完成，不是没启动。真正的问题=观测面三处口径错+台账孤儿，逐项修复：
+
+- [ ] BOARD-R1 [P0] `ADOPTED` 回执无画像：dispatch 成功后操作者无法区分「已启动/已完成/未启动」。修法=ADOPTED 输出补 job 的 scratch 日志路径（imac 侧 `fleetd-<seat>.log`），加 `fleetd job status <id>` 查询面（读 ledger dispatches + 远端 log mtime/字节数），验收=灌单后 status 能报出「running/done + log 尾行」。
+- [ ] BOARD-R2 [P0] `/v1/machines` running 口径错：claude -p 退出后 running 不回落（实测 30s 双采样 9→9 但进程=0）。修法=running 改为「活跃 job 数 = dispatches active 且远端 log 近 N 分钟有写入」，或 job 完成事件（claude 进程退出码回传）即减。验收=灌单→完成→running 从 1 回 0。
+- [ ] BOARD-R3 [P0] 孤儿单收口机制：claude -p 完成后 dispatches.state 停在 active（实测 51 条 active 中 39 条已完成）。修法=windows 派发的 launcher ps1 末尾回传完成事件（Invoke-RestMethod POST flagship /v1/machines/job-done），或 reconcile 扫远端 log mtime 超 idle 阈值标 done。验收=现 51 条 active 与远端 log 比对批量收口；新单完成 5 分钟内 state=done。
+- [ ] BOARD-R4 [P1] 同仓双跑防重：同仓同刻多单并发（seep=rillane 双跑实锤）。修法=dispatch 入口按 repo 查活跃 job（task_queue queued/active 或 dispatches active），同仓已有未结单时拒收并提示「已有在飞 <job_id>」，`--force` 才放行。验收=同仓连发两单第二单被拒。
+- [ ] BOARD-R5 [P1] 面板席位状态三层分离（合并原 BOARD-001）：summary 的 seats.status 把 gate(disabled) 与运行态混为一字。修法=seats[].{gate,state,current_task} 三字段，state 来源=dispatches active + 远端 log 活性。验收=灌单中席位 state=running，完成转 idle，gate 独立显示。
+- [ ] BOARD-R6 [P1] tray「N 在飞」契约落地（合并原 TRAY-COUNT-004/BOARD-004 余项）：`status.in_flight` 已落 646da15，补验收=tray 真机截图显示非 0 值；in_flight 只数 R3 收口后的真 active。
+
 ## fleet 体验改进时间表（2026-12-04 用户令「插队」）
 
 > 在飞批次带预计完成时刻的排程；按表顺序执行，每完成一项就地补实际完成时刻。预计时刻基于本席当前速度（单件代码≈20–40 分钟、真机验收另计）。用户目标：今日 ATTACH-REMOTE-001 验收过。
