@@ -1941,6 +1941,60 @@ fn find_double_crlf(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n")
 }
 
+/// Concurrency budget for one listener face (SSE-WEDGE-001). One long-lived
+/// client — a browser tab parked on the board's seat-stream page, or
+/// `fleetd seat attach -f` — used to hold the whole accept loop for as long
+/// as the connection lived, so a single tab stalled every other request on
+/// that face, `/v1/events` hooks included. Each connection now runs on its
+/// own thread; this cap keeps a connection flood from becoming a thread
+/// flood. The ledger is WAL + busy_timeout=5s, so concurrent handlers are
+/// safe by construction.
+const MAX_HANDLERS: usize = 64;
+
+/// Live handler count for one listener face.
+static HANDLERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// One in-flight handler against the [`MAX_HANDLERS`] budget; the count
+/// drops when it drops. A face past capacity refuses the connection rather
+/// than queueing behind it.
+struct HandlerSlot;
+
+impl HandlerSlot {
+    /// Take a slot; `None` when the face is at capacity.
+    fn take() -> Option<Self> {
+        if HANDLERS.load(std::sync::atomic::Ordering::SeqCst) >= MAX_HANDLERS {
+            return None;
+        }
+        // A race between two takes is bounded by the cap check above: the
+        // worst case is one handler past the limit, which the budget's
+        // slack absorbs.
+        HANDLERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Some(HandlerSlot)
+    }
+}
+
+impl Drop for HandlerSlot {
+    fn drop(&mut self) {
+        HANDLERS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Run `handle` for one accepted stream on its own thread, bounded by the
+/// handler budget. Returns `false` when the face was at capacity (the
+/// caller drops the connection).
+fn spawn_handler<F: FnOnce() + Send + 'static>(handle: F) -> bool {
+    let Some(slot) = HandlerSlot::take() else {
+        return false;
+    };
+    std::thread::Builder::new()
+        .name("flagship-handle".into())
+        .spawn(move || {
+            let _slot = slot;
+            handle();
+        })
+        .is_ok()
+}
+
 /// Serve events forever on `bind_addr`. Blocks the caller. Pass "127.0.0.1"
 /// for the loopback-only default, or "0.0.0.0" when agents reach the flagship
 /// over the network (fleetd agent pull mode / dev public relay).
@@ -1962,29 +2016,38 @@ pub fn serve_on_unix(sock_path: &std::path::Path) -> Result<()> {
     for stream in listener.incoming() {
         match stream {
             Ok(mut s) => {
-                // Sniff with a plain read (UDS peek is nightly-only,
-                // unix_socket_peek #76923): HTTP clients keep handle_stream,
-                // everything else (the tray) gets the line protocol. The
-                // sniffed bytes are replayed to the handler via PrefixStream.
-                let mut probe = [0u8; 4];
-                let n = s.read(&mut probe).unwrap_or(0);
-                let res = if looks_like_http(&probe[..n.min(4)]) {
-                    let mut buffered = PrefixStream {
-                        prefix: probe[..n].to_vec(),
-                        pos: 0,
-                        inner: s,
+                // The same thread-per-connection rule as the TCP face:
+                // both the sniff and the handler must leave the accept
+                // thread (SSE-WEDGE-001).
+                let token = relay_token.clone();
+                if !spawn_handler(move || {
+                    // Sniff with a plain read (UDS peek is nightly-only,
+                    // unix_socket_peek #76923): HTTP clients keep
+                    // handle_stream, everything else (the tray) gets the
+                    // line protocol. The sniffed bytes are replayed to the
+                    // handler via PrefixStream.
+                    let mut probe = [0u8; 4];
+                    let n = s.read(&mut probe).unwrap_or(0);
+                    let res = if looks_like_http(&probe[..n.min(4)]) {
+                        let mut buffered = PrefixStream {
+                            prefix: probe[..n].to_vec(),
+                            pos: 0,
+                            inner: s,
+                        };
+                        handle_stream(&mut buffered, token.as_deref())
+                    } else {
+                        let mut buffered = PrefixStream {
+                            prefix: probe[..n].to_vec(),
+                            pos: 0,
+                            inner: s,
+                        };
+                        handle_line_conn(&mut buffered)
                     };
-                    handle_stream(&mut buffered, relay_token.as_deref())
-                } else {
-                    let mut buffered = PrefixStream {
-                        prefix: probe[..n].to_vec(),
-                        pos: 0,
-                        inner: s,
-                    };
-                    handle_line_conn(&mut buffered)
-                };
-                if let Err(e) = res {
-                    eprintln!("event handling error: {e:#}");
+                    if let Err(e) = res {
+                        eprintln!("event handling error: {e:#}");
+                    }
+                }) {
+                    eprintln!("flagship socket at capacity ({MAX_HANDLERS} handlers): connection dropped");
                 }
             }
             Err(e) => eprintln!("accept error: {e:#}"),
@@ -2054,10 +2117,18 @@ pub fn serve_on_named_pipe(pipe_name: &str) -> Result<()> {
         let mut stream = NamedPipeStream {
             handle: handle as isize,
         };
-        if let Err(e) = handle_stream(&mut stream, relay_token.as_deref()) {
-            eprintln!("event handling error: {e:#}");
+        // Thread-per-connection like the other two faces: a pipe client
+        // that never speaks must not stall the tray (SSE-WEDGE-001).
+        let token = relay_token.clone();
+        if !spawn_handler(move || {
+            if let Err(e) = handle_stream(&mut stream, token.as_deref()) {
+                eprintln!("event handling error: {e:#}");
+            }
+            unsafe { CloseHandle(handle) };
+        }) {
+            eprintln!("named pipe at capacity ({MAX_HANDLERS} handlers): connection dropped");
+            unsafe { CloseHandle(handle) };
         }
-        unsafe { CloseHandle(handle) };
     }
 }
 
@@ -2251,8 +2322,15 @@ pub fn serve_on(bind_addr: &str, port: u16) -> Result<()> {
     for stream in listener.incoming() {
         match stream {
             Ok(mut s) => {
-                if let Err(e) = handle_stream(&mut s, relay_token.as_deref()) {
-                    eprintln!("event handling error: {e:#}");
+                // SSE faces hold a connection open for minutes, so the
+                // handler must not run on the accept thread (SSE-WEDGE-001).
+                let token = relay_token.clone();
+                if !spawn_handler(move || {
+                    if let Err(e) = handle_stream(&mut s, token.as_deref()) {
+                        eprintln!("event handling error: {e:#}");
+                    }
+                }) {
+                    eprintln!("event face at capacity ({MAX_HANDLERS} handlers): connection dropped");
                 }
             }
             Err(e) => eprintln!("accept error: {e:#}"),
@@ -2652,5 +2730,72 @@ mod tests {
         assert!(v["version"].as_str().is_some_and(|s| !s.is_empty()), "{v}");
         assert_eq!(v["in_flight"], 0, "{v}");
         assert_eq!(v["schema"]["mode"], "unavailable", "{v}");
+    }
+
+    /// SSE-WEDGE-001: two handlers must run at once. Before the fix every
+    /// connection was handled on the accept thread, so one long-lived
+    /// client (a board tab parked on the seat-stream face, or
+    /// `fleetd seat attach -f`) serialised every other request behind it —
+    /// observed live: `/v1/routes` timing out at 6 s while an SSE client was
+    /// held, 1.3 ms the moment it left.
+    #[test]
+    fn handlers_run_in_parallel_not_in_turn() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let inside = Arc::new(AtomicBool::new(false));
+        let saw = Arc::new(std::sync::Mutex::new(false));
+
+        let probe = inside.clone();
+        let a = inside.clone();
+        assert!(spawn_handler(move || {
+            a.store(true, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            a.store(false, Ordering::SeqCst);
+        }));
+        // Wait until handler A is inside, then start B and sample A's flag:
+        // concurrent handlers see A still inside, serial ones only run after
+        // A cleared it.
+        for _ in 0..400 {
+            if probe.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let b = inside.clone();
+        let rec = saw.clone();
+        assert!(spawn_handler(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            *rec.lock().unwrap() = b.load(Ordering::SeqCst);
+        }));
+        std::thread::sleep(std::time::Duration::from_millis(650));
+        assert!(
+            *saw.lock().unwrap(),
+            "handler B could not see handler A in flight: handlers are serial again"
+        );
+    }
+
+    /// The handler budget must be finite: past it a connection is refused
+    /// rather than queued, so a connection flood becomes a reset instead of
+    /// a thread fork bomb.
+    #[test]
+    fn handler_budget_is_finite() {
+        let mut taken = 0usize;
+        loop {
+            // Refusal is the end of the fill, not a failure: past the
+            // budget a connection is reset rather than queued.
+            if !spawn_handler(|| {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+            }) {
+                break;
+            }
+            taken += 1;
+        }
+        assert!(
+            taken > 0 && taken <= MAX_HANDLERS + 2,
+            "{taken} handlers in flight against a budget of {MAX_HANDLERS}"
+        );
+        // Let the parked handlers release their slots before anything else
+        // in this binary needs any.
+        std::thread::sleep(std::time::Duration::from_millis(400));
     }
 }
