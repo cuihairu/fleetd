@@ -171,3 +171,6 @@
 
 - [ ] FLEET-FLEETVIEW-001 [P1] 席位↔机器归属面：seats 表缺 machine 列/关联（2026-12-04 用户问「哪些机子分配了多少任务」查不出实锤缺口）。落法：①seats 加 machine 列（bootstrap/fire 时写入注册主机名）；②`fleetd fleet map` 一条命令出「机器→席位数→在飞数→负载」聚合；③/v1/fleet/map HTTP 面同构（看板直接吃）。验收：任一时刻跑 `fleetd fleet map`，3 秒内出全机器任务分布，与 ledger.db 实况一致。
 - [ ] FLEET-MOBILE-001 [P1] fleet 手机端计划（用户 2026-12-04 令）：fleet-board.cuihairu.site 已公网可达+响应式+basic auth（移动 Safari UA 实测 200），一期直接手机浏览器访问看板（只读：席位状态/负载/最近事件）。二期增强：①PWA manifest+添加主屏图标；②席位 attach 只读流手机端适配（现在 attach 输出是桌面宽文本）；③推送面（席位卡死/任务完成通知→微信渠道）。红线：公网面默认带防护（现有 basic auth+limit_req 不许拆），写操作面默认关。
+
+- [ ] FLEET-DESKTOP-UI-001 [P1] 桌面托盘完整化（用户 2026-12-04 令「补全界面才是完整产品」；fleet 重心在 headless，UI 是脸面）。现状：Windows tray 1033 行=齿轮动画+status/board/quit 三菜单，原生面板窗口代码在但 TRAY-MENU-DEDUP 后隐藏；Linux/macOS 无任何托盘/指示器。落法：①复活 tray 原生面板（席位状态/在飞任务/最近事件，数据仍走 flagship.sock AF_UNIX，不开端口）；②Linux AppIndicator + macOS NSStatusItem 同数据源（headless 平台的桌面脸）；③托盘菜单补「席位列表→attach 命令复制/打开看板」。验收：三平台桌面端不解终端即可看舰队状态，tray 失败不拖死 serve（既有铁律）。
+- [ ] FLEET-DASH-002 [P1] web 看板完整化（配套 FLEET-MOBILE-001）：dashboard 现仅 382 行只读（机器负载/席位表）。补：①席位 attach 只读流面板（桌面端宽版+手机窄版）；②队列/任务管理视图（queue list/claim/完成证据链接）；③写操作走 DASH-AUTH-001 鉴权设计（未拍板前全部只读）；④公网面沿用 basic auth+limit_req 红线。
