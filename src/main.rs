@@ -132,6 +132,94 @@ fn record_dispatch_row(
     Ok(id)
 }
 
+/// BOARD-R1: the `fleetd job status <dispatch-id>` face. The ADOPTED
+/// receipt proves a handover, nothing more (2026-12-04/05: 30+ ADOPTED
+/// dispatches read as "chain broken" from the coding side while every seat
+/// log said ran-to-completion). This reads the ledger row the dispatch
+/// printed as `LEDGER id=...`, then samples the seat's scratch log on the
+/// host run face twice a few seconds apart and prints running / done /
+/// unknown per `jobstatus::verdict`, with the log path and tail inline.
+fn job_status_face(c: &Connection, id: &str) -> Result<()> {
+    let row = ledger::task_row(c, id)?.with_context(|| {
+        format!("no dispatch row '{id}' — use the id dispatch printed as LEDGER id=...")
+    })?;
+    if row.kind.as_deref() == Some("exec") {
+        anyhow::bail!("'{id}' is a relay exec request, not a dispatch — no seat log exists for it");
+    }
+    let ago = now().saturating_sub(row.created_at.max(0) as u64);
+    println!(
+        "JOB id={} host={} repo={} state={} dispatched={}s ago",
+        row.id, row.host, row.repo, row.state, ago
+    );
+    // One probe round = resolve the host, name the log, run the stat face.
+    // Any failure here is the verdict, not an error: an unreachable host
+    // must print unknown, not abort the operator's script.
+    let probe = || -> Result<(String, fleetd_core::jobstatus::ProbeSample)> {
+        let cfg = load_config_reporting(None)?;
+        let host = fleetd_core::hostexec::resolve(&cfg, &row.host)?;
+        let log = fleetd_core::jobstatus::remote_log_path(&host.scratch_dir(), &row.repo);
+        let out = fleetd_core::hostexec::run(
+            &host,
+            &fleetd_core::jobstatus::probe_command(&host.os, &log),
+            15,
+        )?;
+        let sample = fleetd_core::jobstatus::parse_probe(&host.os, &out.stdout, now());
+        Ok((log, sample))
+    };
+    let (log, first) = match probe() {
+        Ok(v) => v,
+        Err(e) => {
+            println!("VERDICT unknown — cannot probe the log on {}: {e:#}", row.host);
+            return Ok(());
+        }
+    };
+    println!("LOG path={log}");
+    println!(
+        "SAMPLE1 size={} age={}s",
+        opt_u64(first.size_bytes),
+        opt_u64(first.age_secs)
+    );
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let second = match probe() {
+        Ok((_, s)) => s,
+        Err(e) => {
+            println!("VERDICT unknown — second sample failed: {e:#}");
+            return Ok(());
+        }
+    };
+    println!(
+        "SAMPLE2 size={} age={}s",
+        opt_u64(second.size_bytes),
+        opt_u64(second.age_secs)
+    );
+    if !first.tail.is_empty() {
+        println!("TAIL |");
+        for line in &first.tail {
+            println!("  {line}");
+        }
+    }
+    let verdict = fleetd_core::jobstatus::verdict(&row.state, row.finished_at, &first, &second);
+    match &verdict {
+        fleetd_core::jobstatus::Verdict::Running if second.size_bytes > first.size_bytes => {
+            println!(
+                "VERDICT {} — {} ({} -> {} bytes in the sample window)",
+                verdict.word(),
+                verdict.reason(),
+                opt_u64(first.size_bytes),
+                opt_u64(second.size_bytes)
+            );
+        }
+        _ => println!("VERDICT {} — {}", verdict.word(), verdict.reason()),
+    }
+    Ok(())
+}
+
+/// `Some(n)` printed as the number, None as `-` (a sample word that never
+/// reads as zero when it is really "unreadable").
+fn opt_u64(v: Option<u64>) -> String {
+    v.map(|x| x.to_string()).unwrap_or_else(|| "-".into())
+}
+
 /// `FleetConfig::load_with_source` plus one stderr line naming the file
 /// that was read, so the effective config is visible on every host face
 /// (stdout stays clean for pasting). A legacy `~/.hermes` file also gets a
@@ -1183,8 +1271,21 @@ fn dispatch(
     // so the resident flagship never saw the job and /v1/machines read
     // 0 running. Hand the delivered job over the flagship socket; best
     // effort — serve down must not fail an already-delivered dispatch.
+    // BOARD-R1: name the seat log the turn will write on the machine, so
+    // `fleetd job status <this id>` (or a plain tail) has a place to start.
+    // The machine id is a fleet.toml host name; the path follows the
+    // HeadlessExecutor scratch convention (`<scratch>/fleetd-<seat>.log`).
+    let log_hint = cfg
+        .hosts
+        .iter()
+        .find(|h| h.name == receipt.machine_id)
+        .map(|h| fleetd_core::jobstatus::remote_log_path(&h.scratch_dir(), repo))
+        .unwrap_or_else(|| fleetd_core::jobstatus::remote_log_path("/tmp/fleetd", repo));
     match scheduler::events::adopt_via_socket(&receipt.job_id, &receipt.machine_id, repo) {
-        Some(reply) => println!("ADOPTED machine={} reply={reply}", receipt.machine_id),
+        Some(reply) => println!(
+            "ADOPTED machine={} reply={reply} log={log_hint}",
+            receipt.machine_id
+        ),
         None => eprintln!(
             "fleetd: flagship socket unavailable; dashboard running count will not include job {}",
             receipt.job_id
@@ -1651,7 +1752,14 @@ fn dispatch_legacy(
     // consumes; see dispatch_ledger_conn).
     let conn = dispatch_ledger_conn()?;
     let id = record_dispatch_row(&conn, &host.name, repo, &task_path.display().to_string())?;
-    println!("LEDGER id={} host={} state=dispatched", id, host.name);
+    // BOARD-R1: the scratch log the turn will write, next to the row id the
+    // status face takes (fleetd job status <id>).
+    println!(
+        "LEDGER id={} host={} state=dispatched log={}",
+        id,
+        host.name,
+        fleetd_core::jobstatus::remote_log_path(&scratch, repo)
+    );
     Ok(())
 }
 
@@ -2206,7 +2314,15 @@ fn main() -> Result<()> {
                     jobs::job_remove(&c, name)?;
                 }
                 Some("stats") => jobs::job_stats(&c, args.get(3).map(String::as_str))?,
-                _ => println!("fleetd job: add <name> <schedule> <cmd> | list | run <name> | enable|disable <name> | remove <name> | stats [name]"),
+                // BOARD-R1: follow up on a dispatch's ADOPTED receipt —
+                // started / finished / never started, from the seat log.
+                Some("status") => {
+                    let id = args
+                        .get(3)
+                        .context("usage: fleetd job status <dispatch-id>")?;
+                    job_status_face(&c, id)?;
+                }
+                _ => println!("fleetd job: add <name> <schedule> <cmd> | list | run <name> | enable|disable <name> | remove <name> | stats [name] | status <dispatch-id>"),
             }
         }
         // --- task watchdog (FLEETD-TASKWATCH-001): one tick of the three

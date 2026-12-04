@@ -16,6 +16,7 @@ pub mod context;
 pub mod hostexec;
 pub mod iroh_proto;
 pub mod job;
+pub mod jobstatus;
 pub mod launch;
 pub mod loadgate;
 pub mod machine;

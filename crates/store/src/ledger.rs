@@ -1289,6 +1289,51 @@ pub fn tag_is_inline(tag: &str) -> bool {
         || !fleetd_core::job::declared_keys(tag).is_empty()
 }
 
+/// One `tasks` row as the job status face reads it (BOARD-R1): the row
+/// `record_dispatch_row` writes when a dispatch prints
+/// `LEDGER id=<id> host=... state=dispatched`. (Not the dashboard's
+/// `dispatches`-table row — that one keeps the name `DispatchRow`.)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskRow {
+    pub id: String,
+    pub host: String,
+    pub repo: String,
+    pub task_file: String,
+    pub state: String,
+    pub created_at: i64,
+    /// Set by whichever closer face stamped the row; dispatch rows in the
+    /// wild are often left 'dispatched' (the orphan case, BOARD-R3).
+    pub finished_at: Option<i64>,
+    /// Relay exec requests share the table with kind='exec'; dispatch
+    /// rows carry NULL here.
+    pub kind: Option<String>,
+}
+
+/// The `tasks` row a `LEDGER id=` pointed at. None: no such id.
+pub fn task_row(c: &Connection, id: &str) -> Result<Option<TaskRow>> {
+    let mut stmt = c.prepare(
+        "SELECT id, host, repo, task_file, state, created_at, finished_at, kind
+         FROM tasks WHERE id = ?1",
+    )?;
+    let mut rows = stmt.query_map([id], |r| {
+        Ok(TaskRow {
+            id: r.get(0)?,
+            host: r.get(1)?,
+            repo: r.get(2)?,
+            task_file: r.get(3)?,
+            state: r.get(4)?,
+            created_at: r.get(5)?,
+            finished_at: r.get(6)?,
+            kind: r.get(7)?,
+        })
+    })?;
+    match rows.next() {
+        Some(Ok(row)) => Ok(Some(row)),
+        Some(Err(e)) => Err(e.into()),
+        None => Ok(None),
+    }
+}
+
 /// Resolve the task text behind a dispatch tag: the tag itself when it
 /// looks like inline task text (carries declarations or many words), else a
 /// task file on disk (seat fire / relay queue pass full paths), else a bare
@@ -3824,5 +3869,43 @@ mod migration_tests {
         assert_eq!(schema_degraded(), Some((SCHEMA_VERSION + 1, SCHEMA_VERSION)));
         drop(c);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn task_row_reads_the_row_a_ledger_id_printed() {
+        // BOARD-R1 ledger mock: the status face takes the id from the
+        // dispatch's `LEDGER id=` line; a row inserted by the same shape
+        // `record_dispatch_row` writes must come back whole.
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        let now = 1796425360;
+        c.execute(
+            "INSERT INTO tasks (id, host, repo, task_file, state, created_at)
+             VALUES (?1, 'imac', 'kode', '/home/cui/.hermes/cache/scratch/tasks/kode.md', 'dispatched', ?2)",
+            rusqlite::params!["1796425360-kode", now],
+        )
+        .unwrap();
+        let row = task_row(&c, "1796425360-kode")
+            .unwrap()
+            .expect("the row the LEDGER line named");
+        assert_eq!(row.id, "1796425360-kode");
+        assert_eq!(row.host, "imac");
+        assert_eq!(row.repo, "kode");
+        assert_eq!(row.state, "dispatched");
+        assert_eq!(row.created_at, now);
+        assert_eq!(row.finished_at, None);
+        assert_eq!(row.kind, None);
+        // Unknown ids read None, not an error.
+        assert!(task_row(&c, "no-such-id").unwrap().is_none());
+        // A relay exec request shares the table; the face refuses it
+        // upstream, the reader still returns the row.
+        c.execute(
+            "INSERT INTO tasks (id, host, repo, task_file, state, created_at, kind)
+             VALUES ('j-exec', 'imac', 'kode', 'x', 'dispatched', 1, 'exec')",
+            [],
+        )
+        .unwrap();
+        let exec = task_row(&c, "j-exec").unwrap().unwrap();
+        assert_eq!(exec.kind.as_deref(), Some("exec"));
     }
 }
