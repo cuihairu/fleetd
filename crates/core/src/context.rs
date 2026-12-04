@@ -84,12 +84,14 @@ pub fn referenced_repos(task_text: &str) -> Vec<String> {
     out
 }
 
-/// Guard: refuse a task file that references a repo other than its own.
+/// Guard: refuse a task body that references a repo other than its own.
 /// `repo` is the target seat's repo (== seat name in this deployment).
-pub fn check_context(task_file: &str, repo: &str) -> anyhow::Result<()> {
-    let text = std::fs::read_to_string(task_file)
-        .map_err(|e| anyhow::anyhow!("read task file: {e}"))?;
-    let refs = referenced_repos(&text);
+///
+/// Split out from `check_context` (QUEUE-EDIT-001) so an in-memory body — the
+/// `queue edit --body` flow, which never lands the text on disk — runs the
+/// same check instead of skipping it.
+pub fn check_context_text(text: &str, repo: &str) -> anyhow::Result<()> {
+    let refs = referenced_repos(text);
     let foreign: Vec<&String> = refs.iter().filter(|r| r.as_str() != repo).collect();
     if !foreign.is_empty() {
         anyhow::bail!(
@@ -100,6 +102,14 @@ pub fn check_context(task_file: &str, repo: &str) -> anyhow::Result<()> {
     }
     let _ = OnceLock::<u8>::new(); // keep std::sync import honest for future caches
     Ok(())
+}
+
+/// Guard: refuse a task file that references a repo other than its own.
+/// `repo` is the target seat's repo (== seat name in this deployment).
+pub fn check_context(task_file: &str, repo: &str) -> anyhow::Result<()> {
+    let text = std::fs::read_to_string(task_file)
+        .map_err(|e| anyhow::anyhow!("read task file: {e}"))?;
+    check_context_text(&text, repo)
 }
 
 #[cfg(test)]

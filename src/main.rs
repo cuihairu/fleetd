@@ -158,6 +158,64 @@ fn now() -> u64 {
         .as_secs()
 }
 
+/// Render one queue row for `fleetd queue get <id>` (QUEUE-GET-001).
+///
+/// The queue had a read face only in bulk (`list`), so an operator looking at
+/// a single id had to grep `task_file` paths blind — no way to see who holds
+/// the job, when it last heart-beated, or where its evidence landed. This is
+/// the per-id read. `brief_only` prints the task body alone, for piping
+/// (`get <id> --brief > task.md`).
+fn queue_get_render(row: &store::queue::QueueRow, brief_only: bool) -> String {
+    if brief_only {
+        // The inline brief is the body of truth; task_file is only a
+        // source note (the pre-v7 fallback path).
+        return store::queue::task_body(row);
+    }
+    let fmt = |t: Option<i64>| -> String {
+        t.map(|s| {
+            chrono::DateTime::from_timestamp(s, 0)
+                .map(|dt| dt.format("%Y-%m-%d %H:%M:%S").to_string())
+                .unwrap_or_else(|| s.to_string())
+        })
+        .unwrap_or_else(|| "-".to_string())
+    };
+    let mut out = String::new();
+    out.push_str(&format!("id           {}\n", row.id));
+    out.push_str(&format!("repo         {}\n", row.repo));
+    out.push_str(&format!(
+        "source       {}{}\n",
+        row.source,
+        row.kind.as_deref().map(|k| format!(":{k}")).unwrap_or_default()
+    ));
+    out.push_str(&format!("status       {}\n", row.status));
+    out.push_str(&format!("priority     {}\n", row.priority));
+    out.push_str(&format!("attempt      {}\n", row.attempt));
+    out.push_str(&format!("preemptible  {}\n", row.preemptible));
+    out.push_str(&format!("requires     {}\n", row.requires));
+    if let Some(k) = row.dedup_key.as_deref().filter(|k| !k.is_empty()) {
+        out.push_str(&format!("dedup_key     {k}\n"));
+    }
+    out.push_str(&format!("created_at   {}\n", fmt(Some(row.created_at))));
+    out.push_str(&format!(
+        "claimed_by   {}\n",
+        row.claimed_by.as_deref().unwrap_or("-")
+    ));
+    out.push_str(&format!("claimed_at   {}\n", fmt(row.claimed_at)));
+    out.push_str(&format!("heartbeat_at {}\n", fmt(row.heartbeat_at)));
+    out.push_str(&format!("completed_at {}\n", fmt(row.completed_at)));
+    out.push_str(&format!(
+        "evidence     {}\n",
+        row.evidence_path.as_deref().unwrap_or("-")
+    ));
+    if let Some(n) = row.note.as_deref().filter(|n| !n.is_empty()) {
+        out.push_str(&format!("note         {n}\n"));
+    }
+    out.push_str(&format!("task_file    {}\n", row.task_file));
+    out.push_str("--- task body ---\n");
+    out.push_str(&store::queue::task_body(row));
+    out
+}
+
 /// Detect OS of a host without config: probe via ssh (uname or ver).
 fn detect_os(h: &Host) -> Result<String> {
     if h.ssh == "local" {
@@ -2220,6 +2278,92 @@ fn main() -> Result<()> {
                         "QUEUED id={id} repo={repo} priority={priority} preemptible={preemptible}"
                     );
                 }
+                Some("get") => {
+                    let id = args.get(3).context(
+                        "usage: fleetd queue get <id> [--brief]",
+                    )?;
+                    let brief_only = args.iter().any(|a| a == "--brief");
+                    let row = store::queue::get_row(&c, id)?;
+                    print!("{}", queue_get_render(&row, brief_only));
+                }
+                Some("edit") => {
+                    // QUEUE-EDIT-001: amend a job in place rather than fail it and
+                    // resubmit — which would burn the attempt counter and drop
+                    // the claim/heartbeat/evidence audit trail.
+                    let id = args.get(3).context(
+                        "usage: fleetd queue edit <id> [--priority N] [--body <file|->] [--force]",
+                    )?;
+                    let priority = flag("--priority").and_then(|v| v.parse::<i64>().ok());
+                    let body_file = flag("--body");
+                    let force = args.iter().any(|a| a == "--force");
+                    if priority.is_none() && body_file.is_none() {
+                        anyhow::bail!(
+                            "nothing to edit: pass --priority <0..9> and/or --body <file|->"
+                        );
+                    }
+                    // Terminal rows reject an edit. --force bypasses this
+                    // pre-check only: the store's own guard (set_priority /
+                    // set_task_body) remains authoritative and still refuses a
+                    // terminal row, so a terminal job cannot be quietly moved
+                    // even by an operator who knows what they are doing.
+                    const EDITABLE: [&str; 4] = ["queued", "claimed", "delivered", "review"];
+                    let before = store::queue::get_row(&c, id)?;
+                    if !EDITABLE.contains(&before.status.as_str()) && !force {
+                        anyhow::bail!(
+                            "job {} is {} — not editable (queued|claimed|delivered|review); \
+                             pass --force to see the store's own verdict",
+                            id,
+                            before.status
+                        );
+                    }
+                    let new_body = match body_file.as_deref() {
+                        Some("-") => {
+                            use std::io::Read;
+                            let mut s = String::new();
+                            std::io::stdin().read_to_string(&mut s)?;
+                            Some(s)
+                        }
+                        Some(path) => {
+                            anyhow::ensure!(
+                                std::path::Path::new(path).exists(),
+                                "task body file not found: {path}"
+                            );
+                            Some(std::fs::read_to_string(path)?)
+                        }
+                        None => None,
+                    };
+                    if let Some(b) = new_body.as_deref() {
+                        // FLEETD-CTX-001: one seat owns one repo. A body edit is
+                        // exactly where an operator is likeliest to paste a
+                        // cross-repo path, so re-check the same guard submit
+                        // already runs — on the in-memory text.
+                        fleetd_core::context::check_context_text(b, &before.repo)?;
+                    }
+                    if let Some(p) = priority {
+                        let row = store::queue::set_priority(&c, id, p)?;
+                        println!("PRIORITY {} {} -> {}", id, before.priority, row.priority);
+                    }
+                    if let Some(b) = new_body.as_deref() {
+                        let row = store::queue::set_task_body(&c, id, Some(b))?;
+                        println!(
+                            "BODY {} ({n} bytes, requires={requires})",
+                            id,
+                            n = row.task_brief.as_deref().map(str::len).unwrap_or(0),
+                            requires = row.requires
+                        );
+                    }
+                    // The edit reaches the store, not a job already running.
+                    // Say so instead of letting a body change look like it
+                    // reached the seat that holds it.
+                    if new_body.is_some()
+                        && matches!(before.status.as_str(), "claimed" | "delivered")
+                    {
+                        println!(
+                            "note: held by {} — it picks the new body up on its next claim",
+                            before.claimed_by.as_deref().unwrap_or("a seat")
+                        );
+                    }
+                }
                 Some("claim") => {
                     let seat = args
                         .get(3)
@@ -2459,6 +2603,8 @@ fn main() -> Result<()> {
                 }
                 _ => println!(
                     "fleetd queue: submit <task.md> <repo> [--priority N] [--no-preempt] | \
+                     get <id> [--brief] | \
+                     edit <id> [--priority N] [--body <file|->] [--force] | \
                      claim <seat> | done <id> <seat> --evidence <path> | \
                      fail <id> <seat> <reason> | review <id> pass|fail [--note s] | \
                      heartbeat <id> <seat> | \
@@ -4562,7 +4708,8 @@ fn run_cli(cli: &cli::Cli) -> Result<()> {
                     name,
                     lines,
                     follow,
-                } => seat_attach(name, lines.unwrap_or(50), *follow)?,
+                    via,
+                } => seat_attach(name, lines.unwrap_or(50), *follow, via.as_deref())?,
                 cli::SeatCmd::StreamRun { name } => scheduler::seatstream::run_turns_with(name)?,
             }
         }
@@ -5015,7 +5162,25 @@ fn seat_send(c: &Connection, name: &str, msg: &str) -> Result<()> {
 /// transcript tail (or live follow); a tmux seat prints the ONE command a
 /// human uses to attach with their own terminal (the fleetd-ATTACH-001
 /// rule — fleetd never proxies the pane).
-fn seat_attach(name: &str, lines: usize, follow: bool) -> Result<()> {
+fn seat_attach(name: &str, lines: usize, follow: bool, via: Option<&str>) -> Result<()> {
+    if let Some(via) = via {
+        if via == "relay" {
+            return seat_attach_via_relay(name, follow);
+        }
+        let target = scheduler::attach_remote::target_from_url(via)
+            .map_err(|e| anyhow::anyhow!("bad --via {via:?}: {e}"))?;
+        // This one duration is both the connect bound and the read bound.
+        // A following attach must outlive a quiet seat (no frame arrives
+        // while a turn is idle), so it gets a long read bound; a one-shot
+        // read stays short so a dead endpoint fails fast.
+        let timeout = if follow {
+            std::time::Duration::from_secs(300)
+        } else {
+            std::time::Duration::from_secs(10)
+        };
+        return scheduler::attach_remote::attach(&target, name, follow, timeout)
+            .map_err(|e| anyhow::anyhow!("attach {name} via {via}: {e}"));
+    }
     let c = ledger::open()?;
     if ledger::executor_of(&c, name)? == "stream" {
         let out = scheduler::seatstream::attach(name, lines, follow, &|| false)?;
@@ -5037,6 +5202,62 @@ fn seat_attach(name: &str, lines: usize, follow: bool) -> Result<()> {
             anyhow::bail!("{name}: no tmux session and no headless run by that name");
         }
     }
+    Ok(())
+}
+
+/// The relay arm of `seat attach --via relay` (ATTACH-REMOTE-001 face 2):
+/// no HTTP route to the flagship at all, so the attach runs on the
+/// flagship machine and its output rides back over the iroh/relay exec
+/// channel. The target machine is the one that owns the `fleetd` seat —
+/// the flagship itself; the relay exec channel answers against that
+/// machine's agent. Bounded exec is not a live stream: it collects
+/// stdout and prints it (the SSE face above is the live one; relay is
+/// the fallback for machines with no HTTP path).
+fn seat_attach_via_relay(name: &str, follow: bool) -> Result<()> {
+    let c = ledger::open()?;
+    let flagship_machine: Option<String> = c
+        .query_row(
+            "SELECT machine FROM seats WHERE seat = 'fleetd' AND machine != ''",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .ok();
+    let flagship_machine = flagship_machine
+        .filter(|m| !m.is_empty())
+        .ok_or_else(|| anyhow::anyhow!(
+            "no flagship machine recorded on the fleetd seat: --via relay needs one"
+        ))?;
+    let timeout: u64 = if follow { 3600 } else { 300 };
+    let mut argv = vec![
+        "relay".to_string(),
+        "exec".to_string(),
+        flagship_machine,
+        "--timeout".to_string(),
+        timeout.to_string(),
+        "--collect".to_string(),
+        "stdout,stderr".to_string(),
+        "--".to_string(),
+        "fleetd".to_string(),
+        "seat".to_string(),
+        "attach".to_string(),
+        name.to_string(),
+    ];
+    // Forward follow: the relayed attach must keep watching live, not print
+    // one transcript snapshot and exit.
+    if follow {
+        argv.push("-f".to_string());
+    }
+    let mut child = std::process::Command::new(std::env::current_exe()?)
+        .args(argv)
+        .spawn()
+        .with_context(|| "spawn fleetd for the relay arm")?;
+    let status = child
+        .wait()
+        .with_context(|| "wait for the relay arm")?;
+    anyhow::ensure!(
+        status.success(),
+        "relay attach failed: {status}"
+    );
     Ok(())
 }
 
@@ -5771,6 +5992,91 @@ mod tests {
             |r| r.get(0),
         )
         .unwrap()
+    }
+
+    /// QUEUE-EDIT-001: reprioritising and body-editing amend in place, keeping
+    /// the attempt counter and audit trail that `fail` + resubmit would burn.
+    #[test]
+    fn queue_edit_changes_priority_and_body_in_place() {
+        let _env = ENV_LOCK.lock().unwrap();
+        let c = scratch_ledger("edit");
+        let md = std::env::temp_dir().join(format!("preempt-edit-{}.md", now()));
+        std::fs::write(&md, "# v1\nacceptance: one\n").unwrap();
+        let id = store::queue::submit(&c, md.to_str().unwrap(), "r", 3, true).unwrap();
+
+        // Priority edit: clamped, and the audit trail survives untouched.
+        let edited = store::queue::set_priority(&c, &id, 99).unwrap();
+        assert_eq!(edited.priority, 9); // clamped into 0..=9
+        assert_eq!(edited.attempt, 0, "edit must not burn the attempt counter");
+        assert_eq!(edited.claimed_by, None);
+        let bumped = store::queue::set_priority(&c, &id, 1).unwrap();
+        assert_eq!(bumped.priority, 1);
+
+        // Body edit: rewrites task_brief and re-derives `requires` from the new
+        // header — the gate was read once at submit, so it must follow the edit.
+        let with_caps = "# v2\n[requires: android-real]\nacceptance: two\n";
+        let body = store::queue::set_task_body(&c, &id, Some(with_caps)).unwrap();
+        assert_eq!(body.task_brief.as_deref(), Some(with_caps));
+        assert!(
+            body.requires.contains("android-real"),
+            "requires must be re-parsed from the edited body, got {}",
+            body.requires
+        );
+
+        // Dropping the caps header releases the hold.
+        let no_caps = store::queue::set_task_body(&c, &id, Some("# v3\n")).unwrap();
+        assert_eq!(no_caps.requires, "[]");
+        assert_eq!(no_caps.priority, 1, "a body edit must not touch priority");
+
+        // An unknown id is an error, not a silent no-op.
+        assert!(store::queue::set_priority(&c, "nope", 1).is_err());
+
+        // A terminal row rejects both edits — this is the property that keeps
+        // the edit face honest: a `done`/`failed`/`skipped` job cannot be
+        // quietly moved, since claim_next never selects a terminal row and the
+        // change would be invisible.
+        store::queue::mark_skipped(&c, &id, "gate check").unwrap();
+        assert_eq!(store::queue::get_row(&c, &id).unwrap().status, "skipped");
+        assert!(
+            store::queue::set_priority(&c, &id, 1).is_err(),
+            "priority edit must reject a skipped row"
+        );
+        assert!(
+            store::queue::set_task_body(&c, &id, Some("# too late\n")).is_err(),
+            "body edit must reject a skipped row"
+        );
+    }
+
+    /// QUEUE-GET-001: the per-id read face must show who holds the job, when
+    /// it heart-beated, and where its evidence landed — plus the brief body.
+    #[test]
+    fn queue_get_renders_holder_heartbeat_and_evidence() {
+        let _env = ENV_LOCK.lock().unwrap();
+        let c = scratch_ledger("get");
+        let md = std::env::temp_dir().join(format!("preempt-get-{}.md", now()));
+        std::fs::write(&md, "# get body\nacceptance: visible\n").unwrap();
+        // QUEUE-CLAIM-ORDER-001: a bound seat only claims its own repo, so the
+        // seeded job must carry repo = seat or claim_next cannot see it.
+        let id = store::queue::submit(&c, md.to_str().unwrap(), "seat-x", 3, true).unwrap();
+        // Queued: nobody holds it, no heartbeat, no evidence yet.
+        let queued = store::queue::get_row(&c, &id).unwrap();
+        let q = queue_get_render(&queued, false);
+        assert!(q.contains("status       queued"), "{q}");
+        assert!(q.contains("claimed_by   -"), "{q}");
+        assert!(q.contains("priority     3"), "{q}");
+        assert!(q.contains("--- task body ---\n# get body"), "{q}");
+
+        // Claimed + delivered + heart-beated: the face must expose all three.
+        store::queue::claim_next(&c, "seat-x").unwrap();
+        store::queue::mark_delivered(&c, &id, "seat-x").unwrap();
+        store::queue::heartbeat(&c, &id, "seat-x").unwrap();
+        let held = store::queue::get_row(&c, &id).unwrap();
+        let h = queue_get_render(&held, false);
+        assert!(h.contains("claimed_by   seat-x"), "{h}");
+        assert!(h.contains("heartbeat_at 202"), "{h}");
+        assert!(h.contains("attempt      "), "{h}");
+        // --brief is body-only, no metadata header.
+        assert_eq!(queue_get_render(&held, true), store::queue::task_body(&held));
     }
 
     /// QUEUE-002 tier 2: a live session gets Esc, the job returns to

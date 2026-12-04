@@ -663,6 +663,80 @@ pub fn heartbeat_for_seat(c: &rusqlite::Connection, seat: &str) -> Result<usize>
     Ok(rows)
 }
 
+/// QUEUE-EDIT-001: reprioritise one job in place.
+///
+/// The queue had no priority edit face — the only way to raise urgency was to
+/// `fail` the job and resubmit, which burned its attempt counter and dropped
+/// the claim/heartbeat/evidence audit trail. Editing instead keeps all of it.
+///
+/// Aging stays honest (QUEUE-CLAIM-ORDER-001): `created_at` is never reset, so
+/// the starvation relief keeps ticking off the true waiting time. A job pushed
+/// to the back of the line is still promoted once a flood outruns it — that is
+/// the aging rule doing its job, not a bug this call has to paper over.
+///
+/// Only non-terminal rows accept an edit. Terminal statuses (`done`/`failed`/
+/// `skipped`) are an error, not a silent no-op: `claim_next` selects only
+/// `status='queued'`, so a priority change there would be invisible to any
+/// claim, and silently accepting it would let an operator believe a dead job
+/// moved. `--force` at the CLI only skips that pre-check; this guard stays
+/// authoritative.
+pub fn set_priority(
+    c: &rusqlite::Connection,
+    id: &str,
+    priority: i64,
+) -> Result<QueueRow> {
+    let row = get_row(c, id)?;
+    const EDITABLE: [&str; 4] = ["queued", "claimed", "delivered", "review"];
+    anyhow::ensure!(
+        EDITABLE.contains(&row.status.as_str()),
+        "job {id} is {st}: priority is only editable while the job is live \
+         (status queued|claimed|delivered|review)",
+        st = row.status
+    );
+    let clamped = q::clamp_priority(priority);
+    c.execute(
+        "UPDATE task_queue SET priority=?1 WHERE id=?2",
+        rusqlite::params![clamped, id],
+    )?;
+    Ok(get_row(c, id)?)
+}
+
+/// QUEUE-EDIT-001: rewrite a job's task body in place.
+///
+/// The body is frozen at submit time (`task_brief`), so an operator who filed a
+/// task with the wrong acceptance criteria — or who learned something about
+/// the work while it queued — had no way to amend it; the only escape was
+/// `fail` + resubmit (which loses the audit trail, see set_priority).
+///
+/// Re-parsing `[requires: …]` here is load-bearing, not cosmetic: the
+/// capability gate (RES-CAPS-001) was read once at submit. A body edit that
+/// drops a cap must release the hold, and one that adds a cap must take it.
+pub fn set_task_body(
+    c: &rusqlite::Connection,
+    id: &str,
+    body: Option<&str>,
+) -> Result<QueueRow> {
+    let row = get_row(c, id)?;
+    const EDITABLE: [&str; 4] = ["queued", "claimed", "delivered", "review"];
+    anyhow::ensure!(
+        EDITABLE.contains(&row.status.as_str()),
+        "job {id} is {st}: the task body is only editable while the job is live \
+         (status queued|claimed|delivered|review)",
+        st = row.status
+    );
+    let new_body = match body {
+        Some(b) if !b.trim().is_empty() => b.to_string(),
+        _ => return Ok(row),
+    };
+    let requires =
+        fleetd_core::queue::caps_list_json(&fleetd_core::queue::parse_requires(&new_body));
+    c.execute(
+        "UPDATE task_queue SET task_brief=?1, requires=?2 WHERE id=?3",
+        rusqlite::params![new_body, requires, id],
+    )?;
+    Ok(get_row(c, id)?)
+}
+
 /// A dispatch failure requeues the job (attempt+1, dead-letters at the
 /// attempt cap). Only the dispatcher requeues — seats fail via fail().
 pub fn requeue_after_failure(c: &rusqlite::Connection, id: &str, reason: &str) -> Result<()> {

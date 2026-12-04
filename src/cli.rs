@@ -152,6 +152,11 @@ pub enum SeatCmd {
         /// Follow the stream live (ctrl-c ends observation)
         #[arg(short = 'f', long)]
         follow: bool,
+        /// Watch from another machine: the flagship's HTTP face
+        /// (http://host:port[/path]) — the seat stream is consumed over
+        /// that face instead of reading a local channel
+        #[arg(long, value_name = "URL")]
+        via: Option<String>,
     },
     /// Internal: the stream-channel runner (fleetd spawns this itself;
     /// not part of the operator surface)
