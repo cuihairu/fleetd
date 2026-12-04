@@ -1,0 +1,8 @@
+﻿status: version=0.1.0 in_flight=3
+serve pid: 51824 alive=True
+status: version=0.1.0 in_flight=3
+png: 11414 bytes at 12/05/2026 00:38:09
+menu rect: 3444,2652,3880,2832
+saved 444 x 188
+b64: 15220
+=== done 2026-12-05T00:38:09.8859896+08:00

@@ -1,0 +1,5 @@
+﻿service after stop: Stopped
+stale sock removed by cui
+status: version=0.1.0 in_flight=3
+status: version=0.1.0 in_flight=3
+serve pid: 19768 alive=True

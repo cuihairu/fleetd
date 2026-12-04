@@ -34,6 +34,14 @@ pub struct Summary {
 /// history (recent window, same convention as ledger::progress).
 pub fn build(days: u64) -> Result<Summary, String> {
     let c = store::ledger::open().map_err(|e| e.to_string())?;
+    build_at(&c, days)
+}
+
+/// [`build`] against an explicit connection — the testable core (same seam
+/// as store::ledger::open_at beside open): serve's summary composition
+/// (TRAY-COUNT-001) drives this against one scratch ledger instead of
+/// racing the env-dependent [`store::ledger::open`].
+pub fn build_at(c: &rusqlite::Connection, days: u64) -> Result<Summary, String> {
     let _ = days;
     let mut seats = Vec::new();
     {

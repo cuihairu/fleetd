@@ -669,11 +669,8 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
             if !token_ok {
                 (403, r#"{"error":"forbidden"}"#.to_string())
             } else {
-                match report::summary::build(7) {
-                    Ok(s) => match serde_json::to_string(&s) {
-                        Ok(j) => (200, j),
-                        Err(e) => (500, format!(r#"{{"error":"{}"}}"#, e)),
-                    },
+                match summary_json() {
+                    Ok(j) => (200, j),
                     Err(e) => (500, format!(r#"{{"error":"{}"}}"#, e)),
                 }
             }
@@ -1277,22 +1274,24 @@ fn status_schema(c: &rusqlite::Connection) -> Result<serde_json::Value> {
 pub fn status_json() -> String {
     // Keep answering even when the ledger cannot open, but report that
     // condition so update readiness checks can fail closed.
-    let ledger = store::ledger::open();
-    let drain = ledger
-        .as_ref()
-        .ok()
-        .and_then(|c| store::queue::drain_since(c).ok().flatten());
-    let schema = ledger
-        .as_ref()
-        .ok()
-        .and_then(|c| status_schema(c).ok())
-        .unwrap_or_else(|| serde_json::json!({
+    match store::ledger::open() {
+        Ok(c) => status_json_conn(&c).to_string(),
+        Err(_) => degraded_status_json().to_string(),
+    }
+}
+
+/// [`status_json`] against an explicit connection — the composition seam
+/// (TRAY-COUNT-001): the board/summary faces and the contract tests share
+/// this one body, so the tray title's in-flight count can never diverge
+/// from what the summary face reports.
+fn status_json_conn(c: &rusqlite::Connection) -> serde_json::Value {
+    let drain = store::queue::drain_since(c).ok().flatten();
+    let schema = status_schema(c).ok().unwrap_or_else(|| {
+        serde_json::json!({
             "db": null, "binary": store::ledger::SCHEMA_VERSION, "mode": "unavailable"
-        }));
-    let incompatible: Vec<serde_json::Value> = ledger
-        .as_ref()
-        .ok()
-        .and_then(|c| store::iroh::incompatible_list(c).ok())
+        })
+    });
+    let incompatible: Vec<serde_json::Value> = store::iroh::incompatible_list(c)
         .unwrap_or_default()
         .into_iter()
         .map(|m| {
@@ -1307,12 +1306,104 @@ pub fn status_json() -> String {
     serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "build_hash": crate::selfupdate::BUILD_HASH,
-        "in_flight": store::ledger::in_flight_count(),
+        "in_flight": store::ledger::in_flight_count_at(c),
         "drain": drain,
         "schema": schema,
         "iroh_incompatible": incompatible,
     })
-    .to_string()
+}
+
+/// The `status` answer when the ledger cannot open at all — the shape
+/// [`status_json`] has always kept answering with (version + zeroed
+/// columns + mode "unavailable"), extracted so the degraded path is
+/// pinned by a test too, not just accidentally exercised.
+fn degraded_status_json() -> serde_json::Value {
+    serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "build_hash": crate::selfupdate::BUILD_HASH,
+        "in_flight": 0,
+        "drain": null,
+        "schema": { "db": null, "binary": store::ledger::SCHEMA_VERSION, "mode": "unavailable" },
+        "iroh_incompatible": [],
+    })
+}
+
+/// The tray board contract against one connection (TRAY-COUNT-001): the
+/// socket `board` command and `/v1/fleet/summary` compose from this one
+/// function — one source so the two faces can never disagree about what a
+/// seat row or the in-flight count means (the board-bundle-copy lesson:
+/// two implementations drift, one function cannot).
+fn board_document_conn(c: &rusqlite::Connection) -> serde_json::Value {
+    let hosts = hosts_arr_conn(c).map(|(h, _)| h).unwrap_or_default();
+    serde_json::json!({
+        "status": status_json_conn(c),
+        "seats": seats_rows(c, "").unwrap_or_else(|_| serde_json::json!([])),
+        "hosts": hosts,
+        "dispatches": dispatch_rows(c, 15).unwrap_or_else(|_| serde_json::json!([])),
+        "events": event_rows(c, 20).unwrap_or_else(|_| serde_json::json!([])),
+    })
+}
+
+/// The socket `board` answer. Keeps answering when the ledger cannot open
+/// (the tray renders empty sections over the degraded status line, never a
+/// protocol error).
+fn board_json() -> String {
+    match store::ledger::open() {
+        Ok(c) => board_document_conn(&c).to_string(),
+        Err(_) => serde_json::json!({
+            "status": degraded_status_json(),
+            "seats": [], "hosts": [], "dispatches": [], "events": [],
+        })
+        .to_string(),
+    }
+}
+
+/// `/v1/fleet/summary` body (TRAY-COUNT-001): the tray board contract plus
+/// the legacy `fleetd fleet view` keys (open_count / recent_dispatches and
+/// each seat's status/current_tag/updated_at). Additive on both sides: the
+/// tray title reads status.version + status.in_flight, the fleet view keeps
+/// the shape it has always read.
+fn summary_json() -> Result<String, String> {
+    let c = store::ledger::open().map_err(|e| e.to_string())?;
+    Ok(summary_document_conn(&c)?.to_string())
+}
+
+/// [`summary_json`] against an explicit connection — the contract test's
+/// seam (TRAY-COUNT-001): the whole composition runs against one scratch
+/// ledger, never racing the env-dependent open.
+fn summary_document_conn(c: &rusqlite::Connection) -> Result<serde_json::Value, String> {
+    let board = board_document_conn(c);
+    let base = report::summary::build_at(c, 7)?;
+    Ok(merge_summary_contract(board, &base))
+}
+
+/// Overlay the fleet view's legacy columns onto the board contract. Pure so
+/// the handler test pins the merge with fixtures: every enriched seat row
+/// gains exactly the legacy columns while keeping the fields the tray
+/// renders. Machine rows never enter `seats` (SEAT-HOST-SPLIT-001) — only
+/// board rows are merged, legacy-only rows are dropped.
+fn merge_summary_contract(
+    mut board: serde_json::Value,
+    base: &report::summary::Summary,
+) -> serde_json::Value {
+    board["open_count"] = serde_json::json!(base.open_count);
+    board["recent_dispatches"] =
+        serde_json::to_value(&base.recent_dispatches).unwrap_or_else(|_| serde_json::json!([]));
+    let legacy: std::collections::HashMap<&str, &report::summary::SeatRow> =
+        base.seats.iter().map(|s| (s.seat.as_str(), s)).collect();
+    if let Some(rows) = board["seats"].as_array_mut() {
+        for row in rows.iter_mut() {
+            let Some(seat) = row["seat"].as_str() else {
+                continue;
+            };
+            let Some(l) = legacy.get(seat) else { continue };
+            row["status"] = serde_json::json!(l.status);
+            row["current_tag"] =
+                serde_json::to_value(&l.current_tag).unwrap_or(serde_json::Value::Null);
+            row["updated_at"] = serde_json::json!(l.updated_at);
+        }
+    }
+    board
 }
 
 /// /v1/fleet (seats) body — the reconciled liveness of every seat with
@@ -1326,16 +1417,24 @@ pub fn status_json() -> String {
 /// progress head, so the board shows running work without a second fetch.
 fn seats_json(state_filter: &str) -> Result<String> {
     let c = store::ledger::open()?;
-    let rows = store::ledger::presence_rows(&c, state_filter)?;
+    Ok(seats_rows(&c, state_filter)?.to_string())
+}
+
+/// The board's seat rows against an explicit connection — the composition
+/// seam (TRAY-COUNT-001). These rows are exactly the tray's contract:
+/// `seat/state/open/blocked/notes/review/task`, the fields
+/// `board::board_lines` renders.
+fn seats_rows(c: &rusqlite::Connection, state_filter: &str) -> Result<serde_json::Value> {
+    let rows = store::ledger::presence_rows(c, state_filter)?;
     let counts: std::collections::HashMap<String, i64> =
-        store::ledger::memory_seat_counts(&c)?.into_iter().collect();
-    let executors = store::ledger::executor_map(&c)?;
+        store::ledger::memory_seat_counts(c)?.into_iter().collect();
+    let executors = store::ledger::executor_map(c)?;
     // FLEETD-GATE-001: the adversarial-review backlog per seat.
-    let review: std::collections::HashMap<String, i64> = store::ledger::review_counts_by_seat(&c)?
+    let review: std::collections::HashMap<String, i64> = store::ledger::review_counts_by_seat(c)?
         .into_iter()
         .collect();
     // in-flight task per seat (first active claimed row wins)
-    let active: Vec<store::queue::QueueRow> = store::queue::all_rows(&c)?
+    let active: Vec<store::queue::QueueRow> = store::queue::all_rows(c)?
         .into_iter()
         .filter(|r| matches!(r.status.as_str(), "claimed" | "delivered" | "review"))
         .collect();
@@ -1348,7 +1447,7 @@ fn seats_json(state_filter: &str) -> Result<String> {
             .iter()
             .find(|w| w.claimed_by.as_deref() == Some(r.seat.as_str()));
         let task = claimed.map(|w| {
-            let watch = store::watch::get(&c, &w.id).ok().flatten();
+            let watch = store::watch::get(c, &w.id).ok().flatten();
             serde_json::json!({
                 "id": w.id,
                 "repo": w.repo,
@@ -1370,7 +1469,7 @@ fn seats_json(state_filter: &str) -> Result<String> {
             "task": task,
         }));
     }
-    Ok(serde_json::to_string(&arr)?)
+    Ok(serde_json::Value::Array(arr))
 }
 
 /// Seat names for the detail face are tmux session names: conservative
@@ -1385,14 +1484,30 @@ fn is_seat_name(name: &str) -> bool {
 
 /// /v1/dispatches body (recent dispatches, newest fire first).
 fn dispatches_json(limit: u32) -> Result<String> {
-    let rows = store::ledger::open().and_then(|c| store::ledger::dispatch_list(&c, limit))?;
-    Ok(serde_json::to_string(&rows)?)
+    let c = store::ledger::open()?;
+    Ok(dispatch_rows(&c, limit)?.to_string())
+}
+
+/// The board's `dispatches` rows against an explicit connection — the
+/// composition seam (TRAY-COUNT-001). Serialized field set is
+/// store::ledger::DispatchRow (id/seat/tag/state/...); the tray renders
+/// what is there and dashes what is not.
+fn dispatch_rows(c: &rusqlite::Connection, limit: u32) -> Result<serde_json::Value> {
+    let rows = store::ledger::dispatch_list(c, limit)?;
+    Ok(serde_json::to_value(&rows)?)
 }
 
 /// /v1/events body (recent ledger events, newest first).
 fn events_json(limit: u32) -> Result<String> {
-    let rows = store::ledger::open().and_then(|c| store::ledger::events_list(&c, limit))?;
-    Ok(serde_json::to_string(&rows)?)
+    let c = store::ledger::open()?;
+    Ok(event_rows(&c, limit)?.to_string())
+}
+
+/// The board's `events` tail against an explicit connection — see
+/// [`dispatch_rows`] (TRAY-COUNT-001).
+fn event_rows(c: &rusqlite::Connection, limit: u32) -> Result<serde_json::Value> {
+    let rows = store::ledger::events_list(c, limit)?;
+    Ok(serde_json::to_value(&rows)?)
 }
 
 /// /v1/queue body (FLEETD-DASHBOARD-002): pipeline counts over every
@@ -1434,20 +1549,27 @@ fn queue_json() -> Result<String> {
 /// section (SEAT-HOST-SPLIT-001: machines render as hosts, never seats).
 fn hosts_arr() -> Result<(Vec<serde_json::Value>, i64)> {
     let c = store::ledger::open()?;
+    hosts_arr_conn(&c)
+}
+
+/// [`hosts_arr`] against an explicit connection — the composition seam
+/// (TRAY-COUNT-001): the board's `hosts` section is the `/v1/load` data
+/// face, and the summary composition reads it through here.
+fn hosts_arr_conn(c: &rusqlite::Connection) -> Result<(Vec<serde_json::Value>, i64)> {
     let now = store::loadsample::now_secs();
     // VERSION-NEGOT-001: a ship below the protocol window shows an
     // explicit `incompatible` marker on its host row — visible, never a
     // silent kick.
-    let incompatible: std::collections::HashSet<String> = store::iroh::incompatible_list(&c)?
+    let incompatible: std::collections::HashSet<String> = store::iroh::incompatible_list(c)?
         .into_iter()
         .map(|m| m.host)
         .collect();
     // Dispatch drain: the local host's gate reads paused the moment the
     // flag is set, not at the next sample round (the persisted gate word
     // catches up through record_and_gate within a sampling interval).
-    let draining = store::queue::drain_since(&c)?.is_some();
+    let draining = store::queue::drain_since(c)?.is_some();
     let self_name = crate::loadwatch::ledger_self_name();
-    let hosts: Vec<serde_json::Value> = store::loadsample::table(&c)?
+    let hosts: Vec<serde_json::Value> = store::loadsample::table(c)?
         .into_iter()
         .map(|(host, s, g)| {
             let gate = if draining && host == self_name {
@@ -1706,9 +1828,7 @@ pub fn handle_line_conn<S: Read + Write>(stream: &mut S) -> Result<()> {
     let err = |e: anyhow::Error| format!(r#"{{"error":"{}"}}"#, e);
     let payload = match parts.next() {
         Some("status") => status_json(),
-        Some("summary") => report::summary::build(7)
-            .map(|s| serde_json::to_string(&s).unwrap_or_else(|e| format!(r#"{{"error":"{e}"}}"#)))
-            .unwrap_or_else(|_| err(anyhow::anyhow!("summary build failed"))),
+        Some("summary") => summary_json().unwrap_or_else(|e| format!(r#"{{"error":"{e}"}}"#)),
         Some("seats") => seats_json(parts.next().unwrap_or_default()).unwrap_or_else(err),
         Some("dispatches") => {
             let limit = parts
@@ -1726,16 +1846,7 @@ pub fn handle_line_conn<S: Read + Write>(stream: &mut S) -> Result<()> {
                 .clamp(1, 500);
             events_json(limit).unwrap_or_else(err)
         }
-        Some("board") => format!(
-            r#"{{"status":{},"seats":{},"hosts":{},"dispatches":{},"events":{}}}"#,
-            status_json(),
-            seats_json("").unwrap_or_else(|_| "[]".into()),
-            hosts_arr()
-                .map(|(h, _)| serde_json::to_string(&h).unwrap_or_else(|_| "[]".into()))
-                .unwrap_or_else(|_| "[]".into()),
-            dispatches_json(15).unwrap_or_else(|_| "[]".into()),
-            events_json(20).unwrap_or_else(|_| "[]".into()),
-        ),
+        Some("board") => board_json(),
         // TRAY-HEALTH-001: the seat health view (levels + alerts) and the
         // one-seat detail (task text / pane snapshot / evidence) — the
         // tray's seat menu and detail window read these.
@@ -2266,5 +2377,191 @@ mod tests {
             Some(fleetd_core::route::Route::Direct)
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // --- TRAY-COUNT-001: the summary face carries the tray board contract ---
+    //
+    // The tray title ("fleetd X - N in flight") reads status.version +
+    // status.in_flight off the board/status answers; the HTTP
+    // /v1/fleet/summary face must answer the same fields plus the hosts
+    // array and the enriched seat rows, without dropping the fleet view's
+    // legacy columns. All faces compose through summary_document_conn /
+    // board_document_conn against ONE scratch connection — no env races.
+
+    /// A scratch ledger connection, unique per call (parallel tests never
+    /// share a db file), migrated to the current schema via open_at.
+    fn scratch_ledger(tag: &str) -> (std::path::PathBuf, rusqlite::Connection) {
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "fleetd-tray-count-{}-{}-{}",
+            tag,
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        ));
+        let c = store::ledger::open_at(&dir.join("ledger.db")).expect("scratch ledger opens");
+        (dir, c)
+    }
+
+    #[test]
+    fn summary_contract_carries_status_inflight_hosts_and_enriched_seats() {
+        let (dir, c) = scratch_ledger("summary-contract");
+        // One seat with both faces of the row: the legacy seats table
+        // columns the fleet view reads and the presence row the tray reads.
+        c.execute(
+            "INSERT INTO seats (seat, cwd, status, current_tag, updated_at)
+             VALUES ('kode', '/tmp/kode', 'working', 'K-1', 111)",
+            [],
+        )
+        .unwrap();
+        store::ledger::presence_upsert(&c, "kode", "busy", None, Some(100), None, false, 2, 1, 100)
+            .unwrap();
+        // Three dispatches through the production seam: two stay in flight,
+        // one is closed — in_flight must count exactly the open ones.
+        let a = store::ledger::record_dispatch(&c, "kode", "TRAY-COUNT-a", None).unwrap();
+        let b = store::ledger::record_dispatch(&c, "kode", "TRAY-COUNT-b", None).unwrap();
+        let c_id = store::ledger::record_dispatch(&c, "kode", "TRAY-COUNT-c", None).unwrap();
+        c.execute(
+            "UPDATE dispatches SET finished_at = 999, outcome = 'completed', state = 'done'
+             WHERE id = ?1",
+            rusqlite::params![a],
+        )
+        .unwrap();
+        assert_ne!(a, b, "record_dispatch must insert distinct rows");
+        // Distinct fire times: both dispatch lists order newest-first, and
+        // same-second rows would leave the order to an implicit tie-break.
+        c.execute(
+            "UPDATE dispatches SET fired_at = 300 WHERE id = ?1",
+            rusqlite::params![a],
+        )
+        .unwrap();
+        c.execute(
+            "UPDATE dispatches SET fired_at = 200 WHERE id = ?1",
+            rusqlite::params![b],
+        )
+        .unwrap();
+        c.execute(
+            "UPDATE dispatches SET fired_at = 100 WHERE id = ?1",
+            rusqlite::params![c_id],
+        )
+        .unwrap();
+        // One host sample so the hosts section carries a real row.
+        c.execute(
+            "INSERT INTO load_samples (host, sampled_at, cpu_pct, mem_pct, disk_pct, gate)
+             VALUES ('coding', 500, 12.0, 34.0, 56.0, 'open')",
+            [],
+        )
+        .unwrap();
+
+        let v = summary_document_conn(&c).expect("summary builds");
+        // The tray title contract: version + in-flight, the exact fields
+        // board::board_lines line 0 renders.
+        assert!(
+            v["status"]["version"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()),
+            "status.version missing: {v}"
+        );
+        assert_eq!(
+            v["status"]["in_flight"].as_i64(),
+            Some(2),
+            "two open dispatches must read in_flight=2: {v}"
+        );
+        // The fleet view contract keeps its own count under its own key —
+        // same SQL, both faces agree.
+        assert_eq!(v["open_count"].as_i64(), Some(2), "{v}");
+        // Enriched seat row: tray fields AND legacy columns on one row.
+        let row = &v["seats"][0];
+        assert_eq!(row["seat"], "kode", "{v}");
+        assert_eq!(row["state"], "busy", "{v}");
+        assert_eq!(row["open"], 2, "{v}");
+        assert_eq!(row["blocked"], 1, "{v}");
+        assert_eq!(row["notes"], 0, "{v}");
+        assert_eq!(row["review"], 0, "{v}");
+        assert!(
+            row["task"].is_null(),
+            "no claimed queue row -> task null: {v}"
+        );
+        assert_eq!(row["status"], "working", "legacy status kept: {v}");
+        assert_eq!(row["current_tag"], "K-1", "legacy tag kept: {v}");
+        assert_eq!(row["updated_at"], 111, "legacy updated_at kept: {v}");
+        // Hosts section = the /v1/load data face.
+        assert_eq!(v["hosts"][0]["host"], "coding", "{v}");
+        assert_eq!(v["hosts"][0]["gate"], "open", "{v}");
+        assert_eq!(v["hosts"][0]["cpu_pct"], 12.0, "{v}");
+        // Dispatch + event tails are arrays the tray can render.
+        assert_eq!(v["dispatches"].as_array().map(|a| a.len()), Some(3), "{v}");
+        assert_eq!(
+            v["recent_dispatches"].as_array().map(|a| a.len()),
+            Some(3),
+            "{v}"
+        );
+        // Newest first on both faces: a (300) > b (200) > c (100).
+        assert_eq!(v["recent_dispatches"][0]["tag"], "TRAY-COUNT-a", "{v}");
+        assert_eq!(v["dispatches"][0]["tag"], "TRAY-COUNT-a", "{v}");
+        assert!(v["events"].is_array(), "{v}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merge_summary_contract_overlays_legacy_columns_and_drops_legacy_only_rows() {
+        let board: serde_json::Value = serde_json::json!({
+            "status": {"version": "9.9.9", "in_flight": 1},
+            "seats": [{"seat": "kode", "state": "busy", "open": 1, "blocked": 0,
+                       "notes": 3, "review": 0, "task": null}],
+            "hosts": [], "dispatches": [], "events": [],
+        });
+        let base = report::summary::Summary {
+            seats: vec![
+                report::summary::SeatRow {
+                    seat: "kode".into(),
+                    status: "working".into(),
+                    current_tag: Some("K-1".into()),
+                    updated_at: 111,
+                },
+                // A legacy-only row (e.g. a machine executor row) must not
+                // re-enter the seats array (SEAT-HOST-SPLIT-001).
+                report::summary::SeatRow {
+                    seat: "machine-only".into(),
+                    status: "idle".into(),
+                    current_tag: None,
+                    updated_at: 7,
+                },
+            ],
+            recent_dispatches: vec![report::summary::DispatchRow {
+                id: 9,
+                seat: "kode".into(),
+                tag: "K-9".into(),
+                fired_at: 1,
+                finished_at: None,
+                outcome: None,
+            }],
+            open_count: 7,
+        };
+        let v = merge_summary_contract(board, &base);
+        let row = &v["seats"][0];
+        assert_eq!(row["state"], "busy", "tray fields kept: {v}");
+        assert_eq!(row["notes"], 3, "tray fields kept: {v}");
+        assert_eq!(row["status"], "working", "legacy column overlaid: {v}");
+        assert_eq!(row["current_tag"], "K-1", "legacy column overlaid: {v}");
+        assert_eq!(row["updated_at"], 111, "legacy column overlaid: {v}");
+        assert_eq!(
+            v["seats"].as_array().map(|a| a.len()),
+            Some(1),
+            "legacy-only seat must not re-enter: {v}"
+        );
+        assert_eq!(v["open_count"], 7, "{v}");
+        assert_eq!(v["recent_dispatches"][0]["tag"], "K-9", "{v}");
+    }
+
+    #[test]
+    fn degraded_status_keeps_the_tray_title_shape() {
+        // Ledger down: the status answer must still carry the two fields the
+        // tray title parses (parse_status reads version + in_flight, both
+        // required keys), so the tray renders "fleetd X - 0 in flight", never
+        // nothing.
+        let v = degraded_status_json();
+        assert!(v["version"].as_str().is_some_and(|s| !s.is_empty()), "{v}");
+        assert_eq!(v["in_flight"], 0, "{v}");
+        assert_eq!(v["schema"]["mode"], "unavailable", "{v}");
     }
 }

@@ -1,0 +1,10 @@
+fleetd serve: fleet config not loaded (config not found: tried /tmp/tc-accept/home/.fleetd/fleet.toml, /tmp/tc-accept/home/.hermes/fleet.toml)
+fleetd serve: agent disabled on this box (pure control plane; dispatch skips its own host entry)
+fleetd: tmux death-awareness skipped (--no-tmux-hooks)
+fleetd: iroh faces skipped (--no-iroh)
+fleetd flagship socket: "/tmp/tc-accept/flagship.sock" (local tray face)
+presence: reconciled 1 seat(s)
+job queue-snapshot: exit=0
+job queue-archive: exit=0
+job load-sample: exit=0
+scheduler: ran 3 job(s)

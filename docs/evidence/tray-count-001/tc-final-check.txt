@@ -1,0 +1,3 @@
+﻿service: Running pid=48252
+tray: pid=19564 since=12/04/2026 06:25:50
+=== check done

@@ -3505,6 +3505,15 @@ pub fn in_flight_count() -> i64 {
         Ok(c) => c,
         Err(_) => return 0,
     };
+    in_flight_count_at(&c)
+}
+
+/// [`in_flight_count`] against an explicit connection — the testable core
+/// (same seam as [`open_at`] beside [`open`]): the summary contract test
+/// drives this against a scratch ledger instead of racing the env, and the
+/// summary/status faces read the exact same count the tray title shows
+/// (TRAY-COUNT-001).
+pub fn in_flight_count_at(c: &Connection) -> i64 {
     c.query_row(
         "SELECT COUNT(*) FROM dispatches WHERE finished_at IS NULL",
         [],

@@ -1,0 +1,17 @@
+== scratch ledger active rows ==
+2
+== curl /v1/fleet/summary .status.in_flight ==
+2
+== curl .status.version ==
+0.1.0
+== curl .status keys ==
+build_hash,drain,in_flight,iroh_incompatible,schema,version
+== top-level keys ==
+dispatches,events,hosts,open_count,recent_dispatches,seats,status
+== seat row keys ==
+1
+{"blocked":0,"executor":"tmux","last_commit":null,"last_event_ts":null,"notes":0,"open":0,"review":0,"seat":"civ-runner","state":"gone","task":null}
+== hosts length ==
+1
+== open_count ==
+2
