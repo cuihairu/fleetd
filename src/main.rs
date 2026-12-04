@@ -1044,6 +1044,23 @@ fn cleanup_targets(args: &[String]) -> Result<()> {
 /// Dispatch one task file to the least-loaded host, record in ledger.
 /// `extra_gated` carries LOADGUARD-001 hosts (paused/frozen water levels)
 /// to gate out on top of the disabled-seat list.
+fn validate_dispatch_payload(payload_text: &str, repo: &str) -> Result<()> {
+    let _payload = fleetd_core::job::JobPayload::from_task_text(payload_text, Some(repo))
+        .map_err(|why| anyhow::anyhow!("dispatch refused (job payload invalid): {why}"))?;
+    // REPO-BIND-001 (bidirectional): the injected `[fleetd-job] repo=` header
+    // is the source side of the repo declaration; this parse is the verify
+    // side. A book naming one repo while dispatch targets another would run
+    // the seat in a foreign checkout — refuse before any seat is contacted.
+    if let Some(declared) = fleetd_core::queue::parse_repo_decl(payload_text) {
+        if declared != repo {
+            anyhow::bail!(
+                "dispatch refused (repo mismatch): task book declares repo='{declared}', dispatch targets repo='{repo}'"
+            );
+        }
+    }
+    Ok(())
+}
+
 fn dispatch(
     cfg: &FleetConfig,
     task_file: &str,
@@ -1051,26 +1068,9 @@ fn dispatch(
     extra_gated: &[String],
     host_caps: &std::collections::HashMap<String, Vec<String>>,
 ) -> Result<()> {
-    // Job payload pre-gate (FLEETD-JOB-PAYLOAD): the trio must be complete
-    // BEFORE any seat is contacted — a seat must never idle on an
-    // incomplete job. Task books that declare none of the trio stay on the
-    // legacy default (Tmux + everything allowed), so old books and queue
-    // briefs keep flowing. The refusal lists every gap, not just the first.
     let payload_text = std::fs::read_to_string(task_file)
         .with_context(|| format!("read task file {task_file}"))?;
-    let _payload = fleetd_core::job::JobPayload::from_task_text(&payload_text, Some(repo))
-        .map_err(|why| anyhow::anyhow!("dispatch refused (job payload invalid): {why}"))?;
-    // REPO-BIND-001 (bidirectional): the injected `[fleetd-job] repo=` header
-    // is the source side of the repo declaration; this parse is the verify
-    // side. A book naming one repo while dispatch targets another would run
-    // the seat in a foreign checkout — refuse before any seat is contacted.
-    if let Some(declared) = fleetd_core::queue::parse_repo_decl(&payload_text) {
-        if declared != repo {
-            anyhow::bail!(
-                "dispatch refused (repo mismatch): task book declares repo='{declared}', dispatch targets repo='{repo}'"
-            );
-        }
-    }
+    validate_dispatch_payload(&payload_text, repo)?;
     // Gate check: a disabled seat must never receive dispatches (2026-11-26
     // falcon incident). The gate lives in the ledger keyed by seat name;
     // host name and seat name are the same identifier in this deployment.
@@ -1823,18 +1823,48 @@ fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
             .join(".fleetd/queue")
             .join(format!("{}.md", job.id));
         std::fs::create_dir_all(tmp.parent().expect("queue dir parent"))?;
-        std::fs::write(&tmp, format!("{header}{original}"))?;
-        match dispatch(
-            cfg,
-            tmp.to_string_lossy().as_ref(),
-            &job.repo,
-            &load_gated,
-            &host_caps,
-        ) {
+        let brief = format!("{header}{original}");
+        std::fs::write(&tmp, &brief)?;
+        let use_stream = ledger::executor_of(c, &job.repo)? == "stream";
+        if use_stream {
+            let matching = fleetd_core::machine::worker_caps(cfg, &host_caps);
+            let local = fleetd_core::config::agent_enabled()
+                && !ledger::is_disabled(c, &job.repo)?
+                && cfg.hosts.iter().any(|host| {
+                    host.ssh == "local"
+                        && host.max_concurrent > 0
+                        && host.accepts_repo(&job.repo)
+                        && !ledger::is_disabled(c, &host.name).unwrap_or(true)
+                        && !load_gated.contains(&host.name)
+                        && (requires.is_empty()
+                            || matching.iter().any(|(name, caps)| {
+                                name == &host.name
+                                    && fleetd_core::queue::caps_missing(&caps.tags, &requires).is_empty()
+                            }))
+                });
+            let held = store::queue::running_rows(c)?
+                .iter()
+                .any(|row| row.id != job.id && row.claimed_by.as_deref() == Some(&job.repo));
+            if !local || held || scheduler::seatstream::busy(&scheduler::seatstream::channel_dir(&job.repo)) {
+                store::queue::release_waiting(c, &job.id, "waiting: local stream seat unavailable")?;
+                caps_blocked.push(job.id);
+                continue;
+            }
+        }
+        let task_path = tmp.to_string_lossy();
+        let delivery = if use_stream {
+            validate_dispatch_payload(&brief, &job.repo).and_then(|()| {
+                let standards = include_str!("../assets/coding-standards.md");
+                scheduler::seatstream::fire_queued(c, &job, &task_path, &format!("{standards}\n---\n\n{brief}"))
+            })
+        } else {
+            dispatch(cfg, &task_path, &job.repo, &load_gated, &host_caps)
+        };
+        match delivery {
             Ok(()) => {
-                // Ownership handoff: the seat becomes the claim owner so its
-                // stop-hook heartbeats match claimed_by (heartbeat-fix).
-                store::queue::mark_delivered(c, &job.id, &job.repo)?;
+                if !use_stream {
+                    store::queue::mark_delivered(c, &job.id, &job.repo)?;
+                }
                 eprintln!("QUEUE dispatch: {} repo={} -> delivered", job.id, job.repo);
                 running += 1;
                 dispatched += 1;

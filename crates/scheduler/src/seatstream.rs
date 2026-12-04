@@ -548,11 +548,15 @@ fn spawn_runner(
         None => None,
     };
     std::fs::write(dir.join("turn.md"), prompt).context("write turn.md")?;
+    Ok((id, start_runner(seat, dir)?))
+}
+
+fn start_runner(seat: &str, dir: &Path) -> Result<launch::Started> {
     let self_exe = std::env::current_exe()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "fleetd".to_string());
     let workdir = seat_workdir(seat);
-    let started = launch::start_split(
+    launch::start_split(
         &self_exe,
         ["seat".to_string(), "stream-run".to_string(), seat.to_string()].as_slice(),
         &workdir,
@@ -560,14 +564,15 @@ fn spawn_runner(
         &dir.join("runner.log"),
         launch::DEFAULT_GRACE,
     )
-    .with_context(|| format!("spawn stream runner for {seat}"))?;
-    Ok((id, started))
+    .with_context(|| format!("spawn stream runner for {seat}"))
 }
 
 /// Fire a task at a stream seat: busy check, dispatch row, task file,
 /// detached runner. The caller (seat_fire) has already gated. The KB quick
 /// sheet rides in front of the task, same as tmux fire (SEATKB-001).
 pub fn fire(c: &rusqlite::Connection, seat: &str, task: &str, callback: Option<&str>) -> Result<()> {
+    let _launch = fleetd_core::singleinstance::acquire(&format!("stream-fire-{seat}"))
+        .map_err(anyhow::Error::msg)?;
     let dir = channel_dir(seat);
     std::fs::create_dir_all(&dir).with_context(|| format!("mkdir {}", dir.display()))?;
     if busy(&dir) {
@@ -592,6 +597,68 @@ pub fn fire(c: &rusqlite::Connection, seat: &str, task: &str, callback: Option<&
         dir.display()
     );
     Ok(())
+}
+
+/// Hand off a queue claim and record its dispatch before the runner can
+/// report a result. Fast turns and the checker both observe the same attempt.
+pub fn fire_queued(
+    c: &rusqlite::Connection,
+    job: &store::queue::QueueRow,
+    task_tag: &str,
+    prompt: &str,
+) -> Result<()> {
+    let seat = &job.repo;
+    let dir = channel_dir(seat);
+    let _launch = fleetd_core::singleinstance::acquire(&format!("stream-fire-{seat}"))
+        .map_err(anyhow::Error::msg)?;
+    std::fs::create_dir_all(&dir)?;
+    anyhow::ensure!(!busy(&dir), "{seat}: turn in flight");
+    anyhow::ensure!(
+        launch::locate(agent_kind(&dir).binary()).is_some(),
+        "{seat}: stream agent is unavailable"
+    );
+    let tx = c.unchecked_transaction()?;
+    let claim = store::queue::get_row(&tx, &job.id)?;
+    anyhow::ensure!(
+        claim.status == "claimed"
+            && claim.claimed_by.as_deref() == Some(store::queue::DISPATCHER)
+            && claim.attempt == job.attempt,
+        "{}: queue claim has changed",
+        job.id
+    );
+    let attempt = store::ledger::record_dispatch(&tx, seat, task_tag, None)?;
+    store::queue::mark_delivered(&tx, &job.id, seat)?;
+    let launch = (|| {
+        set_attempt(&dir, attempt)?;
+        std::fs::write(dir.join("turn.md"), prompt).context("write turn.md")?;
+        tx.commit()?;
+        start_runner(seat, &dir)
+    })();
+    match launch {
+        Ok(started) => {
+            println!("{seat} | DELIVERED stream runner {} (dispatch {attempt})", started.describe());
+            Ok(())
+        }
+        Err(error) => {
+            let _ = std::fs::remove_file(dir.join("turn.md"));
+            let _ = std::fs::remove_file(dir.join("attempt"));
+            let tx = c.unchecked_transaction()?;
+            tx.execute(
+                "UPDATE dispatches SET state='done', outcome='launch_failed', finished_at=?2
+                 WHERE id=?1 AND finished_at IS NULL",
+                rusqlite::params![attempt, now_secs() as i64],
+            )?;
+            if tx.execute(
+                "UPDATE task_queue SET status='claimed', claimed_by=?1
+                 WHERE id=?2 AND attempt=?3 AND status='delivered' AND claimed_by=?4",
+                rusqlite::params![store::queue::DISPATCHER, job.id, job.attempt, seat],
+            )? == 1 {
+                store::seatqueue::finish_task(&tx, &job.id, "expired")?;
+            }
+            tx.commit()?;
+            Err(error)
+        }
+    }
 }
 
 /// Two-way intervention face: a busy seat takes the text into its inbox
