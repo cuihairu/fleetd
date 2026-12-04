@@ -1,0 +1,21 @@
+fleetd serve: fleet config not loaded (config not found: tried /tmp/seriveno/flag-M1-main-code/.fleetd/fleet.toml, /tmp/seriveno/flag-M1-main-code/.hermes/fleet.toml)
+fleetd serve: agent disabled on this box (pure control plane; dispatch skips its own host entry)
+job saved: queue-snapshot (every 1m)
+job saved: queue-archive (every 60m)
+job saved: load-sample (every 1m)
+fleetd: tmux death-awareness skipped (--no-tmux-hooks)
+fleetd: iroh faces skipped (--no-iroh)
+fleetd gateway: local ship face 127.0.0.1:18099 -> flagship http://127.0.0.1:3799 (probe 10s, retry 5s, closes after 3 dial failures)
+fleetd event endpoint: http://127.0.0.1:3799/v1/events
+fleetd flagship socket: "/tmp/seriveno/flag-M1-main-code/.fleetd/flagship.sock" (local tray face)
+job queue-snapshot: exit=0
+fleetd gateway: local: flagship unreachable (flagship answered 503: {"error":"iroh face not bound"}); listener 127.0.0.1:18099 closed, new connections are refused until it is back
+presence: reconciled 1 seat(s)
+job queue-archive: exit=0
+job load-sample: exit=0
+scheduler: ran 3 job(s)
+fleetd fleet-health mirror: 1 fleet seat(s)
+presence: reconciled 1 seat(s)
+job queue-snapshot: exit=0
+job load-sample: exit=0
+scheduler: ran 2 job(s)

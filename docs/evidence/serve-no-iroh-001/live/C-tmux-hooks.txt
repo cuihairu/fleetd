@@ -1,0 +1,2 @@
+(no pane-died/session-closed hook commands registered)
+remain-on-exit: off

@@ -1,0 +1,1307 @@
+warning: unused import: `AgentKind`
+ --> crates/core/src/dispatcher.rs:8:31
+  |
+8 | use crate::agent::{agent_for, AgentKind, Delivery};
+  |                               ^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `serde::Serialize`
+ --> crates/core/src/verdict.rs:5:5
+  |
+5 | use serde::Serialize;
+  |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Context`
+  --> crates/core/src/workdir.rs:10:14
+   |
+10 | use anyhow::{Context, Result};
+   |              ^^^^^^^
+
+warning: variable `timed_out` is assigned to, but never used
+   --> crates/core/src/hostexec.rs:345:9
+    |
+345 |     let mut timed_out = false;
+    |         ^^^^^^^^^^^^^
+    |
+    = note: consider using `_timed_out` instead
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `timed_out` is never read
+   --> crates/core/src/hostexec.rs:361:21
+    |
+361 |                     timed_out = true;
+    |                     ^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> crates/core/src/launch.rs:215:9
+    |
+215 |     let mut child = command
+    |         ----^^^^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+  --> crates/core/src/seatstream.rs:84:9
+   |
+84 |     let mut f = match v.get("type").and_then(|t| t.as_str()) {
+   |         ----^
+   |         |
+   |         help: remove this `mut`
+
+warning: unused variable: `attempt`
+  --> crates/core/src/singleinstance.rs:19:9
+   |
+19 |     for attempt in 0..2 {
+   |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_attempt`
+
+warning: `fleetd-core` (lib) generated 8 warnings (run `cargo fix --lib -p fleetd-core` to apply 6 suggestions)
+warning: unused import: `task_text`
+ --> crates/store/src/dispatch_io.rs:6:60
+  |
+6 | use fleetd_core::dispatcher::{decide, execute, gates_pass, task_text, Decision};
+  |                                                            ^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `s`
+    --> crates/store/src/queue.rs:1160:14
+     |
+1160 |         Some(s) => (
+     |              ^ help: if this is intentional, prefix it with an underscore: `_s`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `push_args` is never used
+  --> crates/store/src/notify.rs:30:4
+   |
+30 | fn push_args(host: &str, ts: i64) -> Vec<String> {
+   |    ^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `store` (lib) generated 3 warnings (run `cargo fix --lib -p store` to apply 2 suggestions)
+warning: function `level_rank` is never used
+   --> crates/tray/src/board.rs:253:4
+    |
+253 | fn level_rank(level: &str) -> u8 {
+    |    ^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `tray` (lib) generated 1 warning
+   Compiling fleetd v0.1.0 (/home/cui/workspaces/fleetd-gw)
+   Compiling scheduler v0.1.0 (/home/cui/workspaces/fleetd-gw/crates/scheduler)
+warning: unused variable: `dead`
+    --> crates/store/src/queue.rs:1683:24
+     |
+1683 |         let (requeued, dead) =
+     |                        ^^^^ help: if this is intentional, prefix it with an underscore: `_dead`
+
+warning: unused variable: `dead`
+    --> crates/store/src/queue.rs:1858:24
+     |
+1858 |         let (requeued, dead) = reclaim_stale(&c).unwrap();
+     |                        ^^^^ help: if this is intentional, prefix it with an underscore: `_dead`
+
+warning: unused import: `serde::Serialize`
+ --> crates/core/src/verdict.rs:5:5
+  |
+5 | use serde::Serialize;
+  |     ^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `c`
+   --> crates/core/src/loadgate.rs:374:13
+    |
+374 |         let c = cfg();
+    |             ^ help: if this is intentional, prefix it with an underscore: `_c`
+
+warning: unused variable: `c`
+   --> crates/core/src/loadgate.rs:387:13
+    |
+387 |         let c = cfg();
+    |             ^ help: if this is intentional, prefix it with an underscore: `_c`
+
+warning: unused variable: `c`
+   --> crates/core/src/loadgate.rs:396:13
+    |
+396 |         let c = cfg();
+    |             ^ help: if this is intentional, prefix it with an underscore: `_c`
+
+warning: unused variable: `c`
+   --> crates/core/src/loadgate.rs:403:13
+    |
+403 |         let c = cfg();
+    |             ^ help: if this is intentional, prefix it with an underscore: `_c`
+
+warning: unused variable: `c`
+   --> crates/core/src/loadgate.rs:417:13
+    |
+417 |         let c = cfg();
+    |             ^ help: if this is intentional, prefix it with an underscore: `_c`
+
+warning: unused variable: `i`
+   --> crates/core/src/presence.rs:630:13
+    |
+630 |         for i in 0..300 {
+    |             ^ help: if this is intentional, prefix it with an underscore: `_i`
+
+warning: `store` (lib test) generated 4 warnings (2 duplicates) (run `cargo fix --lib -p store --tests` to apply 2 suggestions)
+warning: `fleetd-core` (lib test) generated 13 warnings (6 duplicates) (run `cargo fix --lib -p fleetd-core --tests` to apply 7 suggestions)
+warning: unused import: `bail`
+  --> crates/scheduler/src/loadwatch.rs:14:14
+   |
+14 | use anyhow::{bail, Context, Result};
+   |              ^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `bail`
+  --> crates/scheduler/src/scheduler.rs:12:14
+   |
+12 | use anyhow::{bail, Context, Result};
+   |              ^^^^
+
+warning: unused imports: `DateTime`, `Datelike`, `Local`, and `Timelike`
+  --> crates/scheduler/src/scheduler.rs:13:14
+   |
+13 | use chrono::{DateTime, Datelike, Local, Timelike};
+   |              ^^^^^^^^  ^^^^^^^^  ^^^^^  ^^^^^^^^
+
+warning: unused import: `Context`
+  --> crates/scheduler/src/watch.rs:20:14
+   |
+20 | use anyhow::{Context, Result};
+   |              ^^^^^^^
+
+warning: trait `PeerAddr` is more private than the item `handle_stream`
+   --> crates/scheduler/src/events.rs:489:1
+    |
+489 | / pub fn handle_stream<S: Read + Write + PeerAddr>(
+490 | |     stream: &mut S,
+491 | |     relay_token: Option<&str>,
+492 | | ) -> Result<()> {    let mut buf = Vec::with_capacity(8192);
+    | |_______________^ function `handle_stream` is reachable at visibility `pub`
+    |
+note: but trait `PeerAddr` is only usable at visibility `pub(crate)`
+   --> crates/scheduler/src/events.rs:288:1
+    |
+288 | pub(crate) trait PeerAddr {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^
+    = note: `#[warn(private_bounds)]` on by default
+
+warning: unused import: `Host`
+    --> crates/scheduler/src/iroh_face.rs:1604:48
+     |
+1604 |         use fleetd_core::config::{FleetConfig, Host};
+     |                                                ^^^^
+     |
+     = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `bail`
+  --> crates/scheduler/src/loadwatch.rs:14:14
+   |
+14 | use anyhow::{bail, Context, Result};
+   |              ^^^^
+
+warning: unused imports: `DateTime`, `Datelike`, and `Timelike`
+  --> crates/scheduler/src/scheduler.rs:13:14
+   |
+13 | use chrono::{DateTime, Datelike, Local, Timelike};
+   |              ^^^^^^^^  ^^^^^^^^         ^^^^^^^^
+
+warning: unused import: `AsyncReadExt`
+   --> crates/scheduler/src/iroh_liveness.rs:971:25
+    |
+971 |         use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    |                         ^^^^^^^^^^^^
+
+warning: unused import: `AsyncWriteExt`
+   --> crates/scheduler/src/iroh_liveness.rs:971:39
+    |
+971 |         use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    |                                       ^^^^^^^^^^^^^
+
+   Compiling mcp v0.1.0 (/home/cui/workspaces/fleetd-gw/crates/mcp)
+warning: `scheduler` (lib) generated 5 warnings (run `cargo fix --lib -p scheduler` to apply 4 suggestions)
+warning: unused import: `anyhow::Context`
+   --> crates/mcp/src/stale.rs:313:13
+    |
+313 |         use anyhow::Context as _;
+    |             ^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `summary`
+  --> src/main.rs:16:26
+   |
+16 | use report::{fleet_view, summary};
+   |                          ^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `pyhost`
+  --> src/main.rs:19:45
+   |
+19 | use scheduler::{events, headless, presence, pyhost};
+   |                                             ^^^^^^
+
+warning: unused import: `service as svc`
+  --> src/main.rs:31:5
+   |
+31 | use service as svc;
+   |     ^^^^^^^^^^^^^^
+
+warning: `scheduler` (lib test) generated 8 warnings (3 duplicates) (run `cargo fix --lib -p scheduler --tests` to apply 3 suggestions)
+warning: `mcp` (lib test) generated 1 warning
+warning: `fleetd` (bin "fleetd" test) generated 3 warnings (run `cargo fix --bin "fleetd" -p fleetd --tests` to apply 3 suggestions)
+warning: unused dependency `tray`
+  --> Cargo.toml:69:1
+   |
+69 | tray = { path = "crates/tray" }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `tray`
+warning: `fleetd` (manifest) generated 1 warning
+warning: unused dependency `iroh`
+  --> crates/core/Cargo.toml:21:1
+   |
+21 | iroh.workspace = true
+   | ^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `iroh`
+warning: unused dependency `schemars`
+  --> crates/core/Cargo.toml:16:1
+   |
+16 | schemars.workspace = true
+   | ^^^^^^^^
+   |
+help: consider removing the dependency on `schemars`
+warning: `fleetd-core` (manifest) generated 2 warnings
+warning: unused dependency `rmcp`
+  --> crates/scheduler/Cargo.toml:23:1
+   |
+23 | rmcp = { version = "3.8", features = ["server", "transport-io", "macros"] }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `rmcp`
+warning: `scheduler` (manifest) generated 1 warning
+warning: unused dependency `anyhow`
+ --> crates/service/Cargo.toml:9:1
+  |
+9 | anyhow.workspace = true
+  | ^^^^^^
+  |
+  = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `anyhow`
+warning: `service` (manifest) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.46s
+     Running unittests src/lib.rs (target/debug/build/agent/cd3c40b890ddd1c7/out/agent-cd3c40b890ddd1c7)
+
+running 8 tests
+test agent_loop::tests::dispatch_ids_become_safe_directory_names ... ok
+test agent_loop::tests::beat_body_carries_ready_and_only_a_real_failure ... ok
+test agent_loop::tests::launch_pull_refuses_a_missing_binary_before_anything_runs ... ok
+test agent_loop::tests::agent_config_persists_on_first_run ... ok
+test agent_loop::tests::launch_pull_refuses_an_empty_task ... ok
+test agent_loop::tests::launch_pull_turns_an_early_death_into_the_reported_error ... ok
+test agent_loop::tests::run_exec_answers_structured_and_bounded ... ok
+test agent_loop::tests::launch_pull_starts_the_agent_with_the_task_and_keeps_stderr_apart ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.24s
+
+     Running unittests src/main.rs (target/debug/build/fleetd/6aca70dda0eb6652/out/fleetd-6aca70dda0eb6652)
+
+running 17 tests
+test cli::tests::routes_table ... ok
+test tests::callback_flag_leaves_the_task_words_in_order ... ok
+test tests::callback_flag_without_url_twice_or_unusable_is_an_error ... ok
+test tests::host_config_is_required_only_by_host_faces ... ok
+test tests::fallback_refused_when_the_attempt_may_have_started ... ok
+test tests::injected_job_header_declares_repo_for_the_bidirectional_check ... ok
+test tests::tray_default_port_mirrors_the_core_constant ... ok
+test tests::trust_argv_unpin_and_malformed_shapes ... ok
+test tests::trust_argv_pin_reads_host_and_id_after_the_subcommand ... ok
+test tests::fallback_eligibility_mirrors_the_pool_requires_rule ... ok
+test cli::tests::missing_required_args_are_clean_errors ... ok
+test cli::tests::parses_each_subcommand_shape ... ok
+test tests::preempt_exec_evicts_a_live_session_and_resumes_the_job ... ok
+test tests::preempt_exec_kills_and_fails_the_victim ... ok
+test tests::dispatch_routes_record_in_the_unified_ledger_not_the_legacy_db ... ok
+test tests::preempt_exec_skips_without_a_session_or_a_send_or_a_victim ... ok
+test tests::update_token_ref_exports_the_resolved_value_and_restores_the_env ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.50s
+
+     Running unittests src/lib.rs (target/debug/build/fleetd-core/589ce42521472c1c/out/fleetd_core-589ce42521472c1c)
+
+running 281 tests
+test adopt::tests::adopted_job_counts_in_merge_and_releases_on_seat_hook ... ok
+test adopt::tests::duplicate_job_id_does_not_double_count ... ok
+test adopt::tests::event_release_respects_the_adoption_time_guard ... ok
+test agent::tests::claude_busy_footer_timer ... ok
+test agent::tests::claude_token_stream ... ok
+test agent::tests::claude_busy_footer_with_digit ... ok
+test agent::tests::codex_idle_prompt ... ok
+test agent::tests::gone_pane_is_gone ... ok
+test agent::tests::parse_agent_kinds_case_insensitive ... ok
+test adopt::tests::empty_registry_merges_to_the_same_snapshot ... ok
+test adopt::tests::release_job_drops_one_row_and_reports_the_miss ... ok
+test agent::tests::unknown_ui_is_conservatively_busy ... ok
+test adopt::tests::ttl_expires_stale_entries_without_a_release ... ok
+test attach::tests::broken_half_line_is_skipped ... ok
+test attach::tests::codex_agent_message_maps_to_text ... ok
+test attach::tests::line_without_timestamp_renders_placeholder_clock ... ok
+test attach::tests::assistant_text_block_parses ... ok
+test attach::tests::noise_and_user_lines_produce_no_output ... ok
+test attach::tests::multiline_text_collapses_to_one_line ... ok
+test attach::tests::thinking_block_marked ... ok
+test attach::tests::tool_input_clipped_to_eighty_chars ... ok
+test attach::tests::tail_events_handles_empty_file ... ok
+test b64::tests::rfc4648_vectors ... ok
+test b64::tests::utf16le_vector ... ok
+test attach::tests::tool_use_parses_name_and_command ... ok
+test config::tests::agent_enabled_resolves_flag_env_file_in_that_order ... ok
+test config::tests::absent_host_is_ineligible_not_zero_load ... ok
+test config::tests::explicit_scratch_wins ... ok
+test config::tests::flagship_section_switches_the_control_plane_off_and_absent_keeps_it_on ... ok
+test attach::tests::one_assistant_line_yields_events_in_block_order ... ok
+test config::tests::loadguard_defaults_when_section_absent ... ok
+test config::tests::declared_workers_win_over_hosts ... ok
+test config::tests::loadguard_section_overrides ... ok
+test config::tests::default_candidates_in_order_new_then_legacy ... ok
+test config::tests::explicit_path_is_exact_no_fallback ... ok
+test config::tests::load_file_reads_one_file_and_names_a_missing_one ... ok
+test config::tests::broken_new_file_is_an_error_not_a_silent_fallback ... ok
+test config::tests::none_when_full ... ok
+test config::tests::hosts_skipped_without_agent_are_the_local_entry_only_when_disabled ... ok
+test config::tests::no_config_anywhere_names_both_candidates ... ok
+test config::tests::parse_bind_reads_host_port_and_refuses_the_rest ... ok
+test config::tests::picks_least_loaded ... ok
+test config::tests::skips_at_capacity ... ok
+test config::tests::migrated_file_wins_and_tolerates_the_topology_sections ... ok
+test config::tests::windows_default_scratch ... ok
+test config::tests::workers_derive_from_legacy_hosts ... ok
+test context::tests::multiple_repos_detected ... ok
+test context::tests::windows_paths_extracted ... ok
+test config::tests::only_legacy_config_still_loads ... ok
+test config::tests::repo_binding_parses_string_list_and_absent ... ok
+test config::tests::tools_config_section_parses_per_agent_tables ... ok
+test cred::tests::secret_error_display_is_safe_to_print ... ok
+test cred::tests::secret_debug_and_display_never_show_the_value ... ok
+test config::tests::update_section_overrides_the_ship_list_or_keeps_the_default ... ok
+test dispatcher::tests::agent_alias_parsing ... ok
+test dispatcher::tests::all_blocked_is_noop_not_nudge ... ok
+test config::tests::update_token_ref_is_optional_and_a_plain_string ... ok
+test cred::tests::secret_ref_parses_three_short_words_and_refuses_values ... ok
+test dispatcher::tests::blocked_subtracted_from_nudge_count ... ok
+test dispatcher::tests::busy_never_stacks ... ok
+test dispatcher::tests::completed_no_queue_nudges_todo ... ok
+test config::tests::zero_running_picks_first ... ok
+test dispatcher::tests::completed_nothing_open_is_noop ... ok
+test dispatcher::tests::completed_with_queue_dispatches ... ok
+test dispatcher::tests::noop_executes_nothing ... ok
+test dispatcher::tests::noop_has_no_text ... ok
+test dispatcher::tests::partial_sends_resume ... ok
+test dispatcher::tests::queued_tag_still_dispatches_despite_blocked ... ok
+test dispatcher::tests::queued_text_has_verify_and_push ... ok
+test config::tests::topology_stub_first_is_skipped_for_the_legacy_config ... ok
+test dispatcher::tests::resume_text_has_progress_hint ... ok
+test dispatcher::tests::stalled_sends_resume_not_original_task ... ok
+test dispatcher::tests::untracked_is_noop ... ok
+test dispatcher::tests::cooldown_blocks ... ok
+test executor::tests::executor_wire_names_roundtrip ... ok
+test dispatcher::tests::disabled_never_dispatches ... ok
+test context::tests::extracts_referenced_repos ... ok
+test gate::tests::acceptance_declaration_parsed_from_task_text ... ok
+test gate::tests::acceptance_in_markdown_list_item_parsed ... ok
+test gate::tests::acceptance_parse_normalizes_case_and_aliases ... ok
+test gate::tests::auto_checkable_needs_a_command_and_never_a_user_verify_mode ... ok
+test gate::tests::completed_adversarial_enters_review ... ok
+test gate::tests::completed_self_check_lands_directly ... ok
+test dispatcher::tests::gates_block_on_global_killswitch ... ok
+test gate::tests::completed_user_verify_enters_review ... ok
+test gate::tests::full_width_colon_accepted ... ok
+test gate::tests::default_task_is_adversarial ... ok
+test gate::tests::partial_never_enters_review ... ok
+test gate::tests::screenshot_declarations_parsed ... ok
+test gate::tests::task_spec_carries_the_declarations ... ok
+test gate::tests::last_declaration_wins ... ok
+test gate::tests::undeclared_or_unknown_acceptance_defaults_adversarial ... ok
+test gate::tests::evidence_declaration_parsed_from_task_text ... ok
+test gate::tests::stalled_and_no_progress_reject ... ok
+test gate::tests::untracked_rejects ... ok
+test gate::tests::verify_declarations_kept_in_order ... ok
+test hostexec::tests::clean_keeps_interior_structure ... ok
+test hostexec::tests::clean_strips_ansi_colors_and_cursor ... ok
+test hostexec::tests::clean_normalizes_cr_and_trims_blank_lines ... ok
+test hostexec::tests::clean_strips_osc_title_and_hyperlink ... ok
+test hostexec::tests::decode_handles_utf16le_bom ... ok
+test hostexec::tests::decode_detects_bare_utf16le_appends ... ok
+test hostexec::tests::hash8_is_stable_and_short ... ok
+test hostexec::tests::from_raw_keeps_the_exact_bytes_beside_the_text ... ok
+test attach::tests::tail_events_reads_only_the_tail ... ok
+test hostexec::tests::decode_passes_utf8_and_bom ... ok
+test hostexec::tests::resolve_reports_registered_hosts ... ok
+test hostexec::tests::shot_ps1_saves_png_to_profile ... ok
+test iroh_proto::tests::alpn_strings_match_the_design ... ok
+test iroh_proto::tests::empty_frame_roundtrip ... ok
+test iroh_proto::tests::envelope_frame_end_to_end ... ok
+test hostexec::tests::run_outcome_ok_gate ... ok
+test hostexec::tests::schtask_args_use_single_token_runner ... ok
+test iroh_proto::tests::exec_frame_roundtrip_keeps_small_streams_intact ... ok
+test hostexec::tests::read_capped_keeps_the_head_and_drains_the_rest ... ok
+test hostexec::tests::run_dur_in_keeps_non_utf8_output_as_bytes ... ok
+test iroh_proto::tests::exec_request_defaults_timeout_and_workdir ... ok
+test hostexec::tests::run_dur_in_honors_workdir_for_local ... ok
+test iroh_proto::tests::frame_roundtrip ... ok
+test iroh_proto::tests::exec_result_from_outcome_maps_exit_and_timeout ... ok
+test iroh_proto::tests::hb_envelope_serde_roundtrip ... ok
+test iroh_proto::tests::liveness_envelope_roundtrips_and_old_shape_decodes ... ok
+test iroh_proto::tests::exec_result_wire_carries_bytes_that_are_not_utf8 ... ok
+test iroh_proto::tests::negotiate_table_covers_both_directions_and_pre_negotiation_peers ... ok
+test iroh_proto::tests::hb_hello_roundtrips_and_defaults_are_explicit ... ok
+test iroh_proto::tests::short_buffer_is_truncated ... ok
+test iroh_proto::tests::refused_result_is_explicit ... ok
+test iroh_proto::tests::trailing_bytes_are_rejected ... ok
+test job::tests::baseline_declared_lands_in_task_payload ... ok
+test job::tests::acceptance_grammar_is_reused_not_reimplemented ... ok
+test job::tests::container_outputs_without_volume_is_refused ... ok
+test job::tests::container_tools_require_version_pins_tmux_does_not ... ok
+test job::tests::declared_keys_lists_the_block ... ok
+test job::tests::full_declaration_parses_every_field ... ok
+test job::tests::fullwidth_colon_and_list_markers_parse ... ok
+test job::tests::illegal_repo_shape_is_refused_not_guessed ... ok
+test job::tests::missing_repo_without_hint_names_the_gap ... ok
+test iroh_proto::tests::oversized_length_is_rejected_before_alloc ... ok
+test job::tests::multiple_data_inputs_accumulate_across_lines ... ok
+test job::tests::no_declaration_stays_legacy_with_defaults ... ok
+test job::tests::unknown_runtime_word_is_an_error_not_a_downgrade ... ok
+test job::tests::spec_json_round_trips_both_halves ... ok
+test job::tests::vm_outputs_without_volume_refused_tmux_exempt ... ok
+test launch::tests::headless_args_put_the_text_last_as_one_argument ... ok
+test launch::tests::missing_everywhere_is_none_and_a_slashed_name_is_taken_as_is ... ok
+test launch::tests::a_missing_workdir_is_a_spawn_error_not_a_launch ... ok
+test job::tests::cred_that_looks_like_a_value_is_refused ... ok
+test launch::tests::path_entry_wins_and_must_be_executable ... ok
+test launch::tests::path_lookup_beats_the_home_fallback ... ok
+test launch::tests::remote_cmd_looks_up_in_the_foreground_and_backgrounds_only_nohup ... ok
+test launch::tests::start_reports_a_binary_missing_everywhere ... ok
+test launch::tests::start_passes_a_clean_quick_exit_as_finished ... ok
+test executor::tests::libtmux_default_socket_matches_live_tmux_ls ... ok
+test hostexec::tests::run_drains_output_larger_than_pipe_buffer ... ok
+test launch::tests::remote_cmd_exits_127_when_the_agent_is_missing_and_zero_when_found ... ok
+test launch::tests::task_text_is_the_shell_substitution_without_trailing_newlines ... ok
+test loadgate::tests::alert_tiers_fire_only_above_alert_lines ... ok
+test loadgate::tests::cpu_saturation_pauses_regardless_of_sustain ... ok
+test loadgate::tests::defaults_match_the_spec ... ok
+test loadgate::tests::disk_at_threshold_freezes_and_wins_precedence ... ok
+test loadgate::tests::gate_state_roundtrip_and_dispatch_flags ... ok
+test launch::tests::the_exe_suffix_is_a_lookup_candidate ... ok
+test loadgate::tests::hysteresis_holds_until_below_line_is_sustained ... ok
+test loadgate::tests::mem_pause_blocks_dispatch ... ok
+test loadgate::tests::no_samples_or_stale_is_open ... ok
+test loadgate::tests::prev_open_does_not_hold_but_still_records_recover_only_from_elevated ... ok
+test loadgate::tests::parsers_read_proc_df_and_load_line ... ok
+test loadgate::tests::slow_sample_cadence_recovers_after_pause ... ok
+test loadgate::tests::sustained_cpu_slows_dispatch ... ok
+test machine::tests::agent_machine_submits_through_the_injected_queue ... ok
+test machine::tests::build_machines_from_config_maps_channels ... ok
+test executor::tests::libtmux_session_list_aligns_with_tmux_ls ... ok
+test machine::tests::caps_satisfaction_matrix ... ok
+test machine::tests::constraint_filter_routes_by_caps ... ok
+test launch::tests::start_turns_an_early_death_into_an_error_with_the_log_tail ... ok
+test machine::tests::headless_deliver_refuses_an_unreadable_task_before_creating_anything ... ok
+test machine::tests::headless_deliver_refuses_non_workspaces_workdir ... ok
+test iroh_proto::tests::encode_payload_picks_gzip_only_when_it_is_smaller ... ok
+test launch::tests::start_split_keeps_stderr_out_of_the_stream_file_and_quotes_it_on_death ... ok
+test machine::tests::backpressure_full_mailbox_reroutes ... ok
+test machine::tests::cancel_stops_seat_and_records_state ... ok
+test paths::tests::dispatch_db_stays_where_its_rows_are_until_the_new_one_exists ... ok
+test paths::tests::flag_and_tag_names_cannot_escape_their_directory ... ok
+test paths::tests::new_config_path_and_fleetd_home_are_under_fleetd ... ok
+test paths::tests::new_location_always_first ... ok
+test planner::tests::manual_planner_parses_checklist ... ok
+test planner::tests::manual_planner_rejects_non_checklist ... ok
+test paths::tests::noauto_flag_is_read_from_either_location ... ok
+test presence::tests::ancient_tool_use_is_not_stuck ... ok
+test presence::tests::empty_and_garbled_lines_use_mtime_fallback ... ok
+test presence::tests::fresh_event_is_active ... ok
+test presence::tests::hysteresis_band_is_draining ... ok
+test presence::tests::classify_transcript_uses_file_mtime_age ... ok
+test presence::tests::lines_without_timestamp_fall_back_to_mtime ... ok
+test presence::tests::menu_lines_defeat_idle ... ok
+test presence::tests::next_task_is_none_without_a_p0_p1_candidate ... ok
+test presence::tests::next_task_points_at_the_first_open_p0_p1_line ... ok
+test presence::tests::no_transcript_is_gone ... ok
+test presence::tests::pane_death_format_yields_exit_code ... ok
+test presence::tests::pane_alive_or_garbled_format_is_not_dead ... ok
+test presence::tests::spinner_lines_defeat_idle ... ok
+test presence::tests::pending_tool_use_is_stuck ... ok
+test presence::tests::stale_event_is_idle ... ok
+test presence::tests::stale_mtime_blocks_stuck ... ok
+test presence::tests::state_wire_names_are_lowercase ... ok
+test presence::tests::todo_counts_at_counts_the_explicit_workspace ... ok
+test presence::tests::user_reply_after_tool_cancels_stuck ... ok
+test presence::tests::veto_promotes_idle_to_active_on_spinner ... ok
+test machine::tests::dual_machine_load_balance ... ok
+test queue::tests::aging_halves_every_two_hours_and_floor_keeps_half_steps_visible ... ok
+test queue::tests::attempts_dead_letter_at_three ... ok
+test queue::tests::caps_missing_reports_only_the_gap ... ok
+test queue::tests::caps_json_round_trips_and_corrupt_cells_read_empty ... ok
+test queue::tests::job_id_shape_and_sanitization ... ok
+test queue::tests::parse_requires_ignores_other_headers_and_empty_values ... ok
+test queue::tests::parse_requires_reads_bracket_header_and_dedupes ... ok
+test queue::tests::priority_clamps_into_band ... ok
+test queue::tests::reclaim_respects_timeout_and_zero_sentinel ... ok
+test queue::tests::repo_decl_reads_header_and_brief_lines ... ok
+test queue::tests::tier1_queue_jump_when_slots_free ... ok
+test queue::tests::tier2_evicts_least_valuable_runner ... ok
+test queue::tests::tier2_needs_wait_threshold ... ok
+test queue::tests::tier3_requires_gap_and_preemptible ... ok
+test queue::tests::tier2_skips_equal_or_better_runners ... ok
+test reviewer::tests::chain_all_pass ... ok
+test reviewer::tests::chain_any_fail_bounces ... ok
+test reviewer::tests::empty_chain_defaults_to_testgate_and_escalates_without_a_repo ... ok
+test presence::tests::tail_keeps_only_last_lines ... ok
+test route::tests::channel_config_forces_transport ... ok
+test route::tests::channel_off_is_down_even_when_alive ... ok
+test route::tests::channel_parse_is_lenient ... ok
+test route::tests::degrade_to_relay_respects_hysteresis ... ok
+test route::tests::deterministic_for_same_input ... ok
+test route::tests::down_and_local_apply_immediately_without_hysteresis ... ok
+test route::tests::facts_choose_direct_or_relay ... ok
+test route::tests::recovery_to_direct_is_damped_too ... ok
+test route::tests::self_is_always_local ... ok
+test route::tests::unseen_agent_means_down ... ok
+test seatstream::tests::assistant_text_renders_collapsed ... ok
+test seatstream::tests::assistant_tool_renders_marker ... ok
+test seatstream::tests::broken_and_empty_lines_are_skipped ... ok
+test seatstream::tests::codex_agent_message_renders_text ... ok
+test machine::tests::wait_group_batch_convergence ... ok
+test seatstream::tests::codex_broken_lines_error_like_the_claude_face ... ok
+test seatstream::tests::codex_command_execution_renders_the_command ... ok
+test seatstream::tests::codex_prompt_is_never_an_argv_element ... ok
+test seatstream::tests::codex_reasoning_items_parse_but_render_nothing ... ok
+test seatstream::tests::codex_resume_takes_parent_options_before_the_subcommand ... ok
+test seatstream::tests::codex_spawn_argv_is_the_exec_json_contract ... ok
+test seatstream::tests::codex_thread_started_carries_the_session_id ... ok
+test seatstream::tests::codex_turn_completed_is_a_success_result ... ok
+test machine::tests::status_readback_lifecycle ... ok
+test seatstream::tests::codex_turn_failed_is_an_error_result ... ok
+test seatstream::tests::error_result_renders_its_subtype ... ok
+test seatstream::tests::dash_leading_prompt_is_never_an_argv_element ... ok
+test seatstream::tests::presence_uses_the_current_turn_phase_and_output ... ok
+test seatstream::tests::result_carries_verdict_cost_and_duration ... ok
+test seatstream::tests::init_carries_session_id_and_no_human_line ... ok
+test seatstream::tests::spawn_argv_is_the_pinned_headless_contract ... ok
+test seatstream::tests::resume_argv_carries_the_session_id_last ... ok
+test singleinstance::tests::second_acquire_fails_and_reclaims_after_death ... ok
+test executor::tests::libtmux_pane_capture_and_alive_probe_on_real_server ... ok
+test machine::tests::scheduler_select_loop_routes_and_exits ... ok
+test targets::tests::no_build_markers_and_small_targets_are_kept ... ok
+test reviewer::tests::testgate_reports_the_failing_runner ... ok
+test reviewer::tests::testgate_runs_a_controlled_runner_and_passes ... ok
+test workdir::tests::composes_seat_dir_under_workspaces_roots ... ok
+test workdir::tests::rejects_seat_names_that_escape_the_root ... ok
+test workdir::tests::rejects_non_workspaces_roots_with_hint ... ok
+test workdir::tests::root_predicate_distinguishes_lookalikes ... ok
+test targets::tests::apply_removes_only_the_delete_set_and_is_idempotent ... ok
+test targets::tests::proc_signals_see_this_test_process ... ok
+test targets::tests::live_processes_and_protected_checkouts_keep_their_targets ... ok
+test targets::tests::only_cargo_targets_are_candidates_and_idle_ones_delete ... ok
+test executor::tests::typed_line_input_and_kill_target_the_exact_local_session ... ok
+test hostexec::tests::deadline_kills_the_forked_grandchild_too ... ok
+test launch::tests::start_returns_the_pid_of_a_running_agent_and_runs_in_the_cwd ... ok
+test iroh_proto::tests::old_dialer_reads_a_fragmented_header_as_a_cut ... ok
+test iroh_proto::tests::reassemble_refuses_short_transfers_and_lying_headers ... ok
+test iroh_proto::tests::exec_frames_keep_bytes_that_are_not_utf8_whole ... ok
+test iroh_proto::tests::exec_frames_carry_huge_streams_whole ... ok
+
+test result: ok. 281 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.86s
+
+     Running tests/csp_dual_machine_demo.rs (target/debug/build/fleetd-core/f1d6d423b725cd06/out/csp_dual_machine_demo-f1d6d423b725cd06)
+
+running 1 test
+test dual_machine_real_demo ... ignored, live demo: real tmux sessions + ssh work-runner + real tokens
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/mcp/e2c7af1d3332c00f/out/mcp-e2c7af1d3332c00f)
+
+running 16 tests
+test mcp_server::tests::cap_text_keeps_short_text_as_is ... ok
+test stale::tests::verdict_by_schema_distance ... ok
+test tools::tests::base64_matches_rfc4648_vectors ... ok
+test stale::tests::parses_probe_answers ... ok
+test mcp_server::tests::cap_text_cuts_on_a_char_boundary_and_points_at_the_cli ... ok
+test stale::tests::mcp_server_processes_are_picked_by_argv_not_by_name_alone ... ok
+test tools::tests::config_paths_match_agent_conventions ... ok
+test tools::tests::configure_cmd_is_quoting_safe_per_os ... ok
+test tools::tests::posix_installers_are_official_pipelines ... ok
+test stale::tests::render_orders_stale_first_and_names_the_exit_code ... ok
+test stale::tests::stale_error_text_names_both_schemas_and_the_reconnect ... ok
+test tools::tests::tool_from_str_roundtrip ... ok
+test tools::tests::sensitive_keys_mask_everywhere ... ok
+test tools::tests::claude_config_renders_json_and_codex_toml ... ok
+test tools::tests::utf16le_base64_matches_manual_vector ... ok
+test tools::tests::windows_installers_are_pinned_winget_ids ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/pkgmgr/69ed030fc68e4de5/out/pkgmgr-69ed030fc68e4de5)
+
+running 23 tests
+test detect::tests::expected_catalogs_match_task_book ... ok
+test detect::tests::detect_via_runner ... ok
+test detect::tests::rows_map_expected_first_and_extras_append_sorted ... ok
+test detect::tests::sweep_cmd_parses_roundtrip_posix ... ok
+test detect::tests::sweep_cmd_windows_is_encoded ... ok
+test setsource::tests::apply_set_source_fails_when_readback_does_not_move ... ok
+test setsource::tests::apply_set_source_full_dance_npm ... ok
+test setsource::tests::print_backup_cmd_live ... ignored
+test setsource::tests::backup_and_restore_are_timestamped_posix ... ok
+test setsource::tests::backup_windows_is_encoded ... ok
+test setsource::tests::state_managers_have_no_file_backup ... ok
+test sources::tests::catalog_covers_task_book_mirrors ... ok
+test sources::tests::json_shape_matches_task_book ... ok
+test sources::tests::latency_cmd_uses_host_local_curl_with_3s_cap ... ok
+test sources::tests::mirror_classification_official_vs_mirror ... ok
+test setsource::tests::restore_reports_no_backup_as_error ... ok
+test sources::tests::parse_sources_from_real_shapes ... ok
+test sources::tests::set_source_cargo_snippet_rides_base64 ... ok
+test sources::tests::unknown_manager_refuses_to_switch ... ok
+test sources::tests::set_source_npm_writes_registry ... ok
+test sources::tests::source_report_via_mocked_runner ... ok
+test sources::tests::set_source_pip_sets_index_url ... ok
+test setsource::tests::record_and_read_back_rows ... ok
+
+test result: ok. 22 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/probe/dc1a9bc8fc190c9c/out/probe-dc1a9bc8fc190c9c)
+
+running 43 tests
+test device_caps::tests::caps_cover_emu_real_and_arch ... ok
+test device_caps::tests::apps_field_survives_json_roundtrip ... ok
+test device_caps::tests::offline_merge_preserves_the_profile_and_marks_status ... ok
+test device_caps::tests::qemu_flag_marks_emulator ... ok
+test device_caps::tests::ranchu_and_goldfish_are_emulators ... ok
+test device_caps::tests::real_device_abi_does_not_imply_emulator ... ok
+test device_caps::tests::profile_json_shape_matches_spec ... ok
+test device_caps::tests::real_vendor_serial_is_kept_not_device_id ... ok
+test device_caps::tests::package_ids_map_to_app_caps ... ok
+test device_caps::tests::missing_serial_falls_back_to_adb_id ... ok
+test discover::tests::collector_separates_no_answer_from_an_empty_host ... ok
+test discover::tests::absent_gateway_is_honest ... ok
+test discover::tests::collector_stubs_shell_and_gateway ... ok
+test discover::tests::http_and_chunked_decoding ... ok
+test discover::tests::parse_facts_reads_version_and_key_lines ... ok
+test discover::tests::parse_models_takes_first_ten_ids ... ok
+test discover::tests::sanitize_endpoint_strips_userinfo_and_query ... ok
+test discover::tests::no_key_material_in_serialized_profile ... ok
+test discover::tests::version_cap_builds_lang_and_cc_tags ... ok
+test discover::tests::gateway_type_covers_the_ratified_port_table ... ok
+test discover::tests::signature_changes_when_facts_drift ... ok
+test probe::tests::adb_bin_prefers_override_then_sdk_then_path ... ok
+test discover::tests::profile_from_facts_maps_missing_apps_to_absent ... ok
+test probe::tests::daemon_verdict_online_offline ... ok
+test probe::tests::carrier_classification_linux ... ok
+test probe::tests::probe_timeout_override_needs_a_positive_integer ... ok
+test probe::tests::pve_collection_mock ... ok
+test probe::tests::runtime_normalization_covers_ratified_enum ... ok
+test discover::tests::cache_hit_and_invalidation ... ok
+test probe::tests::caps_column_is_idempotent_on_an_existing_db ... ok
+test probe::tests::script_timeout_parsing_keeps_the_wide_cap ... ok
+test probe::tests::windows_branch_parses_line_protocol ... ok
+test discover::tests::dead_gateway_rows_are_swept ... ok
+test probe::tests::parse_getprop_extracts_bracketed_properties ... ok
+test probe::tests::windows_facts_upsert_online_host_not_mislabel ... ok
+test probe::tests::deadline_runner_drains_large_output_without_deadlock ... ok
+test probe::tests::unreachable_host_records_offline ... ok
+test probe::tests::script_face_returns_stdout_under_the_cap ... ok
+test probe::tests::deadline_kills_a_wedged_command_and_its_children ... ok
+test probe::tests::local_probe_finds_core_tools ... ok
+test probe::tests::wedged_adb_getprop_costs_the_deadline_not_the_sweep ... ok
+test probe::tests::wedged_script_costs_the_deadline_not_the_sweep ... ok
+test probe::tests::adb_absence_is_honest_zero ... ok
+
+test result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.05s
+
+     Running unittests src/lib.rs (target/debug/build/register/882b958a46a5158c/out/register-882b958a46a5158c)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/relay/4198604ac546b655/out/relay-4198604ac546b655)
+
+running 8 tests
+test relay::tests::heartbeat_rejects_a_bad_seat ... ok
+test relay::tests::agent_pubkeys_register_tofu_and_audit_rotations ... ok
+test relay::tests::exec_requests_round_trip_with_structured_answers ... ok
+test relay::tests::interleaved_claims_take_each_pull_exactly_once ... ok
+test relay::tests::launch_ack_leaves_the_reclaim_set_and_records_the_launch ... ok
+test relay::tests::lost_handouts_reclaim_and_rehand_out ... ok
+test relay::tests::pull_exchange_marks_unstarted_dispatches_failed_and_holds_when_not_ready ... ok
+test relay::tests::secret_deliveries_round_trip_with_sealed_payloads_only ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.18s
+
+     Running unittests src/lib.rs (target/debug/build/report/6ffbf1c59bf26397/out/report-6ffbf1c59bf26397)
+
+running 2 tests
+test fleet_view::tests::bad_json_is_an_error_not_a_panic ... ok
+test fleet_view::tests::renders_seat_and_dispatch_rows ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/scheduler/15f5b5d24f00dcdf/out/scheduler-15f5b5d24f00dcdf)
+
+running 230 tests
+test attach::tests::attach_command_is_plain_tmux ... ok
+test events::tests::parses_full_event ... ok
+test attach::tests::run_feed_prefers_stream_jsonl ... ok
+test events::tests::heartbeat_admits_by_token_or_loopback_only ... ok
+test events::tests::rejects_malformed_json ... ok
+test events::tests::rejects_empty_seat ... ok
+test callback::tests::deliver_skips_observational_kinds ... ok
+test callback::tests::take_removes_the_registration_once ... ok
+test callback::tests::urls_parse_into_host_port_path ... ok
+test events::tests::seat_name_gate_and_line_protocol_errors ... ok
+test events::tests::rejects_path_seat ... ok
+test callback::tests::register_refuses_bad_urls_and_replaces_per_seat ... ok
+test fleet_health::tests::apply_lands_flagship_seats_verbatim ... ok
+test fleet_health::tests::stale_mirror_surfaces_nothing ... ok
+test fleet_health::tests::missing_or_garbage_mirror_reads_empty ... ok
+test gateway::tests::cfg_reads_defaults_overrides_and_refuses_garbage ... ok
+test gateway::tests::degrade_follows_dials_and_probes ... ok
+test gateway::tests::gate_admits_max_then_refuses_and_frees_on_drop ... ok
+test attach::tests::route_unknown_target_is_nothing ... ok
+test attach::tests::tail_transcript_missing_seat_is_none ... ok
+test gateway::tests::gate_holds_the_cap_under_contention ... ok
+test headless::tests::claude_cmd_quotes_task_file ... ok
+test headless::tests::claude_cmd_uses_setsid_detach ... ok
+test headless::tests::codex_cmd_uses_exec_json ... ok
+test headless::tests::confirm_start_for_an_artifact_agent_needs_a_non_empty_artifact ... ok
+test headless::tests::launch_local_refuses_a_missing_binary_without_spawning ... ok
+test callback::tests::payload_reports_the_attempt_row_not_the_newest ... ok
+test callback::tests::a_dead_endpoint_is_recorded_as_failed_and_not_retried ... ok
+test headless::tests::launch_refuses_an_unknown_kind_before_touching_anything ... ok
+test headless::tests::opencode_cmd_uses_format_json ... ok
+test callback::tests::a_non_2xx_answer_is_a_failure_with_its_status ... ok
+test headless::tests::remote_cmd_looks_up_in_the_foreground_and_backgrounds_only_the_agent ... ok
+test headless::tests::specs_cover_three_agents ... ok
+test health::tests::busy_when_alive_with_fresh_work ... ok
+test health::tests::dead_outranks_everything ... ok
+test events::tests::routes_body_mirrors_the_status_face ... ok
+test health::tests::idle_notes_silence_gate_and_blocked_but_is_not_stuck ... ok
+test health::tests::idle_when_alive_with_no_work ... ok
+test headless::tests::launch_local_turns_an_early_death_into_an_error_with_stderr ... ok
+test health::tests::queue_only_seat_without_signals_is_not_dead ... ok
+test health::tests::queued_or_thinking_streams_are_busy_without_fresh_output ... ok
+test callback::tests::deliver_posts_the_verdict_once_and_records_sent ... ok
+test health::tests::stuck_when_the_work_is_not_moving ... ok
+test infra::tests::local_face_port_follows_the_config_and_falls_back_to_the_default ... ok
+test infra::tests::registered_hosts_cover_the_spec_list ... ok
+test infra::tests::sc_query_parser_reads_the_state_word ... ok
+test infra::tests::transitions_only_fire_on_change ... ok
+test iroh_face::tests::config_pins_come_from_hosts_iroh_id_only ... ok
+test iroh_face::tests::configured_relay_uses_only_the_fleet_url_and_supplies_a_relay_only_hint ... ok
+test iroh_face::tests::dial_addr_carries_the_hint ... ok
+test events::tests::agent_bundle_stores_verbatim_and_audits ... ok
+test headless::tests::remote_cmd_exits_127_without_the_agent_and_zero_with_the_fallback ... ok
+test gateway::tests::peer_gate_trusts_pins_and_asks_the_ledger_once ... ok
+test health::tests::health_rows_joins_presence_queue_mirror_and_alerts ... ok
+test health::tests::seat_detail_carries_mirror_task_text_and_evidence ... ok
+test health::tests::mirror_seats_fill_a_ships_empty_health ... ok
+test gateway::tests::relay_pumps_both_ways_over_loopback ... ok
+test gateway::tests::gate_resets_the_stream_past_the_cap_and_recycles_slots ... ok
+test iroh_face::tests::hb_echo_roundtrip_over_loopback ... ok
+test iroh_face::tests::secret_creates_then_reloads_stable_identity ... ok
+test iroh_face::tests::trust_list_parses_pairs_and_skips_garbage ... ok
+test iroh_face::tests::local_path_runs_and_audits_without_a_connection ... ok
+test iroh_face::tests::wrong_size_secret_is_refused_not_regenerated ... ok
+test iroh_face::tests::heartbeat_written_row_does_not_open_the_gate_anymore ... ok
+test iroh_liveness::tests::cadence_retries_fast_only_while_down ... ok
+test iroh_liveness::tests::cfg_reads_the_environment_shapes ... ok
+test iroh_liveness::tests::dial_hints_pair_each_family_with_its_own_reported_port ... ok
+test iroh_liveness::tests::discovery_document_round_trips_and_refuses_junk ... ok
+test iroh_liveness::tests::http_get_reads_a_chunked_answer_and_reports_other_statuses ... ok
+test iroh_liveness::tests::split_response_handles_length_and_eof_bodies ... ok
+test iroh_face::tests::exec_local_keeps_big_and_non_utf8_output_whole ... ok
+test iroh_face::tests::exec_roundtrip_over_loopback ... ok
+test loadwatch::tests::linux_remote_one_shot_emits_a_load_line_shape ... ok
+test loadwatch::tests::load_line_parser_matches_both_sampler_dialects ... ok
+test loadwatch::tests::overrides_apply_only_when_present ... ok
+test presence::tests::classify_seat_without_transcript_is_gone ... ok
+test presence::tests::death_hook_carries_seat_placeholder_and_kind ... ok
+test presence::tests::pane_death_missing_session_is_none ... ok
+test presence::tests::todo_counts_missing_seat_is_zero ... ok
+test pyhost::tests::python_runs_and_hooks_fire ... ok
+test pyhost::tests::seat_list_round_trips ... ok
+test iroh_face::tests::unknown_peer_is_refused_without_running ... ok
+test loadwatch::tests::dispatch_gates_shape_matches_the_ladder ... ok
+test iroh_face::tests::exec_deadline_kills_the_child ... ok
+test iroh_liveness::tests::a_flagship_that_demands_more_reports_behind ... ok
+test review_check::tests::chain::default_branch_reads_origin_head_then_falls_back ... ok
+test review_check::tests::chain::green_chain_passes_end_to_end ... ok
+test review_check::tests::chain::on_disk_book_without_snapshot_is_never_auto_passed ... ok
+test iroh_liveness::tests::tick_reaches_a_pinned_flagship_and_echoes_liveness ... ok
+test review_check::tests::chain::offline_mode_passes_on_the_tracking_ref_and_defers_without_it ... ok
+test review_check::tests::chain::only_filter_leaves_other_rows_alone ... ok
+test review_check::tests::chain::missing_or_non_image_screenshot_bounces ... ok
+test review_check::tests::chain::queue_brief_is_the_trusted_task_text_and_a_pass_closes_the_job ... ok
+test review_check::tests::chain::red_verify_bounces_with_the_failing_command ... ok
+test review_check::tests::chain::seat_without_a_local_checkout_is_skipped ... ok
+test gateway::tests::ship_face_cuts_inflight_connections_when_the_flagship_moved ... ok
+test review_check::tests::chain::scratch_ledger_env_reaches_the_commands ... ok
+test gateway::tests::ship_face_reprobes_at_once_when_the_flagship_changed_port ... ok
+test review_check::tests::image_signatures_and_quotes ... ok
+test review_check::tests::lock_admits_one_checker_and_takes_over_a_stale_one ... ok
+test review_check::tests::log_stream_cuts_huge_output_on_char_boundaries ... ok
+test review_check::tests::log_write_failure_is_recorded_not_swallowed ... ok
+test route_state::tests::a_flip_inside_the_window_is_held ... ok
+test route_state::tests::a_flip_lands_after_the_window ... ok
+test route_state::tests::a_forced_channel_lands_immediately ... ok
+test route_state::tests::a_fresh_iroh_stamp_counts_as_reachable ... ok
+test review_check::tests::chain::task_file_is_read_as_it_was_at_dispatch_not_as_edited_after ... ok
+test route_state::tests::cold_start_records_the_fact_choice ... ok
+test review_check::tests::chain::unpushed_head_bounces_only_after_asking_the_remote ... ok
+test route_state::tests::local_and_down_never_write_or_drop ... ok
+test route_state::tests::missing_or_damaged_file_is_a_cold_start ... ok
+test route_state::tests::save_round_trips_and_leaves_no_tmp_behind ... ok
+test review_check::tests::chain::unreachable_remote_defers_instead_of_bouncing ... ok
+test route_state::tests::a_quiet_host_is_seen_through_its_pinned_endpoint_stamp ... ok
+test scheduler::pyjob_tests::py_job_runs_embedded ... ok
+test scheduler::tests::cron_fixed_daily ... ok
+test scheduler::tests::cron_star_every_minute ... ok
+test scheduler::tests::cron_step_every_5_minutes ... ok
+test scheduler::tests::debug_step5_at_minute5 ... ok
+test scheduler::tests::field_validation ... ok
+test scheduler::tests::interval_respects_last_run ... ok
+test scheduler::tests::parses_cron_and_interval ... ok
+test seatfeed::tests::a_busy_pane_stands_down_without_touching_the_ledger ... ok
+test seatfeed::tests::a_failed_delivery_closes_the_attempt_as_launch_failed ... ok
+test review_check::tests::chain::user_verify_is_never_passed_by_the_script ... ok
+test seatfeed::tests::queue_work_check_reads_the_real_table_shape ... ok
+test seatfeed::tests::a_fed_order_leaves_the_attempt_row_and_the_seat_feed_trail ... ok
+test seatfeed::tests::the_gates_fire_in_order_and_stay_honest ... ok
+test review_check::tests::chain::unknown_or_malformed_head_bounces_before_anything_runs ... ok
+test route_state::tests::decide_remembers_across_calls_like_across_restarts ... ok
+test seatstream::tests::a_codex_resume_turn_uses_the_resume_subcommand ... ok
+test seatstream::tests::attach_without_a_channel_is_an_honest_no ... ok
+test seatstream::tests::agent_kind_reads_the_channel_file ... ok
+test seatstream::tests::a_codex_seat_streams_the_codex_contract ... ok
+test seatstream::tests::busy_is_running_phase_with_a_live_pid_only ... ok
+test route_state::tests::table_rewrites_the_state_only_when_a_decision_lands ... ok
+test seatstream::tests::feed_to_a_busy_seat_lands_in_the_inbox_append_only ... ok
+test seatstream::tests::a_crashed_turn_reports_exit_code_without_result_facts ... ok
+test seatstream::tests::feed_points_at_the_first_open_p0p1_and_leaves_the_seat_feed_row ... ok
+test seatstream::tests::missing_claude_is_a_failed_turn_with_dead_state ... ok
+test seatstream::tests::feed_without_a_p0p1_candidate_keeps_the_generic_order ... ok
+test seatstream::tests::sse_increment_reads_only_complete_new_lines ... ok
+test seatstream::tests::feed_to_a_busy_seat_records_the_dispatch_row ... ok
+test seatstream::tests::sse_increment_rereads_after_truncation ... ok
+test seatstream::tests::state_round_trips_through_the_channel_dir ... ok
+test seatstream::tests::tail_file_keeps_the_last_lines_only ... ok
+test route_state::tests::table_answers_per_host_like_decide ... ok
+test seatstream::tests::stream_presence_distinguishes_queue_live_turn_and_idle ... ok
+test seatstream::tests::turn_md_wins_over_inbox_and_both_are_consumed_once ... ok
+test seatstream::tests::one_turn_streams_into_both_files_and_reports_the_stop_event ... ok
+test selfupdate::tests::cargo_fleetd_artifact_selects_the_binary_under_a_custom_target_dir ... ok
+test seatstream::tests::the_stop_event_stamps_the_channel_attempt ... ok
+test seatstream::tests::the_runner_reports_its_attempt_on_the_real_path ... ok
+test selfupdate::tests::guard_allows_idle_or_absent_face ... ok
+test selfupdate::tests::guarded_rollback_only_rolls_back_after_the_backup ... ok
+test selfupdate::tests::hash_after_plus_g_reads_the_short_hash ... ok
+test selfupdate::tests::on_disk_path_drops_the_deleted_marker_of_a_replaced_image ... ok
+test selfupdate::tests::http_load_ok_reads_a_200_and_refuses_a_dead_port ... ok
+test seatstream::tests::second_turn_resumes_the_recorded_session ... ok
+test selfupdate::tests::remote_restart_prefers_the_unit_and_never_fails_on_pkill ... ok
+test seatstream::tests::run_turns_loops_inbox_and_persists_session_id_for_resume ... ok
+test selfupdate::tests::remote_swap_script_probes_after_the_rename_and_never_aborts_on_the_bak ... ok
+test selfupdate::tests::restart_health_requires_expected_build_and_writable_schema ... ok
+test selfupdate::tests::release_publish_updates_only_the_stable_binary ... ok
+test selfupdate::tests::repo_of_reads_the_cargo_layout_three_levels_up ... ok
+test selfupdate::tests::short_sha_keeps_seven_hex_chars_and_reads_anything_else_as_unknown ... ok
+test selfupdate::tests::swap_line_names_pushed_and_both_remote_versions ... ok
+test selfupdate::tests::sums_find_picks_the_asset_line_and_refuses_junk ... ok
+test selfupdate::tests::shape_follows_the_config_os_and_keeps_the_legacy_imac_name ... ok
+test selfupdate::tests::swap_versions_keeps_unknown_when_a_probe_did_not_answer ... ok
+test selfupdate::tests::swap_versions_reads_the_linux_swap_output ... ok
+test selfupdate::tests::tick_plan_reports_defers_or_updates ... ok
+test selfupdate::tests::update_hosts_cover_the_fleet ... ok
+test selfupdate::tests::bak_probe_runs_the_backup_with_its_env_and_never_aborts ... ok
+test selfupdate::tests::update_hosts_prefer_the_config_and_fall_back_to_the_builtin_list ... ok
+test selfupdate::tests::version_string_carries_hash_suffix ... ok
+test selfupdate::tests::windows_swap_script_probes_only_the_version_face ... ok
+test selfupdate::tests::tree_dirty_in_reads_a_checkout_and_calls_unknown_dirty ... ok
+test review_check::tests::chain::without_a_verify_block_the_dispatch_is_left_for_a_reviewer ... ok
+test sources::tests::ci_parse_and_priority_rules ... ok
+test sources::tests::branch_failure_gets_priority_three ... ok
+test sources::tests::remote_urls_normalize_to_github_slugs ... ok
+test sources::tests::arm_only_repos_with_ci_workflows_and_debounces ... ok
+test sources::tests::ci_failure_enqueues_via_shared_path_with_job_dedup ... ok
+test sources::tests::probe_maps_sync_ci_errors_to_outcomes ... ok
+test sources::tests::security_maps_confidence_and_rejects_unknown_fields ... ok
+test selfupdate::tests::drain_flag_sets_reads_and_clears_through_the_ledger ... ok
+test sources::tests::todo_recheck_rejects_checked_blocked_or_gone_lines ... ok
+test sources::tests::still_running_drops_after_three_looks ... ok
+test svcwatch::tests::registered_services_cover_the_gateway_stack ... ok
+test svcwatch::tests::state_file_round_trips_and_tolerates_garbage ... ok
+test svcwatch::tests::transition_words_match_the_infra_rules ... ok
+test transcript::tests::append_during_tail_replay_is_resumed_without_duplicates ... ok
+test transcript::tests::rewritten_or_invalid_cursor_reports_gap ... ok
+test watch::tests::announcement_leads_the_reclaim_horizons ... ok
+test sources::tests::success_resolves_inflight_ci_failures ... ok
+test sources::tests::sweep_consumes_due_rows_per_outcome ... ok
+test headless::tests::launch_local_starts_the_agent_with_the_spec_argv ... ok
+test sources::tests::todo_gate_lines_reaching_a_claim_lands_skipped_when_stale ... ok
+test sources::tests::todo_submit_dedupes_on_line_hash_and_inlines_body ... ok
+test watch::tests::declared_but_missing_evidence_blocks_once ... ok
+test watch::tests::evidence_present_adversarial_goes_to_review_not_done ... ok
+test selfupdate::tests::wait_drained_on_returns_on_zero_and_times_out_on_a_stuck_count ... ok
+test watch::tests::evidence_present_self_check_auto_dones_and_deregisters ... ok
+test webhook::tests::bad_signature_answers_401 ... ok
+test webhook::tests::correct_signature_verifies ... ok
+test webhook::tests::disabled_face_answers_503_without_parsing ... ok
+test watch::tests::inactive_job_tears_down_watchdog ... ok
+test webhook::tests::hook_creation_ping_answers_200_without_queue_touch ... ok
+test webhook::tests::intake_errors_map_rate_limit_to_429 ... ok
+test watch::tests::stale_heartbeat_announces_dead_once ... ok
+test watch::tests::unobservable_repo_never_stalls ... ok
+test webhook::tests::missing_or_malformed_header_rejected ... ok
+test webhook::tests::non_workflow_events_parse_to_none ... ok
+test webhook::tests::parse_extracts_enqueue_fields ... ok
+test webhook::tests::tampered_payload_rejected ... ok
+test webhook::tests::wrong_secret_rejected ... ok
+test watch::tests::task_text_evidence_auto_dones_without_row_field ... ok
+test watch::tests::user_verify_never_auto_dones ... ok
+test watch::tests::no_progress_three_checks_stalls_then_recovers ... ok
+test iroh_face::tests::exec_remote_keeps_the_endpoint_alive_through_the_stream ... ok
+test webhook::tests::intake_requires_local_checkout ... ok
+test webhook::tests::intake_routes_payload_slug_to_flat_workspace ... ok
+test webhook::tests::foreign_repo_answers_403_even_when_signed ... ok
+test review_check::tests::chain::slow_command_is_a_timeout_not_a_hang ... ok
+test gateway::tests::ship_face_cuts_inflight_connections_when_the_flagship_is_killed ... ok
+test gateway::tests::ship_face_follows_the_flagship_down_and_back ... ok
+test iroh_face::tests::exec_remote_gives_up_on_a_peer_that_stalls_mid_result ... ok
+test iroh_face::tests::exec_roundtrip_carries_streams_past_the_frame_cap_whole ... ok
+test selfupdate::tests::origin_head_runs_git_in_the_checkout_not_in_the_cwd ... ok
+
+test result: ok. 230 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.04s
+
+     Running unittests src/lib.rs (target/debug/build/service/d4048faa2b44ab95/out/service-d4048faa2b44ab95)
+
+running 3 tests
+test service::tests::launchd_plist_keeps_alive ... ok
+test service::tests::windows_registers_real_scm_service_plus_tray_task ... ok
+test service::tests::systemd_unit_has_restart_and_enable_target ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/store/01640d79bd816bdb/out/store-01640d79bd816bdb)
+
+running 158 tests
+test dispatch_io::tests::tmux_routes_through ... ok
+test dispatch_io::tests::stream_executor_refuses_the_auto_nudge_face_with_direction ... ok
+test dispatch_io::tests::unimplemented_environments_fail_with_explicit_error ... ok
+test dispatch_io::tests::unknown_executor_names_are_rejected ... ok
+test kb::tests::init_never_overwrites_an_existing_kb ... ok
+test kb::tests::read_is_none_when_kb_absent_and_search_is_quiet ... ok
+test kb::tests::init_seeds_five_mandatory_sections_from_readme ... ok
+test kb::tests::lesson_and_decision_append_and_search_finds_them ... ok
+test ledger::migration_tests::failed_migration_rolls_back_version_and_ddl ... ok
+test ledger::migration_tests::legacy_metaless_db_migrates_without_duplicate_column_errors ... ok
+test ledger::tests::a_gate_bounce_marks_the_note_but_keeps_the_work ... ok
+test ledger::migration_tests::legacy_baseline_db_gains_missing_columns_and_backfills ... ok
+test ledger::migration_tests::history_records_every_migration ... ok
+test iroh::tests::legacy_unpinned_rows_are_not_trust ... ok
+test ledger::migration_tests::downgrade_is_refused ... ok
+test iroh::tests::pin_get_list_roundtrip ... ok
+test ledger::tests::advanced_clean_is_completed ... ok
+test iroh::tests::a_claim_note_is_found_by_text_and_window ... ok
+test ledger::tests::advanced_dirty_is_partial ... ok
+test iroh::tests::gate_and_host_lookup_by_endpoint_id ... ok
+test ledger::tests::case_sensitive_head_compare ... ok
+test iroh::tests::heartbeat_only_refreshes_an_exact_pinned_match ... ok
+test ledger::migration_tests::migrate_is_idempotent ... ok
+test iroh::tests::incompatible_marks_set_read_and_clear ... ok
+test ledger::tests::a_replayed_stop_closes_exactly_once ... ok
+test ledger::migration_tests::fresh_db_reaches_latest_version ... ok
+test ledger::tests::a_late_stop_for_a_closed_attempt_closes_nothing ... ok
+test iroh::tests::pin_never_claims_a_sighting_and_mark_seen_reports_the_previous_stamp ... ok
+test ledger::tests::a_gate_pass_without_a_queue_tag_touches_no_queue_row ... ok
+test ledger::tests::a_stamped_stop_closes_its_own_attempt_row ... ok
+test ledger::tests::completed_adversarial_enters_review_with_pending_event ... ok
+test ledger::tests::a_gate_pass_closes_the_queue_job_with_the_evidence ... ok
+test ledger::tests::completed_self_check_lands_done_without_review ... ok
+test ledger::tests::completed_user_verify_enters_review_and_flags_it ... ok
+test ledger::tests::bounced_dispatch_reclassifies_on_next_verdict ... ok
+test ledger::tests::dashboard_lists_newest_first_and_capped ... ok
+test ledger::tests::executor_defaults_to_tmux_for_unregistered_seats ... ok
+test ledger::tests::ingest_without_dispatch_is_untracked_but_recorded ... ok
+test ledger::tests::ingest_completes_inflight ... ok
+test ledger::tests::memory_delete_reports_whether_row_existed ... ok
+test ledger::tests::no_baseline_is_untracked ... ok
+test ledger::tests::memory_list_filters_by_seat_and_tag ... ok
+test ledger::tests::capture_seat_head_prefers_the_registered_cwd_then_the_convention ... ok
+test ledger::tests::memory_put_get_roundtrip ... ok
+test ledger::tests::memory_put_upsert_overwrites_and_keeps_created_at ... ok
+test ledger::tests::memory_seat_counts_aggregate_per_seat ... ok
+test ledger::tests::memory_list_orders_by_updated_desc_and_limits ... ok
+test ledger::tests::pane_died_event_is_observational ... ok
+test ledger::tests::observational_event_does_not_close_dispatch ... ok
+test ledger::tests::missing_snapshot_keeps_review_with_an_explicit_note ... ok
+test ledger::tests::presence_upsert_and_filter_roundtrip ... ok
+test ledger::tests::progress_counts_by_outcome ... ok
+test ledger::tests::review_faces_reject_non_review_states ... ok
+test ledger::tests::review_fail_bounces_reopens_and_records_reason ... ok
+test ledger::tests::review_fail_twice_escalates_to_orchestrator ... ok
+test ledger::tests::review_pass_without_evidence_is_refused ... ok
+test ledger::tests::review_list_and_counts_surface_the_backlog ... ok
+test ledger::tests::review_pass_records_evidence_and_done ... ok
+test ledger::tests::set_executor_rejects_unknown_environment_names ... ok
+test ledger::tests::unchanged_clean_is_no_progress ... ok
+test ledger::tests::unchanged_dirty_is_stalled ... ok
+test loadsample::tests::gate_config_defaults_flow_through_decide ... ok
+test ledger::tests::review_stale_alerts_fire_once_per_dispatch ... ok
+test ledger::tests::set_executor_roundtrip_creates_and_updates_rows ... ok
+test ledger::tests::stale_fail_after_pass_is_refused_without_events ... ok
+test notify::tests::body_falls_back_to_epoch_when_ts_is_out_of_range ... ok
+test notify::tests::body_names_the_host_and_wall_clock ... ok
+test ledger::tests::stale_pass_after_fail_is_refused_and_keeps_the_bounce ... ok
+test notify::tests::push_args_carry_title_body_and_url ... ok
+test ledger::tests::verify_only_tag_is_inline_task_text_and_stays_adversarial ... ok
+test ledger::tests::stop_closes_the_newest_row_when_two_inflight_share_one_second ... ok
+test ledger::tests::migration_v13_marks_heartbeat_written_rows_unpinned ... ok
+test ledger::tests::stop_classifies_from_the_dispatch_time_snapshot_not_the_live_file ... ok
+test ledger::tests::migration_v9_adds_payload_columns ... ok
+test ledger::tests::dispatch_payload_columns_carry_declared_trio_and_null_for_legacy ... ok
+test ledger::tests::migration_v10_adds_queue_requires_column ... ok
+test ledger::tests::migration_v17_deletes_machine_rows_keeps_real_seats ... ok
+test loadsample::tests::record_keeps_latest_gate_and_recent_window ... ok
+test loadsample::tests::retention_purges_old_raw_and_rollup_stays ... ok
+test oplog::tests::db_row_stays_tiny_for_huge_output ... ok
+test loadsample::tests::table_face_reads_latest_per_host ... ok
+test oplog::tests::list_filters_by_host_and_kind ... ok
+test oplog::tests::read_log_missing_is_none_not_error ... ok
+test queue::tests::concurrent_claim_takes_each_job_exactly_once ... ok
+test queue::tests::evidence_reference_shapes ... ok
+test queue::tests::aging_moves_a_two_hour_waited_pri4_ahead_of_fresh_pri3 ... ok
+test queue::tests::dead_seat_requeues_only_locally_hosted_sessions ... ok
+test queue::tests::claim_prefers_the_seat_repo_and_never_takes_foreign_jobs ... ok
+test queue::tests::dead_seat_sweeps_delivered_rows_and_dead_letters_at_cap ... ok
+test queue::tests::claim_exclusion_reaches_candidates_behind_a_blocked_head ... ok
+test queue::tests::archive_moves_terminal_rows_and_stats_sums_both_tables ... ok
+test queue::tests::claim_window_ranks_the_full_backlog_by_effective_priority ... ok
+test queue::tests::done_requires_evidence_and_owner ... ok
+test oplog::tests::record_then_list_roundtrip ... ok
+test queue::tests::legacy_review_without_stamp_falls_back_to_claim_age ... ok
+test queue::tests::legacy_row_without_brief_falls_back_to_the_file ... ok
+test queue::tests::preempt_kill_fails_the_victim_once ... ok
+test queue::tests::heartbeat_keeps_claim_alive ... ok
+test queue::tests::evidence_that_resolves_to_nothing_cannot_close_a_job ... ok
+test queue::tests::list_filters_by_status ... ok
+test queue::tests::fail_only_by_owner_or_dispatcher ... ok
+test queue::tests::evidence_deleted_after_done_cannot_pass_review ... ok
+test queue::tests::preempt_release_requeues_for_resume_and_is_a_noop_when_settled ... ok
+test queue::tests::preempt_release_dead_letters_at_the_attempt_cap ... ok
+test oplog::tests::unparseable_note_degrades_without_panicking ... ok
+test queue::tests::release_waiting_keeps_the_job_queued_without_attempt_penalty ... ok
+test queue::tests::running_and_active_counts_track_slots ... ok
+test queue::tests::reclaim_layers_compose_without_double_processing ... ok
+test queue::tests::review_verdicts_are_single_winner ... ok
+test queue::tests::seat_fail_cannot_kill_a_parked_review ... ok
+test queue::tests::review_fail_rejects_a_done_attempt ... ok
+test queue::tests::reclaim_returns_stale_claim_then_dead_letters ... ok
+test queue::tests::review_is_parked_and_excluded_from_active_count ... ok
+test queue::tests::review_blocks_dedup_until_a_verdict_lands ... ok
+test queue::tests::requeue_after_dispatch_failure_dead_letters_at_cap ... ok
+test queue::tests::self_check_task_lands_done_directly ... ok
+test queue::tests::submit_parses_requires_header_into_the_row ... ok
+test queue::tests::submit_always_succeeds_and_clamps_priority ... ok
+test queue::tests::skipped_is_terminal_and_excluded_from_active_counts ... ok
+test queue::tests::stale_done_after_reclaim_is_a_conflict ... ok
+test queue::tests::stale_review_dead_letters_at_attempt_cap ... ok
+test queue::tests::stale_review_pass_after_reclaim_is_a_conflict ... ok
+test queue::tests::stale_review_requeues_with_attempt_plus_one ... ok
+test queue::tests::submit_inlines_the_body_and_dedup_collapses_in_flight ... ok
+test resources::tests::claim_missing_device_fails ... ok
+test resources::tests::claim_only_when_online_and_free ... ok
+test resources::tests::kind_roundtrip ... ok
+test resources::tests::query_by_caps_needs_full_coverage ... ok
+test resources::tests::register_upserts_caps_without_touching_occupancy ... ok
+test resources::tests::release_is_idempotent ... ok
+test resources::tests::set_caps_updates_only_that_cell ... ok
+test resources::tests::summarize_renders_one_line_facts ... ok
+test resources::tests::upsert_and_query ... ok
+test resources::tests::upsert_overwrites_detail ... ok
+test seatqueue::tests::fresh_heartbeat_and_settled_global_are_left_alone ... ok
+test seatqueue::tests::heartbeat_touches_only_active_rows_of_that_seat ... ok
+test seatqueue::tests::old_settled_rows_are_swept ... ok
+test seatqueue::tests::pull_then_progress_then_done ... ok
+test queue_snapshot::tests::interrupted_dump_leaves_previous_snapshot_complete ... ok
+test seatqueue::tests::short_eta_reclaims_on_its_own_tighter_horizon ... ok
+test toolenv::tests::detail_may_contain_pipes ... ok
+test toolenv::tests::parses_pipe_rows_and_skips_noise ... ok
+test seatqueue::tests::stale_heartbeat_requeues_global_and_expires_local ... ok
+test watch::tests::ensure_is_idempotent_and_preserves_counters ... ok
+test watch::tests::get_missing_is_none_and_delete_cleans ... ok
+test queue_snapshot::tests::snapshot_tick_gates_on_time_and_writes ... ok
+test watch::tests::observe_head_resets_stall_and_state ... ok
+test ledger::migration_tests::newer_schema_opens_read_only_and_writes_fail ... ok
+test queue_snapshot::tests::shallow_recovery_rolls_back_when_refill_fails ... ok
+test queue_snapshot::tests::wrong_ledger_snapshot_is_rejected_before_recovery ... ok
+test queue_snapshot::tests::migration_repairs_a_ledger_restored_before_the_snapshot_schema_fix ... ok
+test queue_snapshot::tests::legacy_snapshot_requires_explicit_trust_and_accepts_missing_review_stamp ... ok
+test queue::tests::concurrent_submit_with_same_dedup_key_lands_one_row ... ok
+test queue_snapshot::tests::committed_changes_from_separate_connections_trigger_a_snapshot ... ok
+test queue_snapshot::tests::snapshot_roundtrips_rows_and_inline_briefs ... ok
+test queue_snapshot::tests::deep_corruption_renames_aside_and_rebuilds ... ok
+test queue_snapshot::tests::corrupt_main_recovers_from_snapshot ... ok
+test queue_snapshot::tests::review_stamp_survives_both_recovery_paths ... ok
+
+test result: ok. 158 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.43s
+
+     Running unittests src/main.rs (target/debug/build/toolenv/80d48727c2ac2884/out/fleetd_toolenv-80d48727c2ac2884)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/tray/ebaf22e2d38f0025/out/fleetd_tray_lib-ebaf22e2d38f0025)
+
+running 15 tests
+test board::tests::board_lines_garbage_reads_as_disconnected ... ok
+test board::tests::attach_command_local_remote_and_refuses_unsafe_names ... ok
+test board::tests::board_lines_marks_an_incompatible_host ... ok
+test board::tests::board_url_bare_root_no_params ... ok
+test board::tests::board_lines_stall_marker_and_empty_hosts ... ok
+test board::tests::board_lines_renders_all_sections ... ok
+test board::tests::flagship_comes_from_env_then_conf_then_loopback ... ok
+test board::tests::dashboard_conf_override_parses_and_rejects_junk ... ok
+test board::tests::seat_label_marks_level_stuck_idle_and_task ... ok
+test board::tests::seat_detail_lines_carry_task_brief_evidence_and_capture ... ok
+test menu::tests::board_row_is_the_flagship_board ... ok
+test menu::tests::menu_is_status_board_quit_only ... ok
+test board::tests::seat_views_parse_worst_first_and_carry_tasks ... ok
+test menu::tests::menu_rows_for_extends_the_base_plan_with_seat_pairs ... ok
+test menu::tests::menu_rows_for_truncates_at_the_cap_with_a_note ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/tray/24eb98ef5759a804/out/tray-24eb98ef5759a804)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/vault/abff5c6ecd0d17e0/out/vault-abff5c6ecd0d17e0)
+
+running 14 tests
+test persona::tests::socket_from_env_prefers_the_override ... ok
+test http::tests::parse_reads_status_plain_and_chunked_bodies ... ok
+test file::tests::reads_identity_item_field_and_trims_the_newline ... ok
+test file::tests::missing_empty_and_world_readable_files_are_refused ... ok
+test tests::the_backend_is_chosen_by_name_and_typos_are_errors ... ok
+test persona::tests::resolves_through_the_two_calls_with_the_bearer_token ... ok
+test persona::tests::typed_errors_for_refused_locked_missing_and_garbage ... ok
+test seal::tests::keyfile_persists_is_hex_and_is_0600 ... ok
+test seal::tests::pubkey_hex_is_64_lowercase_chars ... ok
+test sync::tests::applied_items_are_readable_by_the_file_backend_at_0600 ... ok
+test seal::tests::wrong_key_and_tampered_ciphertext_never_open ... ok
+test seal::tests::seal_open_round_trips_and_ephemeral_keys_differ ... ok
+test sync::tests::reapply_overwrites_in_place ... ok
+test sync::tests::failures_name_the_stage_and_never_the_value ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+
+   Doc-tests agent
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests fleetd_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests mcp
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests pkgmgr
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests probe
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests register
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests relay
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests report
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests scheduler
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests service
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests store
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests fleetd_tray_lib
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests vault
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

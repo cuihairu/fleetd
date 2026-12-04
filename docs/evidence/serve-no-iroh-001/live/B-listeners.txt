@@ -1,0 +1,4 @@
+-- ss -ltnp (serve pid 764773) --
+LISTEN 0      128                            127.0.0.1:3799       0.0.0.0:*    users:(("fleetd",pid=764773,fd=4))        
+-- ss -lunp (serve pid 764773) --
+(no UDP listeners owned by serve)

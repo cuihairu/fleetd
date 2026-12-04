@@ -1,0 +1,18 @@
+fleetd serve: fleet config not loaded (config not found: tried /tmp/seriveno/flag-A/.fleetd/fleet.toml, /tmp/seriveno/flag-A/.hermes/fleet.toml)
+fleetd serve: agent disabled on this box (pure control plane; dispatch skips its own host entry)
+job saved: queue-snapshot (every 1m)
+job saved: queue-archive (every 60m)
+job saved: load-sample (every 1m)
+fleetd: tmux death-awareness installed (remain-on-exit, pane-died hooks)
+fleetd iroh face: 0 pinned peer(s) from config/env
+fleetd gateway: forward face upstream 127.0.0.1:8081 cap 16 stream(s)
+job queue-snapshot: exit=0
+job queue-archive: exit=0
+fleetd iroh face: listening as b3cc463871de5ca143c96786ffbfc348bde64022fd2c53b2458a4d37dc787bb6 bound=[0.0.0.0:55731, [::]:44856]
+fleetd iroh liveness: no FLEETD_FLAGSHIP_URL, ship-side loop idle
+fleetd gateway: no FLEETD_FLAGSHIP_URL, ship face idle
+fleetd event endpoint: http://127.0.0.1:3799/v1/events
+fleetd flagship socket: "/tmp/seriveno/flag-A/.fleetd/flagship.sock" (local tray face)
+presence: reconciled 1 seat(s)
+job load-sample: exit=0
+scheduler: ran 3 job(s)

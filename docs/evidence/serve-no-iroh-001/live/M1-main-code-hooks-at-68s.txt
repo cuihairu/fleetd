@@ -1,0 +1,2 @@
+session-closed[0] run-shell "SOCK=\"/tmp/seriveno/flag-M1-main-code/.fleetd/flagship.sock\"; if [ -S \"\$SOCK\" ]; then curl -sf --max-time 3 --unix-socket \"\$SOCK\" -X POST http://localhost/v1/events -d \"{\\\"seat\\\":\\\"#{session_name}\\\",\\\"kind\\\":\\\"pane_died\\\",\\\"open\\\":0,\\\"blocked\\\":0,\\\"dirty\\\":0}\"; else curl -sf --max-time 3 -X POST http://127.0.0.1:3799/v1/events -d \"{\\\"seat\\\":\\\"#{session_name}\\\",\\\"kind\\\":\\\"pane_died\\\",\\\"open\\\":0,\\\"blocked\\\":0,\\\"dirty\\\":0}\"; fi"
+remain-on-exit: on

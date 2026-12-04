@@ -1,0 +1,1 @@
+scratch tmux server for isolation (start: /usr/bin/tmux -S /tmp/seriveno/scratch.sock new-session -d -s scratchsrv)

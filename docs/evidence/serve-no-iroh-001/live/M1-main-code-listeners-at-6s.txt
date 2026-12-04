@@ -1,0 +1,5 @@
+-- ss -ltnp (serve pid 746337) --
+LISTEN 0      128                            127.0.0.1:3799       0.0.0.0:*    users:(("fleetd-main",pid=746337,fd=3))   
+-- ss -lunp (serve pid 746337) --
+UNCONN 0      0                                0.0.0.0:59069      0.0.0.0:*    users:(("fleetd-main",pid=746337,fd=4)) 
+UNCONN 0      0                                   [::]:42886         [::]:*    users:(("fleetd-main",pid=746337,fd=15))
