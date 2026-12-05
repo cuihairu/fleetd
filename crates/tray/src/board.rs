@@ -50,6 +50,14 @@ fn read_dashboard_conf() -> (Option<String>, Option<u16>) {
         .unwrap_or((None, None))
 }
 
+/// The `flagship=` line of dashboard.conf, for faces that resolve the
+/// flagship address themselves (the stream plane's base URL — same file,
+/// same precedence: env wins, conf is the file-based fallback a schtask
+/// deployment can set without env plumbing).
+pub fn dashboard_conf_flagship() -> Option<String> {
+    read_dashboard_conf().0
+}
+
 /// The one board URL the tray opens (TRAY-MENU-DEDUP, 2026-12-01 user order
 /// "duplicate panels"): the flagship's bare root, no URL parameters (2026-11-30
 /// ruling — serve knows the local host's own identity; picking one machine

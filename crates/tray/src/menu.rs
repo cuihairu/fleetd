@@ -25,6 +25,12 @@ pub enum MenuRow {
     /// Board (Chinese label, "open board"): opens the flagship's web board
     /// in the default browser. Was two rows (local / global) before TRAY-MENU-DEDUP.
     Board,
+    /// Seat stream view (FLEET-REMOTE-VIEW-001 face 2, 2026-12-05 task
+    /// order): opens the native panel on the fleet's seat lines with live
+    /// SSE transcript tails under the busy seats — content the web board
+    /// does not carry (TRAY-MENU-DEDUP retired a panel that only duplicated
+    /// the board's rows; this view is the stream, not a copy).
+    SeatStream,
     /// Quit (Chinese label, "exit fleetd").
     Quit,
     /// The seats popup (TRAY-HEALTH-001): one nested submenu per seat, one per
@@ -50,6 +56,7 @@ impl MenuRow {
             MenuRow::Status => "",
             MenuRow::Separator => "",
             MenuRow::Board => "打开看板 (flagship)",
+            MenuRow::SeatStream => "席位流 (实时)",
             MenuRow::Quit => "退出 fleetd",
             MenuRow::Seats => "席位",
             MenuRow::SeatDetail(_) => "查看详情",
@@ -59,10 +66,10 @@ impl MenuRow {
     }
 }
 
-/// The whole menu, top to bottom: status | — | board | — | quit.
+/// The whole menu, top to bottom: status | — | seat stream | — | board | — | quit.
 pub fn menu_rows() -> Vec<MenuRow> {
     use MenuRow::*;
-    vec![Status, Separator, Board, Separator, Quit]
+    vec![Status, Separator, SeatStream, Separator, Board, Separator, Quit]
 }
 
 /// The menu when the flagship answers `health` with seats (TRAY-HEALTH-001):
@@ -97,14 +104,17 @@ mod tests {
     use crate::board::{board_url, resolve_flagship};
 
     #[test]
-    fn menu_is_status_board_quit_only() {
-        // TRAY-MENU-DEDUP: the exact shape, top to bottom. No native panel
-        // row and exactly one board row — the 12-01 complaint was three rows
-        // over the same data.
+    fn menu_is_status_stream_board_quit() {
+        // TRAY-MENU-DEDUP: one board row, no duplicate panels — the 12-01
+        // complaint was three rows over the same data. FLEET-REMOTE-VIEW-001
+        // face 2 (2026-12-05) adds exactly one row, the seat stream view:
+        // live SSE transcript lines, content the board does not carry.
         assert_eq!(
             menu_rows(),
             vec![
                 MenuRow::Status,
+                MenuRow::Separator,
+                MenuRow::SeatStream,
                 MenuRow::Separator,
                 MenuRow::Board,
                 MenuRow::Separator,
@@ -124,7 +134,10 @@ mod tests {
             .filter(|r| !r.label().is_empty())
             .map(|r| r.label())
             .collect();
-        assert_eq!(labeled, vec!["打开看板 (flagship)", "退出 fleetd"]);
+        assert_eq!(
+            labeled,
+            vec!["席位流 (实时)", "打开看板 (flagship)", "退出 fleetd"]
+        );
     }
 
     #[test]
@@ -175,6 +188,8 @@ mod tests {
             rows,
             vec![
                 MenuRow::Status,
+                MenuRow::Separator,
+                MenuRow::SeatStream,
                 MenuRow::Separator,
                 MenuRow::Board,
                 MenuRow::Separator,

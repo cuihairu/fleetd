@@ -17,11 +17,22 @@
 //! socket (`flagship.sock`) with a one-line command protocol — no TCP, no
 //! ports, no HTTP anywhere on this wire. The gear spins by live in-flight
 //! count; a dead flagship grays the gear and the tray recovers on its own
-//! when serve comes back. The native panel window drawn from the same socket
-//! is a hidden path since TRAY-MENU-DEDUP (2026-12-01): no menu row opens
-//! it, the code stays for a one-revert rollback. The menu itself is the pure
-//! plan in menu.rs: status | — | board (browser, flagship board) | — |
+//! when serve comes back. The menu itself is the pure plan in menu.rs:
+//! status | — | seat stream | — | board (browser, flagship board) | — |
 //! quit.
+//!
+//! Remote face (FLEET-REMOTE-VIEW-001 face 2, 2026-12-05 task order: a
+//! ship's tray must watch the fleet's seats live): when the local socket
+//! answers nothing — the tray runs on a machine that is not the flagship —
+//! the socket-first reads fall back to the flagship's open HTTP faces
+//! (`/v1/health`, the per-seat SSE transcript stream) via stream.rs, over
+//! the same flagship address the board row already resolves. The socket
+//! stays first so the flagship-box tray behaves exactly as before; the
+//! HTTP plane only ever fills a socket silence. The seat stream panel (the
+//! stream row) renders live transcript lines under the busy seats — the
+//! one view the web board does not carry, which is what keeps it in the
+//! menu beside the board row (TRAY-MENU-DEDUP retired only duplicate
+//! views).
 
 // Windows-only desktop face. serve is a pure service on every platform;
 // macOS/Linux desktop indicators are future UDS-socket faces (not "tray").
@@ -43,10 +54,11 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
     DestroyMenu, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW,
-    KillTimer, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetTimer, SetWindowTextW,
-    TrackPopupMenu, TranslateMessage, CS_HREDRAW, CS_VREDRAW, HICON, HMENU, ICONINFO, MF_DISABLED,
-    MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, TPM_BOTTOMALIGN, TPM_RIGHTBUTTON, WM_CLOSE, WM_COMMAND,
-    WM_DESTROY, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
+    KillTimer, PostMessageW, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetTimer,
+    SetWindowTextW, TrackPopupMenu, TranslateMessage, CS_HREDRAW, CS_VREDRAW, HICON, HMENU,
+    ICONINFO, MF_DISABLED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, TPM_BOTTOMALIGN,
+    TPM_RIGHTBUTTON, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_PAINT, WM_RBUTTONUP, WM_TIMER,
+    WNDCLASSEXW,
 };
 
 use crate::afunix;
@@ -103,6 +115,60 @@ const MENU_QUIT: usize = 102;
 /// 104 global board (flagship) — over the same data; one row is left and takes
 /// the 103 slot.
 const MENU_BOARD: usize = 103;
+/// Seat stream row (FLEET-REMOTE-VIEW-001 face 2): opens the native panel
+/// on the fleet's seat lines with live SSE transcript tails under the busy
+/// seats. The old 104 (the retired global board row) is long gone, so the
+/// slot is free.
+const MENU_STREAM: usize = 104;
+/// Posted by the panel's HTTP fetch worker (stream.rs) when fresh lines
+/// have landed in G_PANEL_LINES — the UI thread only invalidates, it never
+/// waits on the network.
+const WM_PANEL_DATA: u32 = WM_APP + 2;
+/// One HTTP panel fetch at a time: the panel timer fires every 5 s, a slow
+/// flagship must not pile up workers.
+static G_FETCH_INFLIGHT: AtomicBool = AtomicBool::new(false);
+/// Epoch second until which the local socket is known-silent: once a fetch
+/// answers None, further socket attempts pause for this long and go
+/// straight to the HTTP plane (a ship pays no repeated timeout on the UI
+/// thread; the flagship box rediscovers its socket within the window).
+static G_SOCKET_DOWN_UNTIL: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+const SOCKET_RETRY_SECS: i64 = 60;
+
+/// The socket fetch every local read goes through: honors the quiet window
+/// so a ship's tray (socket file present, serve long gone — the 2 s recv
+/// timeout case) does not stall the UI thread on every tick.
+fn socket_fetch(cmd: &str) -> Option<String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    if now < G_SOCKET_DOWN_UNTIL.load(Ordering::SeqCst) {
+        return None;
+    }
+    match afunix::fetch(cmd) {
+        Some(json) => {
+            G_SOCKET_DOWN_UNTIL.store(0, Ordering::SeqCst);
+            Some(json)
+        }
+        None => {
+            G_SOCKET_DOWN_UNTIL.store(now + SOCKET_RETRY_SECS, Ordering::SeqCst);
+            None
+        }
+    }
+}
+
+/// One tick's status line + busy count: the local socket answer first
+/// (version on the wire), else the flagship's HTTP health face (no version
+/// remotely — /v1/status stays loopback-only, so a ship counts from the
+/// health doc).
+fn tick_status() -> Option<(String, i64)> {
+    if let Some((version, busy)) = fetch_status() {
+        return Some((format!("fleetd {version} — {busy} 在飞"), busy));
+    }
+    let health = crate::stream::health_fetch()?;
+    let busy = crate::stream::busy_count(&health);
+    Some((format!("fleetd — {busy} 在飞 (远程)"), busy))
+}
 /// Seat rows (TRAY-HEALTH-001): each seat's submenu carries a detail row at
 /// `MENU_SEAT_BASE + i` and an attach row at `MENU_SEAT_ATTACH_BASE + i`,
 /// i < board::MAX_MENU_SEATS — both bands stay far below the 16-bit id cap.
@@ -134,8 +200,14 @@ static G_PANEL_HWND: AtomicIsize = AtomicIsize::new(0);
 
 /// Refresh the seat snapshot off the `health` answer. A dead flagship just
 /// empties the snapshot — the menu loses its seats block, it never fails.
+/// Socket first; a ship's tray (no local flagship) falls back to the
+/// flagship's open HTTP health face over the resolved board address.
 fn refresh_seats() {
-    let (views, self_host) = match afunix::fetch("health") {
+    let json = match socket_fetch("health") {
+        Some(json) => Some(json),
+        None => crate::stream::health_fetch(),
+    };
+    let (views, self_host) = match json {
         Some(json) => {
             let self_host = serde_json::from_str::<serde_json::Value>(&json)
                 .ok()
@@ -246,6 +318,14 @@ unsafe fn build_menu_with(seats: &[crate::board::SeatView]) -> HMENU {
                 AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
                 i += 1;
             }
+            // The seat stream panel: the fleet's seat lines with live SSE
+            // transcript tails under the busy seats — the one view the web
+            // board does not carry (FLEET-REMOTE-VIEW-001 face 2).
+            MenuRow::SeatStream => {
+                let wide = utf16(rows[i].label());
+                AppendMenuW(menu, MF_STRING, MENU_STREAM, wide.as_ptr());
+                i += 1;
+            }
             // The board in the browser, not the native panel — the web board
             // carries the dual views + host drilldown (DASH-3a).
             MenuRow::Board => {
@@ -278,7 +358,8 @@ unsafe fn build_menu() -> HMENU {
 fn panel_title(seat: Option<&str>) -> Vec<u16> {
     match seat {
         Some(name) => format!("fleetd 席位 {name}\0").encode_utf16().collect(),
-        None => "fleetd 面板\0".encode_utf16().collect(),
+        // The fleet view is the seat stream (FLEET-REMOTE-VIEW-001 face 2).
+        None => "fleetd 席位流\0".encode_utf16().collect(),
     }
 }
 
@@ -361,33 +442,120 @@ unsafe fn open_seat_detail(seat: &str) {
 }
 
 /// Pull the panel's answer off the socket (board, or one seat's detail) and
-/// queue a repaint. Runs on the UI thread (the socket answers in
-/// milliseconds locally; the 2 s recv timeout is the worst case while the
-/// flagship is down).
+/// queue a repaint. Socket reads run on the UI thread exactly as before
+/// (the socket answers in milliseconds locally; the 2 s recv timeout is the
+/// worst case while the flagship is down). When the socket is silent — a
+/// ship's tray — the HTTP plane composes the lines on a worker thread so
+/// the UI thread never waits on a network read; the worker posts
+/// WM_PANEL_DATA and the repaint happens then.
 unsafe fn refresh_panel(hwnd: HWND) {
     let seat = G_PANEL_SEAT.lock().ok().and_then(|s| s.clone());
     let lines = match seat.as_deref() {
-        None => match afunix::fetch("board") {
-            Some(json) => crate::board::board_lines(&json),
-            None => vec![
-                "flagship 未运行 — 5 秒后重试 flagship.sock".into(),
-                String::new(),
-                "（serve 起来后面板自动恢复，无需重开窗口）".into(),
-            ],
-        },
-        Some(name) => match afunix::fetch(&format!("seat {name}")) {
-            Some(json) => crate::board::seat_detail_lines(&json),
-            None => vec![
-                "flagship 未运行 — 5 秒后重试 flagship.sock".into(),
-                String::new(),
-                "（serve 起来后面板自动恢复，无需重开窗口）".into(),
-            ],
-        },
+        None => socket_fetch("board").map(|ref json| crate::board::board_lines(json)),
+        Some(name) => {
+            socket_fetch(&format!("seat {name}")).map(|ref json| crate::board::seat_detail_lines(json))
+        }
     };
+    if let Some(lines) = lines {
+        set_panel_lines(lines);
+        InvalidateRect(hwnd, std::ptr::null(), 1);
+        return;
+    }
+    spawn_panel_fetch(hwnd, seat);
+}
+
+fn set_panel_lines(lines: Vec<String>) {
     if let Ok(mut slot) = G_PANEL_LINES.lock() {
         *slot = lines;
     }
-    InvalidateRect(hwnd, std::ptr::null(), 1);
+}
+
+/// Compose the panel's lines over the flagship HTTP plane (stream.rs) and
+/// queue a repaint. One worker at a time; the panel timer just skips a
+/// round when one is already in flight. A panic in the compose path still
+/// clears the inflight flag — the panel must never wedge itself off.
+fn spawn_panel_fetch(hwnd: HWND, seat: Option<String>) {
+    if G_FETCH_INFLIGHT.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    // HWND is a raw pointer (not Send); the address travels as isize and is
+    // cast back on the worker thread — PostMessageW is cross-thread safe,
+    // and the window outlives the worker (it is destroyed only on WM_CLOSE,
+    // on the UI thread).
+    let hwnd_addr = hwnd as isize;
+    let spawned = std::thread::Builder::new()
+        .name("fleetd-tray-panel-fetch".into())
+        .spawn(move || {
+            let hwnd = hwnd_addr as HWND;
+            let lines = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                panel_fetch_lines(seat.as_deref())
+            }))
+            .unwrap_or_else(|_| {
+                vec![
+                    "远程旗舰数据读取失败 — 下个刷新周期自动重试".into(),
+                    String::new(),
+                    "（面板每 5 秒重试，无需重开窗口）".into(),
+                ]
+            });
+            set_panel_lines(lines);
+            unsafe {
+                PostMessageW(hwnd, WM_PANEL_DATA, 0, 0);
+            }
+            G_FETCH_INFLIGHT.store(false, Ordering::SeqCst);
+        })
+        .is_ok();
+    if !spawned {
+        G_FETCH_INFLIGHT.store(false, Ordering::SeqCst);
+    }
+}
+
+/// The HTTP-plane panel body: the fleet stream view (every seat's line,
+/// live transcript tails under the busy ones) or one seat's detail view.
+/// Every network read is bounded (health ≤4 s; each SSE tail ≤1.2 s, at
+/// most three per refresh) so the worst case stays ~8 s on a dead link.
+fn panel_fetch_lines(seat: Option<&str>) -> Vec<String> {
+    let Some(health) = crate::stream::health_fetch() else {
+        return vec![
+            "旗舰不可达 — 本机 socket 与远程 HTTP 均无应答".into(),
+            String::new(),
+            "（任何一侧恢复后面板自动刷新，无需重开窗口）".into(),
+        ];
+    };
+    let base = crate::stream::base_url();
+    let auth = crate::stream::auth_header();
+    match seat {
+        None => {
+            // Live tails for the busy seats only — idle seats have nothing
+            // to stream, and the health doc is worst-first so the busy ones
+            // lead the list. Three tails cap the refresh cost.
+            let busy: Vec<String> = crate::board::seat_views(&health)
+                .into_iter()
+                .filter(|v| v.inflight > 0 || v.level == "busy")
+                .map(|v| v.seat)
+                .take(3)
+                .collect();
+            let live: Vec<(String, Vec<String>)> = match base.as_deref() {
+                Some(b) => busy
+                    .iter()
+                    .map(|s| {
+                        (
+                            s.clone(),
+                            crate::stream::sse_tail_once(b, s, auth.as_deref(), 1200, 4),
+                        )
+                    })
+                    .collect(),
+                None => Vec::new(),
+            };
+            crate::stream::fleet_stream_lines(&health, &live)
+        }
+        Some(name) => {
+            let tail = match base.as_deref() {
+                Some(b) => crate::stream::sse_tail_once(b, name, auth.as_deref(), 1200, 10),
+                None => Vec::new(),
+            };
+            crate::stream::seat_stream_lines(&health, name, &tail)
+        }
+    }
 }
 
 /// Run a seat's attach command: tmux locally, ssh+tmux remotely (the pure
@@ -433,6 +601,12 @@ unsafe extern "system" fn panel_wnd_proc(
     match msg {
         WM_TIMER if wparam == PANEL_TIMER_ID => {
             refresh_panel(hwnd);
+            0
+        }
+        // The HTTP fetch worker finished composing fresh lines: repaint
+        // from G_PANEL_LINES (the UI thread itself never touched network).
+        m if m == WM_PANEL_DATA => {
+            InvalidateRect(hwnd, std::ptr::null(), 1);
             0
         }
         WM_PAINT => {
@@ -489,7 +663,7 @@ unsafe extern "system" fn panel_wnd_proc(
 
 /// Pull version + in-flight off the flagship socket. None = disconnected.
 fn fetch_status() -> Option<(String, i64)> {
-    afunix::fetch("status").and_then(|json| parse_status(&json))
+    socket_fetch("status").and_then(|json| parse_status(&json))
 }
 
 /// Write a UTF-16 tooltip (NUL-terminated, 127 chars max) into the tray icon.
@@ -582,11 +756,13 @@ unsafe extern "system" fn tray_wnd_proc(
                 return 0;
             }
             let nid = &mut *nid_ptr;
-            // One socket round trip drives everything: rotation speed,
-            // tooltip, menu status line. The tray must never die because
-            // the flagship hiccuped — failure just means "disconnected".
-            match fetch_status() {
-                Some((version, busy)) => {
+            // One status round trip drives everything: rotation speed,
+            // tooltip, menu status line. Local socket first, the flagship's
+            // HTTP health face as the ship's fallback. The tray must never
+            // die because the flagship hiccuped — failure just means
+            // "disconnected".
+            match tick_status() {
+                Some((line, busy)) => {
                     G_CONNECTED.store(true, Ordering::SeqCst);
                     // Rotate: advance frame, swap HICON, free the previous one.
                     static FRAME_IDX: AtomicIsize = AtomicIsize::new(0);
@@ -601,7 +777,6 @@ unsafe extern "system" fn tray_wnd_proc(
                             DestroyIcon(old);
                         }
                     }
-                    let line = format!("fleetd {version} — {busy} 在飞");
                     set_tooltip(nid, &line);
                     set_status(line);
                     SetTimer(hwnd, TIMER_ID, cadence_ms(busy), None);
@@ -660,6 +835,9 @@ unsafe extern "system" fn tray_wnd_proc(
                 // Hidden path since TRAY-MENU-DEDUP: no row sends 101, the
                 // arm stays so the native panel is one menu row away.
                 MENU_OPEN_PANEL => open_panel(),
+                // The seat stream view (FLEET-REMOTE-VIEW-001 face 2) — the
+                // fleet panel with live transcript lines under busy seats.
+                MENU_STREAM => open_panel(),
                 MENU_BOARD => {
                     let url = crate::board::resolve_board_url();
                     unsafe { open_url(&url) };
@@ -922,10 +1100,10 @@ mod tests {
                     }
                 }
             }
-            assert_eq!(acting_ids, vec![MENU_BOARD, MENU_QUIT]);
+            assert_eq!(acting_ids, vec![MENU_STREAM, MENU_BOARD, MENU_QUIT]);
             assert!(
                 !acting_ids.contains(&MENU_OPEN_PANEL),
-                "the native panel stays hidden"
+                "the bare native panel id stays hidden (the stream row carries its own id)"
             );
             DestroyMenu(menu);
         }
