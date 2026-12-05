@@ -39,6 +39,18 @@ jobs:
       - name: i18n gate (no CJK in comments)
         run: python3 scripts/ci/check_no_cjk_comments.py
 
+      # tray links ksni -> libdbus-sys, whose build script resolves dbus-1
+      # via pkg-config. Runners ship pkg-config but not the dbus dev
+      # headers, so without this step every push run dies in the build
+      # step (first seen 2026-12-05, run 47499431524, right after the
+      # ksni wiring landed). Runtime only needs libdbus-1.so.3, which
+      # desktop distros already carry; no bundling, same ruling as the
+      # tray crate comment.
+      - name: Install tray build deps (dbus dev headers)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config
+
       - name: Build fleetd + tray (native gnu, RUNPATH $ORIGIN)
         env:
           # DIST-SH-WINGET self-contained face: the binary resolves its
