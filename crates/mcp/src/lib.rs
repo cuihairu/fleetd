@@ -9,4 +9,5 @@
 pub mod mcp_server;
 pub mod tools;
 pub use mcp_server::run_stdio;
+pub mod registered;
 pub mod stale;

@@ -3541,6 +3541,14 @@ fn main() -> Result<()> {
                 let code = mcp::stale::run_report(&self_version)?;
                 std::process::exit(code);
             }
+            // TOOLFACE-001: per-seat registration view of the fleetd MCP
+            // server. Diagnostic face like `stale` — it must run even on a
+            // binary the ledger would call stale, so it sits before the
+            // startup probe below.
+            if args.get(2).map(String::as_str) == Some("list") {
+                let code = mcp::registered::run_list()?;
+                std::process::exit(code);
+            }
             // Startup probe (MCP-SCHEMA-STALE): a server older than the
             // ledger would fail every call — say so and exit instead of
             // serving. Its binary was frozen at start; only a restart on the
