@@ -143,7 +143,7 @@ pub fn remote_launch_cmd(
     format!(
         "cd '{workdir}' || exit 1; bin=$(command -v {binary} || echo \"$HOME/.local/bin/{binary}\"); \
          [ -x \"$bin\" ] || {{ echo '{binary} not found on PATH or in ~/.local/bin' >&2; exit 127; }}; \
-         nohup \"$bin\" -p --dangerously-skip-permissions --permission-mode bypassPermissions \
+         IS_SANDBOX=1 nohup \"$bin\" -p --permission-mode bypassPermissions \
          \"$(cat '{task_file}')\" > '{scratch}/fleetd-{repo}.log' 2>&1 &",
         workdir = workdir,
         binary = binary,
@@ -534,7 +534,7 @@ mod tests {
             .find("[ -x \"$bin\" ] || { echo 'claude not found on PATH or in ~/.local/bin' >&2; exit 127; }")
             .expect("guard");
         let nohup = cmd
-            .find("nohup \"$bin\" -p --dangerously-skip-permissions --permission-mode bypassPermissions")
+            .find("IS_SANDBOX=1 nohup \"$bin\" -p --permission-mode bypassPermissions")
             .expect("nohup");
         assert!(lookup < guard && guard < nohup, "{cmd}");
         assert!(
@@ -601,7 +601,9 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         let logged = std::fs::read_to_string(&log).unwrap();
-        assert!(logged.contains("argc=5"), "{logged}");
+        // 2026-12-05 root hosts: --dangerously-skip-permissions dropped (IS_SANDBOX=1 instead),
+        // so the agent sees -p --permission-mode bypassPermissions + the task = argc 4.
+        assert!(logged.contains("argc=4"), "{logged}");
         assert!(logged.contains("arg=say hi"), "{logged}");
         let _ = std::fs::remove_dir_all(&dir);
     }
