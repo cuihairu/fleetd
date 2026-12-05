@@ -165,16 +165,28 @@ fn dial_addr_with_relay(
 }
 
 /// The endpoint this process bound for the accept face: `(id, bound
-/// sockets)`, published by [`spawn_accept_face_with`] right after the bind
+/// sockets)`, published by [`spawn_accept_face_full`] right after each bind
 /// so the HTTP discovery face (`GET /v1/iroh`) and the real face can never
 /// disagree. The UDP port is random per restart — it cannot be configured
-/// ahead of time, only discovered.
-static BOUND_ENDPOINT: std::sync::OnceLock<(EndpointId, Vec<SocketAddr>)> = std::sync::OnceLock::new();
+/// ahead of time, only discovered. A Mutex, not a OnceLock: the face
+/// supervisor (IROH-FACE-HEAL) rebuilds the endpoint after an unexpected
+/// accept-loop exit, the rebuilt bind carries a fresh random port, and the
+/// discovery data must be re-publishable or ships would dial dead ports.
+static BOUND_ENDPOINT: std::sync::Mutex<Option<(EndpointId, Vec<SocketAddr>)>> =
+    std::sync::Mutex::new(None);
 
 /// `(id, bound sockets)` of this process's accept face; None when no
 /// endpoint was bound (iroh face disabled or the bind failed).
 pub fn bound_endpoint() -> Option<(EndpointId, Vec<SocketAddr>)> {
-    BOUND_ENDPOINT.get().cloned()
+    let slot = BOUND_ENDPOINT.lock().unwrap_or_else(|p| p.into_inner());
+    slot.clone()
+}
+
+/// Publish the live `(id, bound sockets)` pair; called after every bind,
+/// first or supervisor rebuild.
+fn set_bound_endpoint(id: EndpointId, sockets: Vec<SocketAddr>) {
+    let mut slot = BOUND_ENDPOINT.lock().unwrap_or_else(|p| p.into_inner());
+    *slot = Some((id, sockets));
 }
 
 /// Outcome of one heartbeat echo roundtrip.
@@ -785,9 +797,36 @@ async fn handle_exec_conn(conn: &Connection, remote: EndpointId, on_exec: &Arc<E
 /// `id()`/`bound_sockets()`/`close()`), and the thread to join at shutdown.
 pub struct AcceptFaceHandle {
     /// Delivered after the endpoint bound. Failed bind delivers an error.
+    /// The supervisor re-publishes here after every rebuild, so a second
+    /// `recv` can return a fresh endpoint with a new UDP port.
     pub endpoint: std::sync::mpsc::Receiver<Result<Endpoint>>,
-    /// The accept thread; finishes after `Endpoint::close` on the endpoint.
+    /// The accept thread; finishes after `request_close` + `Endpoint::close`
+    /// on the endpoint. A bare close WITHOUT `request_close` does not end it:
+    /// the supervisor treats that as face death and rebuilds.
     pub join: std::thread::JoinHandle<()>,
+    /// Set by [`AcceptFaceHandle::request_close`]; the only way the
+    /// supervisor lets the thread finish.
+    ordered_close: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl AcceptFaceHandle {
+    /// Mark the face as intentionally shutting down so the supervisor does
+    /// not rebuild: call this BEFORE `Endpoint::close` (the close itself is
+    /// what makes the accept loop return). Serve never calls it — it drops
+    /// the handle and lets the thread live with the process, so in serve any
+    /// loop return is face death and must heal. Tests use it to tear the
+    /// face down without triggering a rebuild.
+    pub fn request_close(&self) {
+        self.ordered_close
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Backoff between supervisor rebuild attempts: 2s, 4s, 6s ... capped at
+/// 30s — a one-off death recovers within seconds, a persistently failing
+/// bind cannot spin.
+fn rebuild_backoff(rebuilds: u32) -> std::time::Duration {
+    std::time::Duration::from_secs(2 * rebuilds.min(15) as u64)
 }
 
 /// Bridge the async accept face into the sync serve process: a dedicated OS
@@ -820,6 +859,8 @@ pub fn spawn_accept_face_full(
     gateway: Option<Arc<crate::gateway::GatewayAccept>>,
 ) -> AcceptFaceHandle {
     let (tx, rx) = std::sync::mpsc::channel();
+    let ordered_close = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ordered = std::sync::Arc::clone(&ordered_close);
     let join = std::thread::Builder::new()
         .name("iroh-accept".into())
         .spawn(move || {
@@ -834,23 +875,56 @@ pub fn spawn_accept_face_full(
                 }
             };
             rt.block_on(async move {
-                let ep = match build_endpoint(&secret).await {
-                    Ok(ep) => ep,
-                    Err(e) => {
-                        let _ = tx.send(Err(e));
+                // Face supervisor (IROH-FACE-HEAL, 2026-12-05): the accept
+                // loop returns whenever `ep.accept()` yields None, and the
+                // 16:59:15 incident proved that can happen with nobody
+                // having called `close` — the face died and stayed dead,
+                // every ship's heartbeat froze for 25 minutes until a manual
+                // restart. So the loop below REBUILDS the endpoint from the
+                // same secret (same EndpointId, pins intact; the UDP port is
+                // random and is re-published for the discovery face) instead
+                // of letting the thread die. Only `request_close` makes an
+                // exit final — that is the ordered-shutdown/test path.
+                let mut rebuilds: u32 = 0;
+                loop {
+                    let ep = match build_endpoint(&secret).await {
+                        Ok(ep) => ep,
+                        Err(e) if rebuilds == 0 => {
+                            let _ = tx.send(Err(e));
+                            return;
+                        }
+                        Err(e) => {
+                            eprintln!("iroh: face rebuild failed ({e}); retrying");
+                            tokio::time::sleep(rebuild_backoff(rebuilds)).await;
+                            continue;
+                        }
+                    };
+                    // Published for the discovery face before the first
+                    // accept: a ship asking /v1/iroh must get the live id
+                    // and port — after every rebuild too, since the port
+                    // changes with the new bind.
+                    set_bound_endpoint(ep.id(), ep.bound_sockets());
+                    let _ = tx.send(Ok(ep.clone()));
+                    accept_loop_full(ep, on_hb.clone(), on_exec.clone(), gateway.clone()).await;
+                    if ordered.load(std::sync::atomic::Ordering::SeqCst) {
                         return;
                     }
-                };
-                let _ = tx.send(Ok(ep.clone()));
-                // Published for the discovery face before the first accept:
-                // a ship asking /v1/iroh must get the live id and port.
-                let _ = BOUND_ENDPOINT.set((ep.id(), ep.bound_sockets()));
-                accept_loop_full(ep, on_hb, on_exec, gateway).await;
+                    rebuilds += 1;
+                    eprintln!(
+                        "iroh: accept loop exited with nobody closing the endpoint; \
+                         rebuilding the face (rebuild #{rebuilds})"
+                    );
+                    tokio::time::sleep(rebuild_backoff(rebuilds)).await;
+                }
             });
-            // Reached when the endpoint was closed by the owning process.
+            // Reached only through `request_close` + `Endpoint::close`.
         })
         .expect("spawn iroh-accept thread");
-    AcceptFaceHandle { endpoint: rx, join }
+    AcceptFaceHandle {
+        endpoint: rx,
+        join,
+        ordered_close,
+    }
 }
 
 /// [`spawn_accept_face_with`] with exec disabled: every `fleetd/exec/1`
@@ -1022,8 +1096,10 @@ mod tests {
         assert_eq!(remote, client_id.to_string());
 
         client_rt.shutdown_background();
-        // Graceful stop: close() makes accept() yield None, the loop
-        // returns, and the thread join completes.
+        // Graceful stop: request_close first (or the supervisor would treat
+        // the close as face death and rebuild), then close() makes accept()
+        // yield None, the loop returns, and the thread join completes.
+        face.request_close();
         let closer = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -1032,6 +1108,57 @@ mod tests {
         let _ = face.join.join();
         let _ = std::fs::remove_dir_all(tmp_key("echo-server").parent().unwrap());
         let _ = std::fs::remove_dir_all(tmp_key("echo-client").parent().unwrap());
+    }
+
+    #[test]
+    fn accept_face_supervisor_rebuilds_after_unexpected_exit() {
+        // IROH-FACE-HEAL (2026-12-05): the 16:59:15 incident — the accept
+        // loop returned with nobody having called close, the thread died,
+        // and every ship's heartbeat froze until a manual restart. The
+        // supervisor must rebuild from the same secret (same EndpointId,
+        // pins intact), re-publish the new random port for the discovery
+        // face, and still honor a later ordered teardown.
+        let server_key = load_or_create_secret(&tmp_key("heal-server")).unwrap();
+        let face = spawn_accept_face(server_key, Arc::new(|_, _| {}));
+        let first = face
+            .endpoint
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("face thread alive")
+            .expect("first endpoint binds");
+        let first_id = first.id();
+        let first_sockets = first.bound_sockets();
+
+        // Un-ordered close: accept() yields None, the loop returns — the
+        // supervisor must rebuild, NOT let the thread finish.
+        let closer = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        closer.block_on(async move { first.close().await });
+
+        let second = face
+            .endpoint
+            .recv_timeout(std::time::Duration::from_secs(15))
+            .expect("supervisor thread alive after unexpected exit")
+            .expect("supervisor publishes the rebuilt endpoint");
+        assert_eq!(
+            second.id(),
+            first_id,
+            "same secret = same EndpointId, pins stay valid"
+        );
+        let (published_id, published_sockets) =
+            bound_endpoint().expect("discovery data published after rebuild");
+        assert_eq!(published_id, first_id);
+        assert_eq!(
+            published_sockets, second.bound_sockets(),
+            "discovery carries the rebuilt bind, not a stale port (first was {first_sockets:?})"
+        );
+
+        // Ordered teardown still ends the thread.
+        face.request_close();
+        closer.block_on(async move { second.close().await });
+        let _ = face.join.join();
+        let _ = std::fs::remove_dir_all(tmp_key("heal-server").parent().unwrap());
     }
 
     // --- exec channel (IROH-002) ---
@@ -1107,6 +1234,7 @@ mod tests {
     }
 
     fn shutdown(face: AcceptFaceHandle, server_ep: Endpoint) {
+        face.request_close();
         let closer = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

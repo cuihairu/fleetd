@@ -955,6 +955,7 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
+        face.request_close();
         closer.block_on(async move { server_ep.close().await });
         let _ = face.join.join();
         let _ = std::fs::remove_dir_all(_dir);

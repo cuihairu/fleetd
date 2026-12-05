@@ -1202,9 +1202,12 @@ mod tests {
             .expect("ipv4 bound socket")
     }
 
-    /// Stop the accept face: close the endpoint on the test's runtime, then
-    /// wait for its thread (it exits once the endpoint is closed).
+    /// Stop the accept face: request_close first (or the face supervisor
+    /// treats the bare close as face death and rebuilds, and the join never
+    /// completes), close the endpoint on the test's runtime, then wait for
+    /// its thread.
     async fn shutdown(face: AcceptFaceHandle, ep: Endpoint) {
+        face.request_close();
         ep.close().await;
         let _ = face.join.join();
     }
