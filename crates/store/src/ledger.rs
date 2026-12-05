@@ -1450,6 +1450,15 @@ pub fn close_stale_tasks(
         };
         let sample =
             fleetd_core::jobstatus::parse_probe(&host.os, &out.stdout, now.max(0) as u64);
+        // A missing or unreadable log carries no age — the third no-signal
+        // shape, and the common one in the field (scratch cleanup deletes
+        // the logs long before the rows close). Same rule as an
+        // unreachable host: past the hard age the row is dead, younger
+        // rows wait for a later pass.
+        if sample.age_secs.is_none() {
+            hard_close(&ids, &mut closed)?;
+            continue;
+        }
         if !fleetd_core::jobstatus::log_is_quiet(&sample, idle_secs) {
             continue;
         }
@@ -4216,6 +4225,10 @@ mod migration_tests {
         // runs two days, so the ancient one skips and the young one stays.
         seed_task(&c, "300-ghost", "no-such-host", "ghost", now - 3600);
         seed_task(&c, "400-ancient-ghost", "no-such-host", "ghost", now - 200_000);
+        // A reachable host whose log is gone entirely (scratch cleanup):
+        // same no-signal rule — past the hard age skips, young stays.
+        seed_task(&c, "500-nolog-old", "reap-host", "nolog", now - 200_000);
+        seed_task(&c, "600-nolog-young", "reap-host", "nolog", now - 3600);
 
         let closed = close_stale_tasks(
             &c,
@@ -4226,14 +4239,17 @@ mod migration_tests {
             100,
         )
         .unwrap();
+        let mut got = closed.clone();
+        got.sort();
         assert_eq!(
-            closed,
+            got,
             vec![
-                "400-ancient-ghost".to_string(),
                 "100-stale-a".to_string(),
                 "101-stale-b".to_string(),
+                "400-ancient-ghost".to_string(),
+                "500-nolog-old".to_string(),
             ],
-            "{closed:?}"
+            "quiet log + past-hard-age unsignalled close; {closed:?}"
         );
         assert_eq!(
             task_row(&c, "100-stale-a").unwrap().unwrap().state,
@@ -4241,7 +4257,9 @@ mod migration_tests {
             "the reaper skips: no finish report was ever seen"
         );
         assert_eq!(task_row(&c, "400-ancient-ghost").unwrap().unwrap().state, "skipped");
+        assert_eq!(task_row(&c, "500-nolog-old").unwrap().unwrap().state, "skipped");
         assert_eq!(task_row(&c, "200-warm").unwrap().unwrap().state, "dispatched");
+        assert_eq!(task_row(&c, "600-nolog-young").unwrap().unwrap().state, "dispatched");
         assert_eq!(
             task_row(&c, "300-ghost").unwrap().unwrap().state,
             "dispatched",
