@@ -18,9 +18,9 @@ use std::time::Duration;
 const TCP_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// One registered machine and how to probe it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InfraHost {
-    pub name: &'static str,
+    pub name: String,
     pub kind: ProbeKind,
 }
 
@@ -29,28 +29,54 @@ pub struct InfraHost {
 pub enum ProbeKind {
     /// This box: flagship TCP port self-check + tmux server process.
     LocalPort,
-    /// Linux ship over ssh: a live `fleetd` process must exist.
-    SshProcess,
-    /// Windows ship over ssh: the FleetD service must report RUNNING.
-    WindowsService,
+    /// A remote machine over ssh: plain echo liveness. DASH-TRUTH-001 ①:
+    /// the old `pgrep fleetd` semantic lied for worker machines — dev /
+    /// istoreos are ssh-exec targets that never run a local fleetd, so
+    /// "no process" read as "down" while ssh was alive. What the routes
+    /// face and the board need is reachability, not a process list.
+    SshEcho,
 }
 
-/// The registered machine list (FLEETD-SERVE-001 spec): this host,
-/// work-runner, and imac. Extended as ships join the fleet.
-pub const REGISTERED_HOSTS: &[InfraHost] = &[
-    InfraHost {
-        name: "local",
+/// The registered machine list: this box (LocalPort) plus every configured
+/// fleet.toml host except this one, each probed by plain ssh echo.
+/// DASH-TRUTH-001 ①: the list was hard-coded to {local, work-runner, imac},
+/// so dev / istoreos / cuihaitao / openclaw had no row at all and the
+/// routes face read them as permanently down. The config is the roster.
+/// `cfg` = None (no fleet.toml, e.g. a bare ship) degrades to local only.
+pub fn registered_hosts_from(cfg: Option<&fleetd_core::config::FleetConfig>) -> Vec<InfraHost> {
+    roster_from(cfg, &crate::iroh_face::self_host())
+}
+
+/// [`registered_hosts_from`] with the self name explicit — the testable
+/// core (which name means "this box" is environment-dependent).
+pub fn roster_from(
+    cfg: Option<&fleetd_core::config::FleetConfig>,
+    self_host: &str,
+) -> Vec<InfraHost> {
+    let mut hosts = vec![InfraHost {
+        name: "local".to_string(),
         kind: ProbeKind::LocalPort,
-    },
-    InfraHost {
-        name: "work-runner",
-        kind: ProbeKind::SshProcess,
-    },
-    InfraHost {
-        name: "imac",
-        kind: ProbeKind::WindowsService,
-    },
-];
+    }];
+    if let Some(cfg) = cfg {
+        for h in &cfg.hosts {
+            // This box under its own name is already the LocalPort row.
+            if h.name == self_host {
+                continue;
+            }
+            hosts.push(InfraHost {
+                name: h.name.clone(),
+                kind: ProbeKind::SshEcho,
+            });
+        }
+    }
+    hosts
+}
+
+/// The production roster: the default fleet.toml, or local only when the
+/// file is missing or unparsable.
+pub fn registered_hosts() -> Vec<InfraHost> {
+    registered_hosts_from(fleetd_core::config::FleetConfig::load(None).ok().as_ref())
+}
 
 /// Default state-file path: ~/.fleetd/infra-watch.json.
 pub fn state_path() -> std::path::PathBuf {
@@ -58,22 +84,6 @@ pub fn state_path() -> std::path::PathBuf {
     std::path::Path::new(&home)
         .join(".fleetd")
         .join("infra-watch.json")
-}
-
-/// Extract the service state word from `sc query <svc>` output. The STATE
-/// line looks like `        STATE              : 4  RUNNING`; anything that
-/// is not RUNNING counts as down (STOPPED / PAUSED / missing).
-pub fn parse_sc_query(output: &str) -> Option<&str> {
-    for line in output.lines() {
-        if line.trim_start().starts_with("STATE") {
-            let word = line.rsplit(':').next()?.trim();
-            // Strip the numeric code ("4  RUNNING" -> "RUNNING").
-            let state =
-                word.trim_start_matches(|c: char| c.is_ascii_digit() || c.is_ascii_whitespace());
-            return Some(state);
-        }
-    }
-    None
 }
 
 /// Decide whether this round needs an event. `prev` is the stored state word
@@ -116,37 +126,18 @@ pub fn probe_host(host: &InfraHost, local_port: u16) -> bool {
                     .map(|o| o.status.success())
                     .unwrap_or(false)
         }
-        ProbeKind::SshProcess => std::process::Command::new("ssh")
+        ProbeKind::SshEcho => std::process::Command::new("ssh")
             .args([
                 "-o",
                 "BatchMode=yes",
                 "-o",
                 "ConnectTimeout=8",
-                host.name,
-                "pgrep fleetd",
+                &host.name,
+                "echo ok",
             ])
             .output()
             .map(|o| o.status.success())
             .unwrap_or(false),
-        ProbeKind::WindowsService => {
-            let out = std::process::Command::new("ssh")
-                .args([
-                    "-o",
-                    "BatchMode=yes",
-                    "-o",
-                    "ConnectTimeout=8",
-                    host.name,
-                    "sc query FleetD",
-                ])
-                .output();
-            match out {
-                Ok(o) => {
-                    let text = String::from_utf8_lossy(&o.stdout);
-                    parse_sc_query(&text) == Some("RUNNING")
-                }
-                Err(_) => false,
-            }
-        }
     }
 }
 
@@ -166,18 +157,18 @@ pub fn check_round(path: &std::path::Path) -> Result<Vec<(String, String)>> {
         .ok()
         .and_then(|c| c.serve.bind);
     let local_port = local_face_port(bind.as_deref());
-    for host in REGISTERED_HOSTS {
-        let up = probe_host(host, local_port);
-        let event = transition(state.get(host.name).map(String::as_str), up);
+    for host in registered_hosts() {
+        let up = probe_host(&host, local_port);
+        let event = transition(state.get(&host.name).map(String::as_str), up);
         if let Some(kind) = event {
             let note = if up { "up" } else { "down" };
             let c = store::ledger::open()?;
-            store::ledger::record_event(&c, host.name, kind, None, Some(note))
+            store::ledger::record_event(&c, &host.name, kind, None, Some(note))
                 .with_context(|| format!("record {kind} for {}", host.name))?;
             eprintln!("infra-watch: {} {} ({kind})", host.name, note);
-            written.push((host.name.to_string(), kind.to_string()));
+            written.push((host.name.clone(), kind.to_string()));
         }
-        state.insert(host.name.to_string(), if up { "up" } else { "down" }.into());
+        state.insert(host.name.clone(), if up { "up" } else { "down" }.into());
     }
     // The flagship binary rides the same round (FLAGSHIP-PATH-001): one
     // pseudo-host, same transition dedup, the note carries what was seen.
@@ -290,16 +281,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sc_query_parser_reads_the_state_word() {
-        let running =
-            "\r\n        STATE              : 4  RUNNING\r\n        WIN32_EXIT_CODE    : 0";
-        assert_eq!(parse_sc_query(running), Some("RUNNING"));
-        let stopped = "        STATE              : 1  STOPPED";
-        assert_eq!(parse_sc_query(stopped), Some("STOPPED"));
-        assert_eq!(parse_sc_query("no state line here"), None);
-    }
-
-    #[test]
     fn transitions_only_fire_on_change() {
         // First observation down is an event; first observation up is not.
         assert_eq!(transition(None, false), Some("infra_down"));
@@ -312,10 +293,41 @@ mod tests {
         assert_eq!(transition(Some("up"), true), None);
     }
 
+    /// A synthetic fleet config: this box by name plus three ships.
+    fn roster_cfg() -> fleetd_core::config::FleetConfig {
+        toml::from_str(
+            "[[hosts]]\nname=\"coding\"\nssh=\"coding\"\n\
+             [[hosts]]\nname=\"dev\"\nssh=\"dev\"\n\
+             [[hosts]]\nname=\"istoreos\"\nssh=\"istoreos\"\n\
+             [[hosts]]\nname=\"imac\"\nssh=\"imac\"\n",
+        )
+        .unwrap()
+    }
+
     #[test]
-    fn registered_hosts_cover_the_spec_list() {
-        let names: Vec<_> = REGISTERED_HOSTS.iter().map(|h| h.name).collect();
-        assert_eq!(names, vec!["local", "work-runner", "imac"]);
+    fn roster_covers_local_plus_every_configured_host_but_self() {
+        let cfg = roster_cfg();
+        let hosts = roster_from(Some(&cfg), "coding");
+        let names: Vec<_> = hosts.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["local", "dev", "istoreos", "imac"],
+            "this box is the LocalPort row under 'local'; its named row is dropped; \
+             every other configured host rides once, in config order"
+        );
+        assert_eq!(hosts[0].kind, ProbeKind::LocalPort);
+        assert!(
+            hosts[1..].iter().all(|h| h.kind == ProbeKind::SshEcho),
+            "remote machines are reachability probes, not process probes"
+        );
+    }
+
+    #[test]
+    fn roster_without_config_degrades_to_local_only() {
+        let hosts = registered_hosts_from(None);
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].name, "local");
+        assert_eq!(hosts[0].kind, ProbeKind::LocalPort);
     }
 
     #[test]

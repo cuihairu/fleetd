@@ -157,6 +157,13 @@ fn facts_with<'a>(
         )
         .is_ok()
         || iroh_seen;
+    // DASH-TRUTH-001 ①: a worker machine (dev, istoreos — ssh-exec targets
+    // with no agent and no iroh endpoint) used to read Down forever because
+    // neither signal can ever fire for it. Its infra-watch row IS its
+    // sighting: the roster probes every configured host by plain ssh echo,
+    // so "probe up" means the machine answered. Probe down with no agent
+    // events still reads Down.
+    let agent_seen = agent_seen || infra_watch;
     let channel = cfg
         .workers()
         .into_iter()
@@ -434,14 +441,16 @@ mod tests {
     #[test]
     fn a_quiet_host_is_seen_through_its_pinned_endpoint_stamp() {
         // IROH-HB-PERIODIC: no events row for "wr" at all — only its serve's
-        // liveness heartbeat stamping iroh_endpoints.
+        // liveness heartbeat stamping iroh_endpoints. infra-watch reads
+        // down on purpose: with the DASH-TRUTH-001 change the probe alone
+        // would count as a sighting, so down isolates the iroh signal.
         let r = root("decide-endpoint-seen");
         let infra = r.join("infra-watch.json");
         let state_path = r.join("route-state.json");
         let c = Connection::open_in_memory().unwrap();
         store::ledger::migrate(&c).unwrap();
         let cfg: FleetConfig = toml::from_str("[[hosts]]\nname=\"wr\"\nssh=\"wr\"\n").unwrap();
-        std::fs::write(&infra, "{\"wr\":\"up\"}").unwrap();
+        std::fs::write(&infra, "{\"wr\":\"down\"}").unwrap();
         // Pinned but never heard from: still down (a pin is not a sighting).
         store::iroh::endpoint_pin(&c, "wr", "abc123", 900).unwrap();
         assert_eq!(decide(&c, "wr", "flagship", &cfg, &infra, &state_path, 1000), "down");
@@ -455,6 +464,32 @@ mod tests {
         store::iroh::endpoint_unpin(&c, "wr").unwrap();
         assert!(!store::iroh::endpoint_note_seen(&c, "wr", "abc123", 1000).unwrap());
         assert_eq!(decide(&c, "wr", "flagship", &cfg, &infra, &state_path, 1010), "down");
+        let _ = std::fs::remove_dir_all(&r);
+    }
+
+    #[test]
+    fn a_worker_host_is_seen_through_its_ssh_probe() {
+        // DASH-TRUTH-001 ①: dev / istoreos are worker machines — no agent
+        // events, no iroh endpoint, just ssh. The probe up IS the sighting
+        // (direct); probe down with no other signal reads down, not relay.
+        let r = root("decide-worker-probe");
+        let infra = r.join("infra-watch.json");
+        let state_path = r.join("route-state.json");
+        let c = Connection::open_in_memory().unwrap();
+        store::ledger::migrate(&c).unwrap();
+        let cfg: FleetConfig = toml::from_str("[[hosts]]\nname=\"dev\"\nssh=\"dev\"\n").unwrap();
+        std::fs::write(&infra, "{\"dev\":\"up\"}").unwrap();
+        assert_eq!(
+            decide(&c, "dev", "flagship", &cfg, &infra, &state_path, 1000),
+            "direct",
+            "probe up, no agent, no iroh: the machine answered ssh"
+        );
+        std::fs::write(&infra, "{\"dev\":\"down\"}").unwrap();
+        assert_eq!(
+            decide(&c, "dev", "flagship", &cfg, &infra, &state_path, 1000),
+            "down",
+            "probe down and no signal anywhere: genuinely unreachable"
+        );
         let _ = std::fs::remove_dir_all(&r);
     }
 
