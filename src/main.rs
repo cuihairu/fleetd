@@ -1180,16 +1180,37 @@ fn validate_dispatch_payload(payload_text: &str, repo: &str) -> Result<()> {
     Ok(())
 }
 
+/// BOARD-R4: same-repo double-run guard (seep=rillane field evidence — two
+/// orders to one repo ran over each other). One open `tasks` row is one
+/// in-flight job; a dispatch to a repo that already has one refuses with
+/// the flying id, `force` (--force) is the operator's pass-through. Runs
+/// before any host contact, so a refusal costs nothing.
+fn refuse_if_flying(c: &Connection, repo: &str, force: bool) -> Result<()> {
+    if force {
+        return Ok(());
+    }
+    if let Some((flying, _)) = store::ledger::active_task_for_repo(c, repo)? {
+        anyhow::bail!(
+            "已有在飞 {flying} — repo '{repo}' has an open dispatch; \
+             it closes via the job-done callback or the quiet-log reaper \
+             (fleetd job backfill sweeps now), --force dispatches anyway"
+        );
+    }
+    Ok(())
+}
+
 fn dispatch(
     cfg: &FleetConfig,
     task_file: &str,
     repo: &str,
     extra_gated: &[String],
     host_caps: &std::collections::HashMap<String, Vec<String>>,
+    force: bool,
 ) -> Result<()> {
     let payload_text = std::fs::read_to_string(task_file)
         .with_context(|| format!("read task file {task_file}"))?;
     validate_dispatch_payload(&payload_text, repo)?;
+    refuse_if_flying(&ledger::open()?, repo, force)?;
     // Gate check: a disabled seat must never receive dispatches (2026-11-26
     // falcon incident). The gate lives in the ledger keyed by seat name;
     // host name and seat name are the same identifier in this deployment.
@@ -2034,7 +2055,7 @@ fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
                 scheduler::seatstream::fire_queued(c, &job, &task_path, &format!("{standards}\n---\n\n{brief}"))
             })
         } else {
-            dispatch(cfg, &task_path, &job.repo, &load_gated, &host_caps)
+            dispatch(cfg, &task_path, &job.repo, &load_gated, &host_caps, false)
         };
         match delivery {
             Ok(()) => {
@@ -3731,10 +3752,10 @@ fn main() -> Result<()> {
         Some("dispatch-file") => {
             let task_file = args
                 .get(2)
-                .context("usage: fleetd dispatch-file <task.md> <repo>")?;
+                .context("usage: fleetd dispatch-file <task.md> <repo> [--force] [--headless] [--callback <url>]")?;
             let repo = args
                 .get(3)
-                .context("usage: fleetd dispatch-file <task.md> <repo>")?;
+                .context("usage: fleetd dispatch-file <task.md> <repo> [--force] [--headless] [--callback <url>]")?;
             // `--callback <url>` (CLI-002): the seat's next terminal event is
             // POSTed there once. The seat is the workspace dir name, which is
             // the repo name under the seat=workspace-dir convention.
@@ -3793,12 +3814,15 @@ fn main() -> Result<()> {
                     }
                 );
             } else {
+                // BOARD-R4: --force passes the same-repo double-run gate.
+                let force = args.iter().any(|a| a == "--force");
                 dispatch(
                     cfg.as_ref().context("config required")?,
                     task_file,
                     repo,
                     &[],
                     &std::collections::HashMap::new(),
+                    force,
                 )?;
                 if let Some(url) = callback.as_deref() {
                     let first_line = std::fs::read_to_string(task_file)
@@ -6688,6 +6712,33 @@ mod tests {
         assert!(!scratch.join(".fleetd/fleetd.db").exists());
         assert!(!scratch.join(".hermes/fleetd.db").exists());
         let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn refuse_if_flying_blocks_the_second_same_repo_order() {
+        // BOARD-R4: the second dispatch-file to a repo with an open job is
+        // refused with the flying id in the message; --force passes; and
+        // once the row closes (callback/reaper/backfill) the gate opens by
+        // itself. In-memory ledger, no host contact anywhere.
+        let c = Connection::open_in_memory().unwrap();
+        ledger::migrate(&c).unwrap();
+        assert!(
+            refuse_if_flying(&c, "rillane", false).is_ok(),
+            "an empty ledger never refuses"
+        );
+        record_dispatch_row(&c, "1796435000-rillane", "seep", "rillane", "/tmp/t.md")
+            .unwrap();
+        let err = refuse_if_flying(&c, "rillane", false).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("已有在飞 1796435000-rillane"), "{msg}");
+        assert!(msg.contains("--force"), "{msg}");
+        // Other repos are invisible to the gate.
+        assert!(refuse_if_flying(&c, "kode", false).is_ok());
+        // The operator's pass-through.
+        assert!(refuse_if_flying(&c, "rillane", true).is_ok());
+        // After the job closes, the same gate lets the next order through.
+        ledger::close_task_done(&c, "1796435000-rillane", now() as i64).unwrap();
+        assert!(refuse_if_flying(&c, "rillane", false).is_ok());
     }
 
     #[test]

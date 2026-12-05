@@ -1434,6 +1434,25 @@ pub fn close_stale_tasks(
     Ok(closed)
 }
 
+/// BOARD-R4: the most recent still-open (`dispatched`) tasks row for a
+/// repo, as `(id, created_at)`. After BOARD-R3 every open row is a job
+/// that is genuinely flying (or awaiting its quiet-window close), so this
+/// is the "already in flight" signal the same-repo dispatch gate refuses
+/// on. None = the repo has nothing open.
+pub fn active_task_for_repo(c: &Connection, repo: &str) -> Result<Option<(String, i64)>> {
+    c.query_row(
+        "SELECT id, created_at FROM tasks WHERE repo = ?1 AND state = 'dispatched' \
+         ORDER BY created_at DESC LIMIT 1",
+        [repo],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+    )
+    .map(Some)
+    .or_else(|e| match e {
+        rusqlite::Error::QueryReturnedNoRows => Ok(None),
+        e => Err(e.into()),
+    })
+}
+
 /// Resolve the task text behind a dispatch tag: the tag itself when it
 /// looks like inline task text (carries declarations or many words), else a
 /// task file on disk (seat fire / relay queue pass full paths), else a bare
@@ -4065,6 +4084,28 @@ mod migration_tests {
         );
         // The cap keeps one tick from probing a whole backlog.
         assert_eq!(stale_task_rows(&c, now, 900, 1).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn active_task_for_repo_names_the_flying_row_only() {
+        // BOARD-R4: the dispatch gate's question — does this repo already
+        // have an open job? Only 'dispatched' counts, the newest wins, and
+        // other repos are invisible.
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        assert_eq!(active_task_for_repo(&c, "kode").unwrap(), None, "empty ledger");
+        seed_task(&c, "100-old", "imac", "kode", 1000);
+        seed_task(&c, "200-new", "imac", "kode", 2000);
+        seed_task(&c, "300-other", "work-runner", "rillane", 3000);
+        let (id, created) = active_task_for_repo(&c, "kode").unwrap().unwrap();
+        assert_eq!(id, "200-new", "newest open row of the repo");
+        assert_eq!(created, 2000);
+        // Closing the newest makes the older open row the flying one again —
+        // the gate follows the ledger, not a shadow list.
+        close_task_done(&c, "200-new", 4000).unwrap();
+        assert_eq!(active_task_for_repo(&c, "kode").unwrap().unwrap().0, "100-old");
+        close_task_done(&c, "100-old", 4001).unwrap();
+        assert_eq!(active_task_for_repo(&c, "kode").unwrap(), None, "all closed");
     }
 
     #[cfg(unix)]
