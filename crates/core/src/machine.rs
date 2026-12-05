@@ -378,6 +378,32 @@ impl Executor for TmuxExecutor {
     }
 }
 
+/// BOARD-R3: the completion watcher shipped next to every windows headless
+/// launcher. WMI-created by the launcher with `-ClaudePid <pid>`, it polls
+/// the claude process and POSTs the done callback when the process is gone
+/// — the fast `tasks` close the reconcile reaper only approximates after
+/// the idle window. The flagship URL comes from the machine's own facts at
+/// run time (service env, then the FleetD service registry env), so a
+/// flagship address change needs no code change; without one the watcher
+/// exits and the reaper fallback owns the close. A WMI-created process's
+/// exit code is not retrievable after exit, so `exit` is null — the
+/// callback's signal is the process disappearance itself. A 24 h deadline
+/// bounds the poll (pid reuse must not park a powershell forever); the
+/// reaper covers anything the watcher misses.
+pub fn watcher_ps1(seat: &str) -> String {
+    format!(
+        "param([int]$ClaudePid, [string]$JobId)\n\
+         $u = $env:FLEETD_FLAGSHIP_URL\n\
+         if (-not $u) {{ $u = (Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\FleetD\\Environment' -ErrorAction SilentlyContinue).FLEETD_FLAGSHIP_URL }}\n\
+         if (-not $u) {{ exit 0 }}\n\
+         $deadline = (Get-Date).AddHours(24)\n\
+         while ((Get-Process -Id $ClaudePid -ErrorAction SilentlyContinue) -and ((Get-Date) -lt $deadline)) {{ Start-Sleep -Seconds 10 }}\n\
+         $b = @{{ job_id = $JobId; seat = '{seat}'; exit = $null }} | ConvertTo-Json\n\
+         try {{ Invoke-RestMethod -Method Post -Uri ($u.TrimEnd('/') + '/v1/machines/job-done') -ContentType 'application/json' -Body $b -TimeoutSec 5 }} catch {{ }}\n",
+        seat = seat
+    )
+}
+
 /// Headless executor: the unattended dispatch face (headless.rs direction —
 /// one `claude -p` process per task, no screen scraping). Delivery mirrors
 /// the dispatch CLI byte-for-byte so routing through the mailbox changes
@@ -535,15 +561,48 @@ impl HeadlessExecutor {
             let wd = workdir.replace('/', "\\");
             let task = remote_path.replace('/', "\\");
             let log = format!("{}/fleetd-{}.log", scratch, job.seat).replace('/', "\\");
+            // BOARD-R3: ship a second watcher PS1 the launcher WMI-creates
+            // alongside claude. It polls claude's pid and POSTs the done
+            // callback when the process is gone — the fast close (the
+            // reconcile reaper only approximates it after the idle window).
+            // The flagship URL comes from the machine's own facts at run
+            // time (service env, then the FleetD registry env), not baked
+            // here, so a flagship IP change needs no re-dispatch.
+            let watcher = watcher_ps1(&job.seat);
+            let watcher_local =
+                std::env::temp_dir().join(format!("fleetd-{}-done.ps1", job.seat));
+            std::fs::write(&watcher_local, watcher)
+                .map_err(|e| format!("watcher write: {e}"))?;
+            let watcher_remote = format!("{}/fleetd-{}-done.ps1", scratch, job.seat);
+            let wscp_ok = Command::new("scp")
+                .args([
+                    "-o",
+                    "ConnectTimeout=8",
+                    "-o",
+                    "BatchMode=yes",
+                    &watcher_local.to_string_lossy(),
+                ])
+                .arg(format!("{}:{}", self.host, watcher_remote))
+                .status()
+                .map_err(|e| format!("scp watcher: {e}"))?
+                .success();
+            if !wscp_ok {
+                return Err(format!("scp watcher to {} failed", self.host));
+            }
+            let watcher_win = watcher_remote.replace('/', "\\");
             let launcher = format!(
                 "$claude = (Get-Command claude.exe -ErrorAction Stop).Source\n\
                  $cmd = 'cmd /c cd /d {wd} && type {task} | \"' + $claude + '\" -p --dangerously-skip-permissions --permission-mode bypassPermissions > {log} 2>&1'\n\
                  $out = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{{ CommandLine = $cmd }}\n\
                  if (-not $out -or $out.ReturnValue -ne 0) {{ Write-Output 'LAUNCH-FAIL'; exit 1 }}\n\
+                 $wcmd = 'powershell -NoProfile -ExecutionPolicy Bypass -File {watcher}' + ' -ClaudePid ' + $out.ProcessId + ' -JobId {jobid}'\n\
+                 $null = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{{ CommandLine = $wcmd }}\n\
                  Write-Output ('LAUNCH-OK ' + $out.ProcessId)\n",
                 wd = wd,
                 task = task,
-                log = log
+                log = log,
+                watcher = watcher_win,
+                jobid = job.id
             );
             let launcher_local =
                 std::env::temp_dir().join(format!("fleetd-{}-launch.ps1", job.seat));
@@ -1757,8 +1816,7 @@ executors = [{ kind = "claude", max_concurrent = 1 }]
 
     // (10) caps satisfaction corner cases (pure).
     #[test]
-    fn caps_satisfaction_matrix() {
-        let caps = Caps {
+    fn caps_satisfaction_matrix() {        let caps = Caps {
             executors: vec!["claude".into(), "shell".into()],
             tags: vec!["linux".into(), "desktop".into()],
             os: "linux".into(),
@@ -1784,5 +1842,24 @@ executors = [{ kind = "claude", max_concurrent = 1 }]
             tags: vec![],
             os: Some("macos".into()),
         }));
+    }
+
+    // BOARD-R3: the shipped done-watcher's shape — the id rides argv/JSON,
+    // the endpoint path and URL facts are present, and no cmd-style `%`
+    // expansion survives in a file that powershell reads directly.
+    #[test]
+    fn watcher_ps1_carries_the_id_the_uri_and_no_cmd_expansion() {
+        let w = watcher_ps1("kode");
+        assert!(
+            w.starts_with("param([int]$ClaudePid, [string]$JobId)"),
+            "{w}"
+        );
+        assert!(w.contains("/v1/machines/job-done"), "{w}");
+        assert!(w.contains("FLEETD_FLAGSHIP_URL"), "{w}");
+        assert!(w.contains("FleetD\\Environment"), "{w}");
+        assert!(w.contains("job_id = $JobId"), "{w}");
+        assert!(w.contains("seat = 'kode'"), "{w}");
+        assert!(!w.contains('%'), "no cmd-style expansion in a powershell file");
+        assert!(w.contains("AddHours(24)"), "the poll is bounded");
     }
 }

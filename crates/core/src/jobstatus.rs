@@ -26,6 +26,14 @@
 /// the tail lines are printed right above the verdict for exactly that.
 pub const IDLE_DONE_SECS: u64 = 180;
 
+/// BOARD-R3: the reconcile reaper for dispatched task rows waits this long
+/// before trusting a quiet log. Wider than [`IDLE_DONE_SECS`] on purpose —
+/// a wrong done here buries a ledger row until someone re-dispatches, while
+/// the machines running count only leans on this to drop a card number.
+/// The taskbook names 15 minutes; the fast path stays the launcher's
+/// job-done callback, which fires the moment claude exits.
+pub const STALE_DONE_SECS: u64 = 900;
+
 /// Wall clock in whole seconds — the unit every age comparison here speaks.
 fn now_secs() -> u64 {
     std::time::SystemTime::now()

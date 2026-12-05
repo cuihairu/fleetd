@@ -789,6 +789,68 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
                 }
             }
         }
+        // BOARD-R3: the windows launcher's watcher posts here the moment the
+        // headless claude process exits — the fast close the reconcile
+        // reaper only approximates. Body: {"job_id","seat","exit"} (exit is
+        // informational: a WMI-created process's code is not retrievable
+        // after exit, the watcher sends null). Two closes, one id: the
+        // tasks row flips dispatched->done (exactly-once via the state
+        // guard) and the machine plane drops the adopted row, so running
+        // falls the second claude exits instead of one idle window later.
+        // Admission: remote by design (the watcher runs on the machine) —
+        // with a relay token configured the Authorization header must carry
+        // it (same contains() shape as the heartbeat face); without one the
+        // write is capability-by-knowledge: only an exact existing
+        // 'dispatched' tasks id closes, review/done/active rows are
+        // untouchable from here, and the close is stamped in the events
+        // ledger for audit.
+        Some("POST") if request_line.contains("/v1/machines/job-done") => {
+            if relay_token.is_some() && !auth_header_ok {
+                (401, r#"{"error":"bad token"}"#.to_string())
+            } else if let Some(g) = schema_write_guard() {
+                g
+            } else {
+                match serde_json::from_str::<serde_json::Value>(&body) {
+                    Err(_) => (400, r#"{"error":"invalid json body"}"#.to_string()),
+                    Ok(v) => {
+                        let get = |k: &str| {
+                            v.get(k)
+                                .and_then(|x| x.as_str())
+                                .unwrap_or_default()
+                                .to_string()
+                        };
+                        let (job_id, seat) = (get("job_id"), get("seat"));
+                        if job_id.is_empty() {
+                            (400, r#"{"error":"job_id is required"}"#.to_string())
+                        } else {
+                            let closed = match store::ledger::open() {
+                                Ok(c) => store::ledger::close_task_done(
+                                    &c,
+                                    &job_id,
+                                    now_secs(),
+                                )
+                                .unwrap_or(false),
+                                Err(_) => false,
+                            };
+                            fleetd_core::adopt::release_job(&job_id);
+                            let note = format!(
+                                "job-done seat={seat} exit={} closed={closed}",
+                                v.get("exit").map(|x| x.to_string()).unwrap_or_else(|| "null".into())
+                            );
+                            if let Ok(c) = store::ledger::open() {
+                                let _ = store::ledger::record_event(
+                                    &c, &seat, "job-done", None, Some(&note),
+                                );
+                            }
+                            (
+                                200,
+                                format!(r#"{{"ok":true,"closed":{closed}}}"#),
+                            )
+                        }
+                    }
+                }
+            }
+        }
         // Adoption release (MACHINE-ACCOUNTING-001 operator face): clear
         // adopted entries by job_id or by seat when the Stop hook cannot do
         // it (agent killed with no hook). Body: {"job_id"} or {"seat"}.

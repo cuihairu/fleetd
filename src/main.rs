@@ -117,19 +117,22 @@ fn dispatch_ledger_conn() -> Result<Connection> {
     ledger::open().context("open ledger for tasks row")
 }
 
-/// The dispatched tasks row — one shape for both routes.
+/// The dispatched tasks row — one shape for both routes. BOARD-R3: the id
+/// is caller-supplied and shared with the machine-plane Job.id, so the
+/// launcher's done callback (which knows only the id it was shipped with)
+/// closes exactly this row.
 fn record_dispatch_row(
     conn: &Connection,
+    id: &str,
     host: &str,
     repo: &str,
     task_file: &str,
 ) -> Result<String> {
-    let id = format!("{}-{}", now(), repo);
     conn.execute(
         "INSERT INTO tasks (id, host, repo, task_file, state, created_at) VALUES (?1, ?2, ?3, ?4, 'dispatched', ?5)",
         rusqlite::params![id, host, repo, task_file, now()],
     )?;
-    Ok(id)
+    Ok(id.to_string())
 }
 
 /// BOARD-R1: the `fleetd job status <dispatch-id>` face. The ADOPTED
@@ -1230,7 +1233,10 @@ fn dispatch(
     // handed to both routes, so the legacy fallback applies the same hard
     // constraints the machine pool applies at route time.
     let required_tags = fleetd_core::queue::parse_requires(&payload_text);
-    let receipt = match dispatch_via_machines(cfg, task_file, repo, &gated, host_caps) {
+    // BOARD-R3: one id for the whole arc — tasks row, machine-plane Job.id,
+    // the shipped launcher's watcher and the job-done callback all speak it.
+    let job_id = format!("{}-{}", now(), repo);
+    let receipt = match dispatch_via_machines(cfg, task_file, repo, &gated, host_caps, &job_id) {
         Ok(receipt) => receipt,
         Err(e) => {
             // DISPATCH-FALLBACK-001: a NoRelaunch-tagged error means the
@@ -1248,7 +1254,7 @@ fn dispatch(
     // launched exactly once and no legacy re-dispatch is triggered
     // (DISPATCH-FALLBACK-001; the row shape is the one both routes share).
     let conn = dispatch_ledger_conn()?;
-    let id = record_dispatch_row(&conn, &receipt.machine_id, repo, task_file)?;
+    let id = record_dispatch_row(&conn, &job_id, &receipt.machine_id, repo, task_file)?;
     println!("LEDGER id={} host={} state=dispatched", id, receipt.machine_id);
     // MACHINE-ACCOUNTING defect 1: this pool dies with the CLI process,
     // so the resident flagship never saw the job and /v1/machines read
@@ -1344,6 +1350,7 @@ fn dispatch_via_machines(
     repo: &str,
     gated: &[String],
     host_caps: &std::collections::HashMap<String, Vec<String>>,
+    job_id: &str,
 ) -> Result<MachineReceipt> {
     let text = std::fs::read_to_string(task_file).context("read task file")?;
     // RES-CAPS-001: task-declared caps become machine-plane tag constraints
@@ -1378,7 +1385,10 @@ fn dispatch_via_machines(
         );
         let pool = fleetd_core::machine::Pool::new(machines);
         let job = fleetd_core::machine::Job {
-            id: format!("j{}", now()),
+            // BOARD-R3: the caller's tasks-row id — the done callback closes
+            // by exactly this string, so the ledger row and the adopted
+            // machine-plane job are one id, not two.
+            id: job_id.to_string(),
             seat: repo.to_string(),
             tag: repo.to_string(),
             text,
@@ -1556,6 +1566,10 @@ fn dispatch_legacy(
         cfg.hosts.iter().any(|h| h.accepts_repo(repo)),
         "repo '{repo}' is not bound to any host — declare [[hosts]] repo = \"{repo}\" in fleet.toml (REPO-BIND-001)"
     );
+    // BOARD-R3: the tasks-row id exists before the launch so the windows
+    // launcher can bake it into the shipped done-watcher (the callback
+    // closes by exactly this id).
+    let job_id = format!("{}-{}", now(), repo);
     // DISPATCH-FALLBACK-001: the fallback keeps the machine route's hard
     // constraints — one eligibility set from the same builder (worker tags
     // ∪ probed caps) and the same Caps::satisfies the pool applies at route
@@ -1681,15 +1695,41 @@ fn dispatch_legacy(
             let wd = workdir.replace('/', "\\");
             let task = remote_path.replace('/', "\\");
             let log = format!("{}/fleetd-{}.log", scratch, repo).replace('/', "\\");
+            // BOARD-R3: ship the done-watcher next to the launcher (same
+            // shape as the machine route); the launcher WMI-creates it with
+            // claude's pid so the callback fires the moment claude exits.
+            let watcher = fleetd_core::machine::watcher_ps1(repo);
+            let watcher_local = std::env::temp_dir().join(format!("fleetd-{}-done.ps1", repo));
+            std::fs::write(&watcher_local, watcher)?;
+            let watcher_remote = format!("{}/fleetd-{}-done.ps1", scratch, repo);
+            let wscp_ok = Command::new("scp")
+                .args([
+                    "-o",
+                    "ConnectTimeout=8",
+                    "-o",
+                    "BatchMode=yes",
+                    &watcher_local.to_string_lossy(),
+                ])
+                .arg(format!("{}:{}", host.ssh, watcher_remote))
+                .status()?
+                .success();
+            if !wscp_ok {
+                anyhow::bail!("scp watcher to {} failed", host.ssh);
+            }
+            let watcher_win = watcher_remote.replace('/', "\\");
             let launcher = format!(
                 "$claude = (Get-Command claude.exe -ErrorAction Stop).Source\n\
                  $cmd = 'cmd /c cd /d {wd} && type {task} | \"' + $claude + '\" -p --dangerously-skip-permissions --permission-mode bypassPermissions > {log} 2>&1'\n\
                  $out = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{{ CommandLine = $cmd }}\n\
                  if (-not $out -or $out.ReturnValue -ne 0) {{ Write-Output 'LAUNCH-FAIL'; exit 1 }}\n\
+                 $wcmd = 'powershell -NoProfile -ExecutionPolicy Bypass -File {watcher}' + ' -ClaudePid ' + $out.ProcessId + ' -JobId {jobid}'\n\
+                 $null = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{{ CommandLine = $wcmd }}\n\
                  Write-Output ('LAUNCH-OK ' + $out.ProcessId)\n",
                 wd = wd,
                 task = task,
-                log = log
+                log = log,
+                watcher = watcher_win,
+                jobid = job_id
             );
             let launcher_local = std::env::temp_dir().join(format!("fleetd-{}-launch.ps1", repo));
             std::fs::write(&launcher_local, launcher)?;
@@ -1734,7 +1774,7 @@ fn dispatch_legacy(
     // db_path() — the legacy fleetd.db / .hermes fallback that no reader
     // consumes; see dispatch_ledger_conn).
     let conn = dispatch_ledger_conn()?;
-    let id = record_dispatch_row(&conn, &host.name, repo, &task_path.display().to_string())?;
+    let id = record_dispatch_row(&conn, &job_id, &host.name, repo, &task_path.display().to_string())?;
     // BOARD-R1: the scratch log the turn will write, next to the row id the
     // status face takes (fleetd job status <id>).
     println!(
@@ -2305,7 +2345,67 @@ fn main() -> Result<()> {
                         .context("usage: fleetd job status <dispatch-id>")?;
                     job_status_face(&c, id)?;
                 }
-                _ => println!("fleetd job: add <name> <schedule> <cmd> | list | run <name> | enable|disable <name> | remove <name> | stats [name] | status <dispatch-id>"),
+                // BOARD-R3: one full reaper pass now — the same quiet-log
+                // rule the serve tick runs, unthrottled, with a report.
+                // `[--dry-run]` probes and reports without writing: the
+                // operator sees exactly which rows would close first.
+                Some("backfill") => {
+                    let dry = args.iter().any(|a| a == "--dry-run");
+                    let cfg = load_config_reporting(None)?;
+                    let now = scheduler::events::now_secs();
+                    let rows = ledger::stale_task_rows(
+                        &c,
+                        now,
+                        fleetd_core::jobstatus::STALE_DONE_SECS as i64,
+                        5000,
+                    )?;
+                    if rows.is_empty() {
+                        println!("BACKFILL nothing to close (no dispatched rows past the window)");
+                        return Ok(());
+                    }
+                    let groups: std::collections::BTreeSet<(String, String)> = rows
+                        .iter()
+                        .map(|r| (r.host.clone(), r.repo.clone()))
+                        .collect();
+                    println!(
+                        "BACKFILL {} dispatched row(s) past the window, {} host/repo group(s): {:?}",
+                        rows.len(),
+                        groups.len(),
+                        groups
+                    );
+                    if dry {
+                        for r in &rows {
+                            println!("WOULD-CLOSE {} host={} repo={}", r.id, r.host, r.repo);
+                        }
+                        return Ok(());
+                    }
+                    let ids = ledger::close_stale_tasks(
+                        &c,
+                        &cfg.hosts,
+                        now,
+                        fleetd_core::jobstatus::STALE_DONE_SECS,
+                        5000,
+                    )?;
+                    // One audit line for the wave, not 200: the board sees
+                    // the backfill happened and how much it closed (the
+                    // per-row stamps live on the tasks rows themselves).
+                    let _ = ledger::record_event(
+                        &c,
+                        "backfill",
+                        "job-backfill",
+                        None,
+                        Some(&format!("closed={} scanned={}", ids.len(), rows.len())),
+                    );
+                    println!(
+                        "BACKFILL closed {} row(s); {} left for the next pass (no signal stays open)",
+                        ids.len(),
+                        rows.len() - ids.len()
+                    );
+                    for id in &ids {
+                        println!("CLOSED {id}");
+                    }
+                }
+                _ => println!("fleetd job: add <name> <schedule> <cmd> | list | run <name> | enable|disable <name> | remove <name> | stats [name] | status <dispatch-id> | backfill [--dry-run]"),
             }
         }
         // --- task watchdog (FLEETD-TASKWATCH-001): one tick of the three
@@ -5947,6 +6047,33 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
                         ) {
                             eprintln!("machines: running released, seat log quiet: {id}");
                         }
+                        // BOARD-R3: the tasks-table reaper — the launcher's
+                        // job-done callback is the fast close; this pass
+                        // catches everything it misses (old rows, a watcher
+                        // that never fired, the flagship down at exit). No
+                        // signal never closes; rows younger than the window
+                        // are never candidates; the per-tick scan cap keeps
+                        // a big orphan backlog from turning one 30 s tick
+                        // into an ssh storm (probes are ≤ distinct
+                        // host/repo groups, and the next tick picks up the
+                        // rest).
+                        match store::ledger::open() {
+                            Ok(c) => match store::ledger::close_stale_tasks(
+                                &c,
+                                &reap_cfg.hosts,
+                                scheduler::events::now_secs(),
+                                fleetd_core::jobstatus::STALE_DONE_SECS,
+                                200,
+                            ) {
+                                Ok(ids) => {
+                                    for id in ids {
+                                        eprintln!("tasks: stale-completed closed: {id}");
+                                    }
+                                }
+                                Err(e) => eprintln!("tasks: stale reaper error: {e}"),
+                            },
+                            Err(e) => eprintln!("tasks: stale reaper cannot open the ledger: {e}"),
+                        }
                         if let Ok(mut w) = snap.write() {
                             *w = fleetd_core::adopt::merge_into(
                                 stats_pool.stats(),
@@ -6534,7 +6661,10 @@ mod tests {
         std::env::set_var("FLEETD_DB", &db);
         std::env::set_var("HOME", &scratch);
         let opened = dispatch_ledger_conn();
-        let wrote = opened.as_ref().ok().map(|c| record_dispatch_row(c, "local", "demo", "/tmp/task.md"));
+        let wrote = opened
+            .as_ref()
+            .ok()
+            .map(|c| record_dispatch_row(c, "123-local", "local", "demo", "/tmp/task.md"));
         for (k, v) in saved {
             match v {
                 Some(v) => std::env::set_var(k, v),

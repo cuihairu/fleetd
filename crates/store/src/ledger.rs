@@ -1334,6 +1334,106 @@ pub fn task_row(c: &Connection, id: &str) -> Result<Option<TaskRow>> {
     }
 }
 
+/// BOARD-R3: `tasks` rows still state='dispatched' whose launch date is at
+/// least `grace_secs` behind `now`, oldest first, capped at `limit` (the
+/// reconcile probe costs one round trip per row — the cap keeps a 300-row
+/// orphan backlog from turning one 30 s tick into an ssh storm; the next
+/// tick picks up where this one stopped).
+pub fn stale_task_rows(c: &Connection, now: i64, grace_secs: i64, limit: u32) -> Result<Vec<TaskRow>> {
+    let mut stmt = c.prepare(
+        "SELECT id, host, repo, task_file, state, created_at, finished_at, kind
+         FROM tasks
+         WHERE state = 'dispatched' AND created_at <= ?1 AND (kind IS NULL OR kind != 'exec')
+         ORDER BY created_at ASC
+         LIMIT ?2",
+    )?;
+    let cutoff = now.saturating_sub(grace_secs);
+    let rows = stmt.query_map([cutoff, limit as i64], |r| {
+        Ok(TaskRow {
+            id: r.get(0)?,
+            host: r.get(1)?,
+            repo: r.get(2)?,
+            task_file: r.get(3)?,
+            state: r.get(4)?,
+            created_at: r.get(5)?,
+            finished_at: r.get(6)?,
+            kind: r.get(7)?,
+        })
+    })?;
+    rows.collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(Into::into)
+}
+
+/// Stamp one `tasks` row done. True when a row actually flipped: the
+/// `state='dispatched'` guard makes the close exactly-once (BOARD-R3's
+/// callback and the reconcile reaper can race the same row — the second
+/// arrival finds nothing to do and reports that).
+pub fn close_task_done(c: &Connection, id: &str, now: i64) -> Result<bool> {
+    let n = c.execute(
+        "UPDATE tasks SET state='done', finished_at=?2 WHERE id=?1 AND state='dispatched'",
+        rusqlite::params![id, now],
+    )?;
+    Ok(n > 0)
+}
+
+/// BOARD-R3 reconcile pass: close dispatched task rows whose seat log on
+/// the named host has gone quiet for `idle_secs` — headless `claude -p`
+/// turns exit silently, so the launcher's done-callback (the fast path)
+/// has a reaper fallback with the same shape as the machines reaper.
+/// The probe unit is the (host, repo) pair, not the row: every dispatch of
+/// a repo writes the same `fleetd-<repo>.log`, so one stat answers for the
+/// whole group and a 300-row backlog costs ~10 probes, not 300. A quiet
+/// group log closes every dispatched row of that group older than the
+/// window (the log belongs to the group's latest run; quiet means the repo
+/// seat is idle and the history rows are runs that already ended). No
+/// signal never closes: an unknown host, an unreachable host, a missing
+/// log or an unreadable mtime all leave the rows for a later pass. At most
+/// `limit` rows are scanned per call (probe count ≤ distinct groups).
+/// Returns the closed row ids.
+pub fn close_stale_tasks(
+    c: &Connection,
+    hosts: &[fleetd_core::config::Host],
+    now: i64,
+    idle_secs: u64,
+    limit: u32,
+) -> Result<Vec<String>> {
+    let rows = stale_task_rows(c, now, idle_secs as i64, limit)?;
+    // Group candidates by the log they share.
+    let mut groups: Vec<(String, String, Vec<String>)> = Vec::new(); // (host, repo, ids)
+    for row in rows {
+        match groups.iter_mut().find(|(h, r, _)| h == &row.host && r == &row.repo) {
+            Some((_, _, ids)) => ids.push(row.id),
+            None => groups.push((row.host, row.repo, vec![row.id])),
+        }
+    }
+    let mut closed = Vec::new();
+    for (host_name, repo, ids) in groups {
+        let Some(host) = hosts.iter().find(|h| h.name == host_name) else {
+            continue;
+        };
+        let log = fleetd_core::jobstatus::remote_log_path(&host.scratch_dir(), &repo);
+        let out = match fleetd_core::hostexec::run(
+            host,
+            &fleetd_core::jobstatus::probe_command(&host.os, &log),
+            15,
+        ) {
+            Ok(out) => out,
+            Err(_) => continue, // unreachable host: no signal, no close
+        };
+        let sample =
+            fleetd_core::jobstatus::parse_probe(&host.os, &out.stdout, now.max(0) as u64);
+        if !fleetd_core::jobstatus::log_is_quiet(&sample, idle_secs) {
+            continue;
+        }
+        for id in ids {
+            if close_task_done(c, &id, now)? {
+                closed.push(id);
+            }
+        }
+    }
+    Ok(closed)
+}
+
 /// Resolve the task text behind a dispatch tag: the tag itself when it
 /// looks like inline task text (carries declarations or many words), else a
 /// task file on disk (seat fire / relay queue pass full paths), else a bare
@@ -3907,5 +4007,127 @@ mod migration_tests {
         .unwrap();
         let exec = task_row(&c, "j-exec").unwrap().unwrap();
         assert_eq!(exec.kind.as_deref(), Some("exec"));
+    }
+
+    /// Seed one dispatched tasks row; the shape `record_dispatch_row` writes.
+    fn seed_task(c: &Connection, id: &str, host: &str, repo: &str, created_at: i64) {
+        c.execute(
+            "INSERT INTO tasks (id, host, repo, task_file, state, created_at)
+             VALUES (?1, ?2, ?3, 'x', 'dispatched', ?4)",
+            rusqlite::params![id, host, repo, created_at],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn close_task_done_is_exactly_once_and_guards_the_state() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        seed_task(&c, "100-kode", "imac", "kode", 1000);
+        assert!(close_task_done(&c, "100-kode", 2000).unwrap(), "first close flips it");
+        let row = task_row(&c, "100-kode").unwrap().unwrap();
+        assert_eq!(row.state, "done");
+        assert_eq!(row.finished_at, Some(2000));
+        // BOARD-R3 idempotence: the callback and the reaper can race the
+        // same row — the second arrival finds nothing in 'dispatched'.
+        assert!(!close_task_done(&c, "100-kode", 3000).unwrap());
+        assert_eq!(task_row(&c, "100-kode").unwrap().unwrap().finished_at, Some(2000),
+            "a second close must not restamp the row");
+        // Unknown ids and rows already terminal report the miss, not an error.
+        assert!(!close_task_done(&c, "no-such", 1).unwrap());
+    }
+
+    #[test]
+    fn stale_task_rows_respect_grace_state_and_limit() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        let now = 10_000;
+        seed_task(&c, "100-old-a", "imac", "kode", now - 2000); // candidate, oldest
+        seed_task(&c, "200-old-b", "imac", "kode", now - 1000); // candidate
+        seed_task(&c, "300-fresh", "imac", "kode", now - 10); // too young: skipped
+        c.execute(
+            "INSERT INTO tasks (id, host, repo, task_file, state, created_at, finished_at)
+             VALUES ('400-done', 'imac', 'kode', 'x', 'done', 100, 200)",
+            [],
+        )
+        .unwrap(); // already closed: skipped
+        c.execute(
+            "INSERT INTO tasks (id, host, repo, task_file, state, created_at, kind)
+             VALUES ('500-exec', 'imac', 'kode', 'x', 'dispatched', 100, 'exec')",
+            [],
+        )
+        .unwrap(); // relay exec request: not a dispatch, never reaped
+        let rows = stale_task_rows(&c, now, 900, 100).unwrap();
+        assert_eq!(
+            rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["100-old-a", "200-old-b"],
+            "grace filters the fresh row, state filters done, kind filters exec, oldest first"
+        );
+        // The cap keeps one tick from probing a whole backlog.
+        assert_eq!(stale_task_rows(&c, now, 900, 1).unwrap().len(), 1);
+    }
+
+    #[cfg(unix)]
+    fn reap_host(scratch: &std::path::Path) -> fleetd_core::config::Host {
+        fleetd_core::config::Host {
+            name: "reap-host".into(),
+            ssh: "local".into(),
+            max_concurrent: 1,
+            os: "linux".into(),
+            workdir: String::new(),
+            scratch: scratch.to_string_lossy().to_string(),
+            cleanup_hours: 0,
+            jump: String::new(),
+            iroh_id: None,
+            repo: Vec::new(),
+        }
+    }
+
+    #[cfg(unix)]
+    fn age_file(path: &std::path::Path, epoch: i64) {
+        std::process::Command::new("touch")
+            .args(["-d", &format!("@{epoch}")])
+            .arg(path)
+            .status()
+            .expect("touch");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn close_stale_tasks_closes_a_quiet_group_and_keeps_a_warm_one() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        let dir = std::env::temp_dir().join(format!("b3-reap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let hosts = vec![reap_host(&dir)];
+        let now = 2_000_000_i64;
+        // repo "stale": two dispatched rows share one quiet log — both close.
+        std::fs::write(dir.join("fleetd-stale.log"), "finished\n").unwrap();
+        age_file(&dir.join("fleetd-stale.log"), 1_000_000);
+        seed_task(&c, "100-stale-a", "reap-host", "stale", now - 3600);
+        seed_task(&c, "101-stale-b", "reap-host", "stale", now - 3500);
+        // repo "warm": a live run's log, fresh — the group survives.
+        std::fs::write(dir.join("fleetd-warm.log"), "working\n").unwrap();
+        seed_task(&c, "200-warm", "reap-host", "warm", now - 3600);
+        // A host the config does not name: no signal, no close.
+        seed_task(&c, "300-ghost", "no-such-host", "ghost", now - 3600);
+
+        let closed =
+            close_stale_tasks(&c, &hosts, now, fleetd_core::jobstatus::STALE_DONE_SECS, 100)
+                .unwrap();
+        assert_eq!(
+            closed,
+            vec!["100-stale-a".to_string(), "101-stale-b".to_string()],
+            "{closed:?}"
+        );
+        assert_eq!(task_row(&c, "100-stale-a").unwrap().unwrap().state, "done");
+        assert_eq!(task_row(&c, "200-warm").unwrap().unwrap().state, "dispatched");
+        assert_eq!(task_row(&c, "300-ghost").unwrap().unwrap().state, "dispatched");
+        // Idempotence across ticks: the second pass finds nothing to close.
+        assert!(close_stale_tasks(&c, &hosts, now, fleetd_core::jobstatus::STALE_DONE_SECS, 100)
+            .unwrap()
+            .is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
