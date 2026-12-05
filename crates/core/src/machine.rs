@@ -652,19 +652,20 @@ impl HeadlessExecutor {
             // (PATH, then ~/.local/bin): a missing binary comes back as
             // the ssh exit status instead of a backgrounded 127.
             // 2026-12-05: gateway env rides the command (remote hosts have
-            // no settings.json); keys/values come from tools-config and are
-            // single-quoted, so a value containing single quotes would break
-            // — the fleet.toml gateway values are plain tokens.
+            // no settings.json). `export K='V';` prefixes the WHOLE compound
+            // command — `env K=V cd ...; ...claude...` would scope the vars
+            // to `cd` only, which left claude "Not logged in" on dev.
+            // Values are single-quoted; the gateway secrets are plain tokens.
             let env_prefix: String = self
                 .agent_env
                 .iter()
                 .map(|(k, v)| {
                     let sq = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
-                    format!("{}={} ", k, sq(v))
+                    format!("export {}={}; ", k, sq(v))
                 })
                 .collect();
             format!(
-                "env {}{}",
+                "{}{}",
                 env_prefix,
                 crate::launch::remote_launch_cmd(&workdir, &remote_path, &scratch, &job.seat, "claude")
             )
