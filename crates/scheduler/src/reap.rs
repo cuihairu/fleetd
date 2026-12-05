@@ -1,8 +1,10 @@
 //! Dead-row reaper (DASH-TRUTH-001 ③). The tasks-table reaper existed
-//! (BOARD-R3, `ledger::close_stale_tasks`) but nothing ever ran it — 95
-//! dispatched rows piled up, 76 of them over a day old, and 31 done
-//! dispatch rows were missing their finish stamp, so every face that
-//! counts open work counted the corpses. One resident loop closes them:
+//! (BOARD-R3, `ledger::close_stale_tasks`) and had two drivers — the
+//! machine-pool tick (idle whenever no machine jobs flow) and a manual
+//! backfill subcommand — so dispatched rows piled up for days: 95 of them
+//! on 2026-12-05, 76 over a day old, plus 31 done dispatch rows missing
+//! their finish stamp, and every face that counts open work counted the
+//! corpses. This module's resident loop runs unconditionally:
 //! quiet-log tasks rows and unsignalled rows past the hard age stamp
 //! 'skipped' (the reaper never saw a finish report, so it must not write
 //! 'done'), and finished dispatch rows missing their finished_at get the

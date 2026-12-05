@@ -2405,6 +2405,7 @@ fn main() -> Result<()> {
                         &cfg.hosts,
                         now,
                         fleetd_core::jobstatus::STALE_DONE_SECS,
+                        scheduler::reap::HARD_AGE_SECS,
                         5000,
                     )?;
                     // One audit line for the wave, not 200: the board sees
@@ -6027,11 +6028,13 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
     // skipping the startup install alone would not keep a scratch serve
     // side-effect-free.
     std::thread::spawn(move || scheduler::presence::watch_forever(port, !no_tmux_hooks));
-    // Dead-row reaper (DASH-TRUTH-001 ③): the tasks-table reaper existed
-    // (BOARD-R3) but nothing ran it, so dispatched rows piled up forever
-    // and every open-work count counted the corpses. One pass per 15 min:
-    // quiet-log rows and unsignalled rows past the hard age stamp
-    // 'skipped', finished dispatch rows missing their finished_at get it.
+    // Dead-row reaper (DASH-TRUTH-001 ③): the tasks-table reaper's only
+    // resident driver was the machine-pool tick, which idles when no
+    // machine jobs flow — dispatched rows piled up for days and every
+    // open-work count counted the corpses. This pass runs unconditionally,
+    // every 15 min: quiet-log rows and unsignalled rows past the hard age
+    // stamp 'skipped', finished dispatch rows missing their finished_at
+    // get it.
     std::thread::spawn(|| scheduler::reap::watch_forever());
     // Fleet health mirror (TRAY-SEATS-EMPTY): a ship pulls the flagship's
     // /v1/health into ~/.fleetd/fleet-health.json every 60 s so the tray
@@ -6103,6 +6106,7 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
                                 &reap_cfg.hosts,
                                 scheduler::events::now_secs(),
                                 fleetd_core::jobstatus::STALE_DONE_SECS,
+                                scheduler::reap::HARD_AGE_SECS,
                                 200,
                             ) {
                                 Ok(ids) => {
