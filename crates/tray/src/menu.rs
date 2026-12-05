@@ -43,6 +43,10 @@ pub enum MenuRow {
     /// Attach one seat's pane (Chinese "attach"): tmux locally, ssh+tmux
     /// remotely. Index into the same snapshot as SeatDetail.
     SeatAttach(usize),
+    /// Copy the attach command line to the clipboard (FLEET-DESKTOP-UI-001
+    /// leg 3, 2026-12-05) instead of executing it — the operator pastes it
+    /// into whatever terminal they like. Index into the same snapshot.
+    SeatCopyAttach(usize),
     /// Disabled note when the seat list was truncated to MAX_MENU_SEATS —
     /// the rest stay on the board.
     SeatNote,
@@ -61,6 +65,7 @@ impl MenuRow {
             MenuRow::Seats => "席位",
             MenuRow::SeatDetail(_) => "查看详情",
             MenuRow::SeatAttach(_) => "attach",
+            MenuRow::SeatCopyAttach(_) => "复制 attach 命令",
             MenuRow::SeatNote => "……（更多席位看看板）",
         }
     }
@@ -91,6 +96,7 @@ pub fn menu_rows_for(views: &[crate::board::SeatView]) -> Vec<MenuRow> {
     for i in 0..shown {
         rows.push(SeatDetail(i));
         rows.push(SeatAttach(i));
+        rows.push(SeatCopyAttach(i));
     }
     if views.len() > shown {
         rows.push(SeatNote);
@@ -198,8 +204,10 @@ mod tests {
                 MenuRow::Seats,
                 MenuRow::SeatDetail(0),
                 MenuRow::SeatAttach(0),
+                MenuRow::SeatCopyAttach(0),
                 MenuRow::SeatDetail(1),
                 MenuRow::SeatAttach(1),
+                MenuRow::SeatCopyAttach(1),
             ]
         );
         // Container and action rows all speak (from the Seats row on).
@@ -210,7 +218,15 @@ mod tests {
         let labels: Vec<_> = rows[seats_i..].iter().map(|r| r.label()).collect();
         assert_eq!(
             labels,
-            vec!["席位", "查看详情", "attach", "查看详情", "attach"]
+            vec![
+                "席位",
+                "查看详情",
+                "attach",
+                "复制 attach 命令",
+                "查看详情",
+                "attach",
+                "复制 attach 命令"
+            ]
         );
     }
 
@@ -242,6 +258,12 @@ mod tests {
         assert_eq!(
             rows.iter()
                 .filter(|r| matches!(r, MenuRow::SeatAttach(_)))
+                .count(),
+            crate::board::MAX_MENU_SEATS
+        );
+        assert_eq!(
+            rows.iter()
+                .filter(|r| matches!(r, MenuRow::SeatCopyAttach(_)))
                 .count(),
             crate::board::MAX_MENU_SEATS
         );

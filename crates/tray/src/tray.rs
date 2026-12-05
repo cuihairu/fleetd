@@ -180,10 +180,13 @@ fn tick_status() -> Option<(String, i64)> {
     Some((format!("fleetd — {busy} 在飞 (远程)"), busy))
 }
 /// Seat rows (TRAY-HEALTH-001): each seat's submenu carries a detail row at
-/// `MENU_SEAT_BASE + i` and an attach row at `MENU_SEAT_ATTACH_BASE + i`,
-/// i < board::MAX_MENU_SEATS — both bands stay far below the 16-bit id cap.
+/// `MENU_SEAT_BASE + i`, an attach row at `MENU_SEAT_ATTACH_BASE + i`, and a
+/// copy-the-attach-command row at `MENU_SEAT_COPY_BASE + i` (FLEET-DESKTOP-
+/// UI-001 leg 3), i < board::MAX_MENU_SEATS — all bands stay far below the
+/// 16-bit id cap.
 const MENU_SEAT_BASE: usize = 200;
 const MENU_SEAT_ATTACH_BASE: usize = 400;
+const MENU_SEAT_COPY_BASE: usize = 600;
 
 /// Status text shown as the disabled first row of the menu, e.g.
 /// (Chinese) "fleetd 0.1.0 — 2 in flight". Written by the tick before the menu opens.
@@ -311,13 +314,15 @@ unsafe fn build_menu_with(seats: &[crate::board::SeatView]) -> HMENU {
                     AppendMenuW(sub, MF_STRING, MENU_SEAT_BASE + n, detail.as_ptr());
                     let attach = utf16(MenuRow::SeatAttach(n).label());
                     AppendMenuW(sub, MF_STRING, MENU_SEAT_ATTACH_BASE + n, attach.as_ptr());
+                    let copy = utf16(MenuRow::SeatCopyAttach(n).label());
+                    AppendMenuW(sub, MF_STRING, MENU_SEAT_COPY_BASE + n, copy.as_ptr());
                     let label = utf16(&crate::board::seat_label(v));
                     AppendMenuW(container, MF_POPUP, sub as usize, label.as_ptr());
                 }
                 let wide = utf16(rows[i].label());
                 AppendMenuW(menu, MF_POPUP, container as usize, wide.as_ptr());
                 // Consume the flat seat rows the container swallowed.
-                i += 1 + shown * 2 + usize::from(seats.len() > shown);
+                i += 1 + shown * 3 + usize::from(seats.len() > shown);
             }
             MenuRow::Status => {
                 let wide = utf16(&status);
@@ -350,7 +355,10 @@ unsafe fn build_menu_with(seats: &[crate::board::SeatView]) -> HMENU {
             }
             // Seat rows never render at the top level — the Seats arm
             // consumes them above.
-            MenuRow::SeatDetail(_) | MenuRow::SeatAttach(_) | MenuRow::SeatNote => {
+            MenuRow::SeatDetail(_)
+            | MenuRow::SeatAttach(_)
+            | MenuRow::SeatCopyAttach(_)
+            | MenuRow::SeatNote => {
                 i += 1;
             }
         }
@@ -606,6 +614,58 @@ unsafe fn do_attach(idx: usize) {
             std::ptr::null(),
             SW_SHOWNORMAL as _,
         );
+    }
+}
+
+/// Copy a seat's attach command line to the clipboard (FLEET-DESKTOP-UI-001
+/// leg 3): the exact string the attach row would run, handed to the
+/// operator's terminal instead of executed. Silent on purpose — the paste is
+/// the confirmation; a refused name (unplaced seat) just does nothing, the
+/// same contract as the attach row.
+unsafe fn do_copy_attach(idx: usize) {
+    let (seats, self_host) = {
+        let s = G_SEATS.lock().ok();
+        let h = G_SELF_HOST.lock().ok();
+        (
+            s.map(|s| s.clone()).unwrap_or_default(),
+            h.map(|h| h.clone()).unwrap_or_default(),
+        )
+    };
+    let Some(v) = seats.get(idx) else {
+        return;
+    };
+    let Some(cmd) = crate::board::attach_command(&v.seat, &v.host, &self_host) else {
+        return;
+    };
+    use windows_sys::Win32::Foundation::GlobalFree;
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows_sys::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+    };
+    const CF_UNICODETEXT: u32 = 13;
+    let mut wide: Vec<u16> = cmd.encode_utf16().collect();
+    wide.push(0);
+    let handle = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2);
+    if handle.is_null() {
+        return;
+    }
+    let dst = GlobalLock(handle);
+    if dst.is_null() {
+        GlobalFree(handle);
+        return;
+    }
+    std::ptr::copy_nonoverlapping(wide.as_ptr(), dst as *mut u16, wide.len());
+    GlobalUnlock(handle);
+    // A null owner works for a write from a hidden tray window; on success
+    // the clipboard owns the allocation, on refusal we free it ourselves.
+    if OpenClipboard(std::ptr::null_mut()) != 0 {
+        EmptyClipboard();
+        SetClipboardData(CF_UNICODETEXT, handle as _);
+        CloseClipboard();
+    } else {
+        GlobalFree(handle);
     }
 }
 
@@ -885,6 +945,11 @@ unsafe extern "system" fn tray_wnd_proc(
             let idx = id.wrapping_sub(MENU_SEAT_ATTACH_BASE);
             if idx < crate::board::MAX_MENU_SEATS {
                 unsafe { do_attach(idx) };
+                return 0;
+            }
+            let idx = id.wrapping_sub(MENU_SEAT_COPY_BASE);
+            if idx < crate::board::MAX_MENU_SEATS {
+                unsafe { do_copy_attach(idx) };
             }
             0
         }
@@ -1128,11 +1193,12 @@ mod tests {
     }
 
     #[test]
-    fn build_menu_with_seats_nests_detail_and_attach() {
+    fn build_menu_with_seats_nests_detail_attach_and_copy() {
         // Walk the real nested popups (wine): the seats container holds one
-        // submenu per seat, each carrying the detail row at MENU_SEAT_BASE+i
-        // and the attach row at MENU_SEAT_ATTACH_BASE+i, labeled with the
-        // fleet status the pure builder renders.
+        // submenu per seat, each carrying the detail row at MENU_SEAT_BASE+i,
+        // the attach row at MENU_SEAT_ATTACH_BASE+i, and the copy-attach-
+        // command row at MENU_SEAT_COPY_BASE+i (FLEET-DESKTOP-UI-001 leg 3),
+        // labeled with the fleet status the pure builder renders.
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             GetMenuItemCount, GetMenuItemID, GetMenuState, GetMenuStringW, GetSubMenu,
             MF_BYPOSITION,
@@ -1165,7 +1231,7 @@ mod tests {
             let rows = crate::menu::menu_rows_for(&seats);
             assert_eq!(
                 GetMenuItemCount(menu) as usize,
-                rows.len() - seats.len() * 2,
+                rows.len() - seats.len() * 3,
                 "flat seat rows collapse into the container"
             );
             // The container is the popup right before the first seat pair.
@@ -1183,7 +1249,11 @@ mod tests {
             for (n, seat) in seats.iter().enumerate() {
                 let sub = GetSubMenu(container, n as i32);
                 assert!(!sub.is_null(), "seat {n} has a nested submenu");
-                assert_eq!(GetMenuItemCount(sub) as usize, 2, "detail + attach");
+                assert_eq!(
+                    GetMenuItemCount(sub) as usize,
+                    3,
+                    "detail + attach + copy attach command"
+                );
                 let mut buf = [0u16; 128];
                 let len = GetMenuStringW(container, n as u32, buf.as_mut_ptr(), 128, MF_BYPOSITION);
                 let label = String::from_utf16_lossy(&buf[..len as usize]);
@@ -1192,6 +1262,11 @@ mod tests {
                 let ids = [
                     (0usize, MENU_SEAT_BASE + n, MenuRow::SeatDetail(n).label()),
                     (1, MENU_SEAT_ATTACH_BASE + n, MenuRow::SeatAttach(n).label()),
+                    (
+                        2,
+                        MENU_SEAT_COPY_BASE + n,
+                        MenuRow::SeatCopyAttach(n).label(),
+                    ),
                 ];
                 for (pos, want_id, want_label) in ids {
                     assert_eq!(GetMenuItemID(sub, pos as i32) as usize, want_id);
