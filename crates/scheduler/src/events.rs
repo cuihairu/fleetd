@@ -2128,12 +2128,19 @@ pub fn serve_on_named_pipe(pipe_name: &str) -> Result<()> {
         };
         // Thread-per-connection like the other two faces: a pipe client
         // that never speaks must not stall the tray (SSE-WEDGE-001).
+        // The handle crosses the thread boundary as isize (same repr as
+        // NamedPipeStream below): edition-2021 closures capture `close.0`
+        // by field path, so even a newtype with `unsafe impl Send` would
+        // not help — the raw pointer itself is what gets captured (first
+        // seen 2026-12-05, windows run 47528680540; linux builds never
+        // compile this face, so the local loop gave no signal).
         let token = relay_token.clone();
+        let close = handle as isize;
         if !spawn_handler(move || {
             if let Err(e) = handle_stream(&mut stream, token.as_deref()) {
                 eprintln!("event handling error: {e:#}");
             }
-            unsafe { CloseHandle(handle) };
+            unsafe { CloseHandle(close as *mut std::ffi::c_void) };
         }) {
             eprintln!("named pipe at capacity ({MAX_HANDLERS} handlers): connection dropped");
             unsafe { CloseHandle(handle) };
