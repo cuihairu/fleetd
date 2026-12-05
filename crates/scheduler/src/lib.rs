@@ -18,6 +18,7 @@ pub mod jobs;
 pub mod loadwatch;
 pub mod presence;
 pub mod pyhost;
+pub mod reap;
 pub mod review_check;
 pub mod route_state;
 pub mod scheduler;

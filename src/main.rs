@@ -6027,6 +6027,12 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
     // skipping the startup install alone would not keep a scratch serve
     // side-effect-free.
     std::thread::spawn(move || scheduler::presence::watch_forever(port, !no_tmux_hooks));
+    // Dead-row reaper (DASH-TRUTH-001 ③): the tasks-table reaper existed
+    // (BOARD-R3) but nothing ran it, so dispatched rows piled up forever
+    // and every open-work count counted the corpses. One pass per 15 min:
+    // quiet-log rows and unsignalled rows past the hard age stamp
+    // 'skipped', finished dispatch rows missing their finished_at get it.
+    std::thread::spawn(|| scheduler::reap::watch_forever());
     // Fleet health mirror (TRAY-SEATS-EMPTY): a ship pulls the flagship's
     // /v1/health into ~/.fleetd/fleet-health.json every 60 s so the tray
     // seats block and `fleetd health` show the whole fleet. Not configured

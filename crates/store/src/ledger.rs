@@ -1387,28 +1387,53 @@ pub fn close_task_done(c: &Connection, id: &str, now: i64) -> Result<bool> {
 /// window (the log belongs to the group's latest run; quiet means the repo
 /// seat is idle and the history rows are runs that already ended). No
 /// signal never closes: an unknown host, an unreachable host, a missing
-/// log or an unreadable mtime all leave the rows for a later pass. At most
-/// `limit` rows are scanned per call (probe count ≤ distinct groups).
-/// Returns the closed row ids.
+/// log or an unreadable mtime all leave the rows for a later pass — except
+/// rows past `hard_age_secs` (DASH-TRUTH-001 ③): an unsignalled row that
+/// old is a dead dispatch by definition, a live turn never runs two days,
+/// and leaving it open made the eternal backlog the board counted as
+/// in-flight. At most `limit` rows are scanned per call (probe count ≤
+/// distinct groups).
+/// Closed rows are stamped 'skipped' (DASH-TRUTH-001 ③) — the reaper never
+/// saw a finish report, so it must not write 'done'. Returns the closed
+/// row ids.
 pub fn close_stale_tasks(
     c: &Connection,
     hosts: &[fleetd_core::config::Host],
     now: i64,
     idle_secs: u64,
+    hard_age_secs: i64,
     limit: u32,
 ) -> Result<Vec<String>> {
     let rows = stale_task_rows(c, now, idle_secs as i64, limit)?;
-    // Group candidates by the log they share.
-    let mut groups: Vec<(String, String, Vec<String>)> = Vec::new(); // (host, repo, ids)
+    // Group candidates by the log they share, keeping each row's launch
+    // date — the hard-age fallback needs it when the group has no signal.
+    let mut groups: Vec<(String, String, Vec<(String, i64)>)> = Vec::new(); // (host, repo, (id, created_at))
     for row in rows {
         match groups.iter_mut().find(|(h, r, _)| h == &row.host && r == &row.repo) {
-            Some((_, _, ids)) => ids.push(row.id),
-            None => groups.push((row.host, row.repo, vec![row.id])),
+            Some((_, _, ids)) => ids.push((row.id, row.created_at)),
+            None => groups.push((row.host, row.repo, vec![(row.id, row.created_at)])),
         }
     }
     let mut closed = Vec::new();
+    // DASH-TRUTH-001 ③: "no signal never closes" left an eternal backlog —
+    // rows dispatched to a host the probe cannot answer (work-runner's 30
+    // rows while the ship was down) survived every pass. A row past the
+    // hard age is dead by any operator standard: a live turn never runs
+    // two days. Unsignalled groups older than that close as skipped; the
+    // young ones stay for a later pass, unchanged.
+    let hard_cutoff = now.saturating_sub(hard_age_secs);
+    let mut hard_close =
+        |ids: &[(String, i64)], closed: &mut Vec<String>| -> Result<()> {
+            for (id, created_at) in ids {
+                if *created_at <= hard_cutoff && close_task_skipped(c, id, now)? {
+                    closed.push(id.clone());
+                }
+            }
+            Ok(())
+        };
     for (host_name, repo, ids) in groups {
         let Some(host) = hosts.iter().find(|h| h.name == host_name) else {
+            hard_close(&ids, &mut closed)?;
             continue;
         };
         let log = fleetd_core::jobstatus::remote_log_path(&host.scratch_dir(), &repo);
@@ -1418,20 +1443,37 @@ pub fn close_stale_tasks(
             15,
         ) {
             Ok(out) => out,
-            Err(_) => continue, // unreachable host: no signal, no close
+            Err(_) => {
+                hard_close(&ids, &mut closed)?; // unreachable: age decides
+                continue;
+            }
         };
         let sample =
             fleetd_core::jobstatus::parse_probe(&host.os, &out.stdout, now.max(0) as u64);
         if !fleetd_core::jobstatus::log_is_quiet(&sample, idle_secs) {
             continue;
         }
-        for id in ids {
-            if close_task_done(c, &id, now)? {
+        for (id, _) in ids {
+            if close_task_skipped(c, &id, now)? {
                 closed.push(id);
             }
         }
     }
     Ok(closed)
+}
+
+/// DASH-TRUTH-001 ③: the reaper's close is a skip, not a done. The row
+/// never reported finishing — a launch date past the horizon and a quiet
+/// log are the definition of a dead dispatch — and stamping it 'done'
+/// made the board's done history carry rows that never finished. 'done'
+/// stays the launcher callback's word (close_task_done); the reaper says
+/// 'skipped'. Same exactly-once guard: only a 'dispatched' row flips.
+pub fn close_task_skipped(c: &Connection, id: &str, now: i64) -> Result<bool> {
+    let n = c.execute(
+        "UPDATE tasks SET state='skipped', finished_at=?2 WHERE id=?1 AND state='dispatched'",
+        rusqlite::params![id, now],
+    )?;
+    Ok(n > 0)
 }
 
 /// BOARD-R4: the most recent still-open (`dispatched`) tasks row for a
@@ -3686,6 +3728,24 @@ pub fn in_flight_count_at(c: &Connection) -> i64 {
     .unwrap_or(0)
 }
 
+/// DASH-TRUTH-001 ③: a finished dispatch row whose finished_at never
+/// landed reads as in-flight forever — both `in_flight_count_at` and the
+/// per-seat current_task lookup key on `finished_at IS NULL`. Field
+/// evidence (2026-12-05): 31 state='done' rows with finished_at NULL, the
+/// oldest 8 days back, inflated the board's in-flight count to 32 while
+/// exactly one row was flying. One normalization pass stamps the missing
+/// finish time with the pass's now; the state column already said the row
+/// was over. Idempotent: a second pass finds nothing. Returns stamped
+/// rows.
+pub fn normalize_dispatch_finishes(c: &Connection, now: i64) -> Result<usize> {
+    let n = c.execute(
+        "UPDATE dispatches SET finished_at=?1 \
+         WHERE finished_at IS NULL AND state IN ('done','review_failed')",
+        [now],
+    )?;
+    Ok(n)
+}
+
 // --- schema versioning tests (FLEETD-DBMETA-001) ---
 
 #[cfg(test)]
@@ -4151,24 +4211,86 @@ mod migration_tests {
         // repo "warm": a live run's log, fresh — the group survives.
         std::fs::write(dir.join("fleetd-warm.log"), "working\n").unwrap();
         seed_task(&c, "200-warm", "reap-host", "warm", now - 3600);
-        // A host the config does not name: no signal, no close.
+        // A host the config does not name: no signal, no close — unless the
+        // row is past the hard age (DASH-TRUTH-001 ③): a live turn never
+        // runs two days, so the ancient one skips and the young one stays.
         seed_task(&c, "300-ghost", "no-such-host", "ghost", now - 3600);
+        seed_task(&c, "400-ancient-ghost", "no-such-host", "ghost", now - 200_000);
 
-        let closed =
-            close_stale_tasks(&c, &hosts, now, fleetd_core::jobstatus::STALE_DONE_SECS, 100)
-                .unwrap();
+        let closed = close_stale_tasks(
+            &c,
+            &hosts,
+            now,
+            fleetd_core::jobstatus::STALE_DONE_SECS,
+            48 * 3600,
+            100,
+        )
+        .unwrap();
         assert_eq!(
             closed,
-            vec!["100-stale-a".to_string(), "101-stale-b".to_string()],
+            vec![
+                "400-ancient-ghost".to_string(),
+                "100-stale-a".to_string(),
+                "101-stale-b".to_string(),
+            ],
             "{closed:?}"
         );
-        assert_eq!(task_row(&c, "100-stale-a").unwrap().unwrap().state, "done");
+        assert_eq!(
+            task_row(&c, "100-stale-a").unwrap().unwrap().state,
+            "skipped",
+            "the reaper skips: no finish report was ever seen"
+        );
+        assert_eq!(task_row(&c, "400-ancient-ghost").unwrap().unwrap().state, "skipped");
         assert_eq!(task_row(&c, "200-warm").unwrap().unwrap().state, "dispatched");
-        assert_eq!(task_row(&c, "300-ghost").unwrap().unwrap().state, "dispatched");
+        assert_eq!(
+            task_row(&c, "300-ghost").unwrap().unwrap().state,
+            "dispatched",
+            "young and unsignalled stays for a later pass"
+        );
         // Idempotence across ticks: the second pass finds nothing to close.
-        assert!(close_stale_tasks(&c, &hosts, now, fleetd_core::jobstatus::STALE_DONE_SECS, 100)
-            .unwrap()
-            .is_empty());
+        assert!(close_stale_tasks(
+            &c,
+            &hosts,
+            now,
+            fleetd_core::jobstatus::STALE_DONE_SECS,
+            48 * 3600,
+            100,
+        )
+        .unwrap()
+        .is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normalize_stamps_done_rows_that_never_got_a_finish_time() {
+        // DASH-TRUTH-001 ③: 31 field rows read state='done' with
+        // finished_at NULL — in_flight counted the corpses. One pass stamps
+        // them; terminal-but-pending states (review) and live rows stay.
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        let now = 5_000;
+        c.execute(
+            "INSERT INTO dispatches (seat, tag, fired_at, state) VALUES ('kode','k1',100,'done')",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO dispatches (seat, tag, fired_at, state, finished_at) VALUES ('kode','k2',200,'done',300)",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO dispatches (seat, tag, fired_at, state) VALUES ('kode','k3',400,'review')",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO dispatches (seat, tag, fired_at, state) VALUES ('kode','k4',500,'active')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(normalize_dispatch_finishes(&c, now).unwrap(), 1);
+        assert_eq!(in_flight_count_at(&c), 2, "review + active still fly");
+        assert_eq!(normalize_dispatch_finishes(&c, now).unwrap(), 0, "idempotent");
     }
 }
