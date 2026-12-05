@@ -26,8 +26,10 @@ serde_json = "1"
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_Security", "Win32_System_Pipes", "Win32_System_IO", "Win32_System_DataExchange", "Win32_System_Memory"] }
 
 # Linux desktop face (FLEET-DESKTOP-UI-001 leg 2): a StatusNotifierItem over
-# DBus (ksni), no GTK — the same pure fleet view (stream.rs/board.rs) drives
-# it. Runtime needs a libdbus-1.so on the ship (usually already present).
+# DBus (ksni 0.3, zbus — pure Rust, no libdbus-1.so needed at runtime), no
+# GTK — the same pure fleet view (stream.rs/board.rs) drives it. The
+# blocking + async-io features keep the tray free of tokio; ksni 0.2 is what
+# dragged in dbus-codegen -> clap 2.34 -> atty (DEPENDABOT-10, KSNI-03).
 [target.'cfg(target_os = "linux")'.dependencies]
-ksni = "0.2"
+ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
 serde_json = "1"

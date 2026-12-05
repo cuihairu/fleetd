@@ -129,7 +129,7 @@ impl ksni::Tray for FleetTray {
 /// flagship box, the configured flagship on a ship — `stream::base_url`),
 /// composed into the same fleet view the Windows panel renders. Cached
 /// through the handle; never touches the shell's thread.
-pub fn refresh(handle: &ksni::Handle<FleetTray>) {
+pub fn refresh(handle: &ksni::blocking::Handle<FleetTray>) {
     let health = stream::health_fetch();
     handle.update(|tray| match health {
         Some(json) => {
@@ -148,8 +148,11 @@ pub fn refresh(handle: &ksni::Handle<FleetTray>) {
 /// Run the indicator until the menu's quit row fires. Blocking: the caller
 /// (the `tray` binary's main on Linux) treats a return as process exit, the
 /// same contract as the Windows `wait_forever`. A missing DBus session
-/// (headless box) returns an error instead of hanging.
+/// (headless box) returns an error instead of hanging — ksni 0.3 registers
+/// with StatusNotifierWatcher during `spawn`, so that failure surfaces here
+/// before any thread is started.
 pub fn run() -> Result<(), String> {
+    use ksni::blocking::TrayMethods;
     let quit = Arc::new(AtomicBool::new(false));
     let tray = FleetTray {
         status: "fleetd — 连接旗舰…".into(),
@@ -160,12 +163,15 @@ pub fn run() -> Result<(), String> {
         )),
         quit: quit.clone(),
     };
-    let service = ksni::TrayService::new(tray);
-    // The one Handle moves into the tick thread: it refreshes the cache and
-    // watches the quit row. `run()` below consumes the service and blocks
-    // until `handle.shutdown()` (quit row or a DBus failure) ends it.
-    let handle = service.handle();
+    // Handle is Clone in 0.3: the tick thread gets its own and keeps the
+    // 0.2 shape — refresh, watch the quit row, call shutdown. There is no
+    // blocking "wait for the service to end" on Handle (wait() lives on the
+    // ShutdownAwaiter returned by shutdown()), so this thread polls
+    // is_closed() until the tick thread's shutdown lands — a 200 ms sleep
+    // on an atomic in a tray process is nothing.
+    let handle = tray.spawn().map_err(|e| e.to_string())?;
     let tick = {
+        let handle = handle.clone();
         std::thread::Builder::new()
             .name("fleetd-indicator-tick".into())
             .spawn(move || loop {
@@ -178,9 +184,11 @@ pub fn run() -> Result<(), String> {
             })
             .map_err(|e| e.to_string())?
     };
-    let result = service.run();
+    while !handle.is_closed() {
+        std::thread::sleep(Duration::from_millis(200));
+    }
     let _ = tick.join();
-    result.map_err(|e| e.to_string())
+    Ok(())
 }
 
 #[cfg(test)]
