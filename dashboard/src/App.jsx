@@ -46,7 +46,7 @@ function ViaBadge({ via }) {
   return <span className={`badge via ${via}`} title="how this host is reached — same decision as fleetd iroh status">via {via}</span>;
 }
 
-function MachineGrid({ loads, machines, resources, routes, onPick }) {
+function MachineGrid({ loads, machines, resources, routes }) {
   const gates = useMemo(() => {
     const m = {};
     (loads?.hosts || []).forEach((h) => { m[h.host] = h; });
@@ -68,7 +68,7 @@ function MachineGrid({ loads, machines, resources, routes, onPick }) {
         const m = (machines || []).find((x) => x.id === name || x.channel === `ssh:${name}`);
         const stale = (g.age_secs ?? STALE_SECS + 1) > STALE_SECS;
         return (
-          <div className={`card${stale ? ' stale' : ''}`} key={name} onClick={() => onPick(name)}>
+          <div className={`card${stale ? ' stale' : ''}`} key={name}>
             <h3>
               <span className={`dot${(r.tools ?? 0) > 0 || r.vm ? ' on' : ''}`} />
               <span>{name}</span>
@@ -111,7 +111,7 @@ function TaskTable({ rows }) {
   );
 }
 
-function TasksView({ onWatch, onPick }) {
+function TasksView({ onWatch }) {
   const { data: queue } = usePoll('/v1/queue');
   const { data: summary } = usePoll('/v1/fleet/summary');
   const { data: loads } = usePoll('/v1/load');
@@ -129,7 +129,7 @@ function TasksView({ onWatch, onPick }) {
     <>
       <section className="panel">
         <h2>Machine resources</h2>
-        <MachineGrid loads={loads} machines={machines} resources={resources} routes={routes} onPick={onPick} />
+        <MachineGrid loads={loads} machines={machines} resources={resources} routes={routes} />
       </section>
       <section className="panel">
         <h2>Task pipeline {queue?.counts ? JSON.stringify(queue.counts) : ''}</h2>
@@ -162,56 +162,15 @@ function TasksView({ onWatch, onPick }) {
   );
 }
 
-function HostView({ host, onBack }) {
-  const { data, error } = usePoll(`/v1/host/${encodeURIComponent(host)}`);
-  return (
-    <>
-      <button className="back" onClick={onBack}>← all hosts</button>
-      <section className="panel">
-        <h2>{host} {data?.load ? <span className={`badge ${data.load.gate}`}>{data.load.gate}</span> : null} <ViaBadge via={data?.via} /></h2>
-        {error && <div style={{ color: 'var(--bad)' }}>{error}</div>}
-        <Bar label="CPU" value={data?.load?.cpu_pct ?? 0} />
-        <Bar label="MEM" value={data?.load?.mem_pct ?? 0} />
-        <Bar label="DISK" value={data?.load?.disk_pct ?? 0} />
-        <p className="barlbl">
-          <span>{(data?.load?.age_secs ?? 0) > STALE_SECS ? 'stale sample' : 'fresh sample'}</span>
-          <span>{data?.load ? `sampled ${ago(data.load.sampled_at)} ago` : 'no sample'}</span>
-        </p>
-        <div className="kv">
-          <b>os / slots</b><span>{data?.machine?.os || '-'} / {data?.machine?.slots ?? 0} ({data?.machine?.running ?? 0} running)</span>
-          <b>capabilities</b><span>{(data?.caps || []).join(', ') || '-'}</span>
-          <b>tools</b><span>{(data?.tools || []).slice(0, 20).join(', ') || '-'}</span>
-          <b>devices</b><span>{(data?.devices || []).map((d) => `${d.name}:${d.state}`).join(', ') || '-'}</span>
-        </div>
-      </section>
-      <section className="panel">
-        <h2>Seats on {host}</h2>
-        <table>
-          <thead><tr><th>seat</th><th>state</th><th>open</th><th>blocked</th><th>last seen</th></tr></thead>
-          <tbody>
-            {(data?.seats || []).map((s) => (
-              <tr key={s.seat}><td>{s.seat}</td><td>{s.state}</td><td>{s.open}</td><td>{s.blocked}</td><td>{ago(s.last_event_ts)}</td></tr>
-            ))}
-          </tbody>
-        </table>
-      </section>
-      <section className="panel">
-        <h2>In-flight tasks</h2>
-        <TaskTable rows={data?.tasks} />
-      </section>
-    </>
-  );
-}
-
-function HostOverview({ onPick }) {
+function HostOverview() {
   const { data: loads } = usePoll('/v1/load');
   const { data: machines } = usePoll('/v1/machines');
   const { data: resources } = usePoll('/v1/resources');
   const { data: routes } = usePoll('/v1/routes');
   return (
     <>
-      <FleetMapView onPick={onPick} />
-      <MachineGrid loads={loads} machines={machines} resources={resources} routes={routes} onPick={onPick} />
+      <FleetMapView />
+      <MachineGrid loads={loads} machines={machines} resources={resources} routes={routes} />
     </>
   );
 }
@@ -221,7 +180,7 @@ function HostOverview({ onPick }) {
 // of `fleetd fleet map`. Rows are one per machine across the fleet, not per
 // ssh host: a pulled ship's snapshot joins here too. A row's load comes
 // from the ledger's own sample, so "-" means "no sample", never zero.
-function FleetMapView({ onPick }) {
+function FleetMapView() {
   const { data, error } = usePoll('/v1/fleet/map');
   const rows = data?.machines || [];
   const totals = rows.reduce(
@@ -248,7 +207,7 @@ function FleetMapView({ onPick }) {
           </thead>
           <tbody>
             {rows.map((r) => (
-              <tr key={r.machine} className={stale(r) ? 'stale-row' : ''} onClick={() => onPick?.(r.machine)} style={{ cursor: 'pointer' }} title={`open ${r.machine}`}>
+              <tr key={r.machine} className={stale(r) ? 'stale-row' : ''}>
                 <td>{r.machine}</td>
                 <td>{r.seats}</td>
                 <td>{r.inflight}</td>
@@ -409,7 +368,6 @@ function SeatStreamView({ seat, onBack }) {
 export default function App() {
   const initial = useMemo(() => parseParams(window.location.search), []);
   const [view, setView] = useState(initial.view === 'host' ? 'host' : initial.view === 'health' ? 'health' : initial.view === 'seat' && initial.seat ? 'seat' : 'tasks');
-  const [host, setHost] = useState(initial.host);
   const [seat, setSeat] = useState(initial.seat);
   // Phone landing: single-column host mode by default (design DASH-3a §3).
   useEffect(() => {
@@ -418,12 +376,7 @@ export default function App() {
 
   const switchView = (v) => {
     setView(v);
-    setParams(v, v === 'host' ? host : '', v === 'seat' ? seat : '');
-  };
-  const pick = (h) => {
-    setHost(h);
-    setView('host');
-    setParams('host', h);
+    setParams(v, '', v === 'seat' ? seat : '');
   };
   const watch = (s) => {
     setSeat(s);
@@ -442,7 +395,7 @@ export default function App() {
         <div className="meta">auto-refresh 30s · {hm(Date.now() / 1000)}</div>
       </header>
       <main>
-        {view === 'tasks' ? <TasksView onWatch={watch} onPick={pick} /> : view === 'health' ? <HealthView onWatch={watch} /> : view === 'seat' && seat ? <SeatStreamView seat={seat} onBack={() => switchView('tasks')} /> : host ? <HostView host={host} onBack={() => switchView('tasks')} /> : <HostOverview onPick={pick} />}
+        {view === 'tasks' ? <TasksView onWatch={watch} /> : view === 'health' ? <HealthView onWatch={watch} /> : view === 'seat' && seat ? <SeatStreamView seat={seat} onBack={() => switchView('tasks')} /> : <HostOverview />}
       </main>
     </>
   );
