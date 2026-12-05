@@ -41,7 +41,11 @@ pub fn parse_dashboard_conf(text: &str) -> (Option<String>, Option<u16>) {
 }
 
 fn read_dashboard_conf() -> (Option<String>, Option<u16>) {
-    let home = std::env::var("USERPROFILE").unwrap_or_default();
+    // Windows keeps the profile in USERPROFILE; unix homes in HOME (the
+    // Linux desktop face reads the same conf — FLEET-DESKTOP-UI-001).
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .unwrap_or_default();
     let path = std::path::Path::new(&home)
         .join(".fleetd")
         .join("dashboard.conf");
@@ -104,7 +108,7 @@ pub fn resolve_board_url() -> String {
 /// carries its in-flight task line (id + repo + state + head + stall
 /// marker). Machines render in their own hosts section, fed by the board
 /// answer's `hosts` array (/v1/load data).
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 pub fn board_lines(json: &str) -> Vec<String> {
     let v: serde_json::Value = match serde_json::from_str(json) {
         Ok(v) => v,
@@ -238,7 +242,7 @@ pub const MAX_MENU_SEATS: usize = 40;
 
 /// One seat as the menu and the detail view show it, parsed from the
 /// `health` answer's `seats` array. Pure data — no win32 types.
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeatView {
     pub seat: String,
@@ -269,7 +273,7 @@ fn level_rank(level: &str) -> u8 {
 
 /// Parse the `health` socket answer into seat views, worst first. Garbage
 /// in, empty list out — the menu just loses the seats block, it never fails.
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 pub fn seat_views(json: &str) -> Vec<SeatView> {
     let v: serde_json::Value = match serde_json::from_str(json) {
         Ok(v) => v,
@@ -320,7 +324,7 @@ pub fn seat_views(json: &str) -> Vec<SeatView> {
 /// from HEALTH-VOCAB-001):
 /// `✖ kode · 2 in flight · stuck 1 · idle 5m — j1 repo running 25%`. The mark carries
 /// the level: ○ idle, ● busy, ▲ stuck, ✖ dead.
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 pub fn seat_label(v: &SeatView) -> String {
     let mark = match v.level.as_str() {
         "dead" => "✖",
@@ -349,7 +353,7 @@ pub fn seat_label(v: &SeatView) -> String {
 /// alias — the same name `fleetd host hosts` lists. Seat and host are
 /// charset-checked here because this string is about to be executed: the
 /// pure layer is the place to refuse anything that is not a plain name.
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 pub fn attach_command(seat: &str, host: &str, self_host: &str) -> Option<String> {
     fn plain(s: &str) -> bool {
         !s.is_empty()
@@ -371,7 +375,7 @@ pub fn attach_command(seat: &str, host: &str, self_host: &str) -> Option<String>
 /// mirror row, task brief, evidence path, last pane capture. Same contract
 /// as board_lines: garbage renders the disconnected line, an error answer
 /// renders its message; neither ever fails.
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 pub fn seat_detail_lines(json: &str) -> Vec<String> {
     let v: serde_json::Value = match serde_json::from_str(json) {
         Ok(v) => v,

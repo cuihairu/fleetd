@@ -69,7 +69,61 @@ fn single_instance(role: &str) -> bool {
     false
 }
 
-#[cfg(not(target_os = "windows"))]
+/// Linux desktop face (FLEET-DESKTOP-UI-001 leg 2): the same single-instance
+/// contract, a pid file under ~/.fleetd (HOME, not USERPROFILE), liveness
+/// checked via /proc — no tasklist on unix. Then the indicator owns the
+/// process: run() blocks while the icon lives, and a missing DBus session
+/// (headless box) exits honestly instead of hanging.
+#[cfg(target_os = "linux")]
 fn main() {
-    println!("fleetd-tray: windows only (tray is a Windows shell surface)");
+    if !single_instance("tray") {
+        eprintln!("fleetd-tray: already running; refusing double start");
+        std::process::exit(75);
+    }
+    if let Err(e) = fleetd_tray_lib::indicator::run() {
+        eprintln!("fleetd-tray: no desktop session bus ({e})");
+        std::process::exit(74);
+    }
+}
+
+/// Atomic pid-file single-instance check, unix flavor of the Windows one:
+/// create_new loses the race honestly; a stale file whose owner pid is dead
+/// (no /proc/<pid>) gets reclaimed once.
+#[cfg(target_os = "linux")]
+fn single_instance(role: &str) -> bool {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    let path = std::path::Path::new(&home)
+        .join(".fleetd")
+        .join(format!("{role}.pid"));
+    for _ in 0..2 {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut f) => {
+                use std::io::Write as _;
+                let _ = f.write_all(std::process::id().to_string().as_bytes());
+                return true;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let owner = std::fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u32>().ok());
+                if let Some(pid) = owner {
+                    if std::path::Path::new("/proc").join(pid.to_string()).exists() {
+                        return false; // genuinely owned by a live process
+                    }
+                }
+                let _ = std::fs::remove_file(&path); // stale — reclaim
+            }
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+fn main() {
+    println!("fleetd-tray: tray surfaces exist for windows and linux");
 }

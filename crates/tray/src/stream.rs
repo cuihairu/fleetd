@@ -20,7 +20,7 @@
 //!
 //! The wire fns are pure std (no windows-sys, no serde) so Linux CI compiles
 //! and tests the framing everywhere; the JSON-shaping helpers are gated like
-//! board.rs (`#[cfg(any(target_os = "windows", test))]`) so non-Windows
+//! board.rs (`#[cfg(any(target_os = "windows", target_os = "linux", test))]`) so non-Windows
 //! runtime builds still carry no JSON crate.
 
 use std::io::{Read, Write};
@@ -316,7 +316,7 @@ pub fn sse_tail_once(
 
 /// The tray's whole HTTP health fetch: GET /v1/health with the resolved
 /// base + auth. None on any failure.
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 pub fn health_fetch() -> Option<String> {
     let base = base_url()?;
     http_get(&base, "/v1/health", auth_header().as_deref(), Duration::from_millis(4000))
@@ -327,7 +327,7 @@ pub fn health_fetch() -> Option<String> {
 /// "active"` — the stream-seat runner's channel state, which queue dispatch
 /// counters do not see). The remote status line's number — /v1/status itself
 /// is loopback-only, so a ship's tray counts from here.
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 pub fn busy_count(health_json: &str) -> i64 {
     let v: serde_json::Value = match serde_json::from_str(health_json) {
         Ok(v) => v,
@@ -341,7 +341,7 @@ pub fn busy_count(health_json: &str) -> i64 {
 
 /// One health seat row's busy test, shared by the counter and the tail
 /// picker (a seat only gets an SSE tail read when it is doing something).
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 fn seat_busy(s: &serde_json::Value) -> bool {
     s["inflight"].as_i64().unwrap_or(0) > 0
         || s["level"].as_str() == Some("busy")
@@ -353,7 +353,7 @@ fn seat_busy(s: &serde_json::Value) -> bool {
 /// seat with live transcript lines, those lines indented — the realtime
 /// progress the web board does not carry. `live` maps seat name → the tail
 /// lines fetched for it (empty for idle seats).
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 pub fn fleet_stream_lines(health_json: &str, live: &[(String, Vec<String>)]) -> Vec<String> {
     let views = crate::board::seat_views(health_json);
     if views.is_empty() {
@@ -379,7 +379,7 @@ pub fn fleet_stream_lines(health_json: &str, live: &[(String, Vec<String>)]) -> 
 /// One seat's stream-detail view: that seat's health row, then its live
 /// transcript tail. Used by the seats submenu's view-details row when the
 /// local socket has no flagship for it.
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 pub fn seat_stream_lines(health_json: &str, seat: &str, tail: &[String]) -> Vec<String> {
     let views = crate::board::seat_views(health_json);
     let Some(v) = views.iter().find(|v| v.seat == seat) else {

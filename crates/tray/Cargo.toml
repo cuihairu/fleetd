@@ -24,3 +24,10 @@ serde_json = "1"
 [target.'cfg(target_os = "windows")'.dependencies]
 serde_json = "1"
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_Security", "Win32_System_Pipes", "Win32_System_IO"] }
+
+# Linux desktop face (FLEET-DESKTOP-UI-001 leg 2): a StatusNotifierItem over
+# DBus (ksni), no GTK — the same pure fleet view (stream.rs/board.rs) drives
+# it. Runtime needs a libdbus-1.so on the ship (usually already present).
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = "0.2"
+serde_json = "1"
