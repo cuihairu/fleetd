@@ -32,7 +32,7 @@
 | ⑤ ATTACH-REMOTE-001 面② relay 封装 | `--via relay` 已落：self-invocation 过 `relay exec` CLI 面，argv 对齐真解析器，follow 透传 `-f`；无真机验收 | 18:40 | work-runner 无直达路径同验（relay 模式） |
 | ⑥ 静态 musl 前置 | DIST-SH-WINGET release job 产物推 work-runner，免 LD_LIBRARY_PATH 手跑（FLEET-REMOTE-VIEW-001 前置）。**2026-12-05 完成（形态=自携带 runtime 的 glibc 构建，非 musl——根因=work-runner glibc 2.41 无墙，缺的是 libpython3.14；DT_RPATH $ORIGIN+bundle libpython+stdlib 容器全链 HTTP 200 验证）** | 已完成 | 产物落 work-runner+指纹 c7a59c4bf9afcbc9 一致+env -i 手跑绿；证据 dist-sh-winget-selfcontained/ |
 | ⑦ 总验收 | work-runner terminal attach kode 2 分钟+imac 同验 | 19:30 | 用户目标达成 |
-| ⑧ FLEET-REMOTE-VIEW-001 面① | task computer terminal attach 经 iroh/relay（静态产物落地后） | 20:30 | work-runner terminal attach kode 流式 2 分钟 |
+| ⑧ FLEET-REMOTE-VIEW-001 面① | task computer terminal attach 经 iroh/relay（静态产物落地后）。**2026-12-05 完成**：work-runner 自携带 bundle（指纹 c7a59c4bf9afcbc9，env -i 零 env）`seat attach kode --via http://10.147.19.130:3790 -f` 135 秒流式 205 行/66935 字节， kode turn 12 尾+turn 13 真回合内容（probe 回复 14:51 CST），timeout 切断 rc=124 席位无恙；本腿走 ZT 直达旗舰 SSE（relay 臂=无 HTTP 路径 fallback，真机验收仍欠不变） | 已完成 14:52 | docs/evidence/fleet-remote-view-001/（README+attach-kode-135s.log，54ded46） |
 | ⑨ FLEET-REMOTE-VIEW-001 面② | fleetd-tray 席位流视图（Windows+Linux 同面），旗舰 SSE 数据源 | 21:00 | imac tray 面板看 kode/falcon 实时状态行 |
 | ⑩ FLEET-DESKTOP-UI-001 | 桌面托盘完整化（Windows 原生面板+Linux AppIndicator+macOS NSStatusItem），数据走 flagship.sock | 22:00 | 三平台桌面不解终端看舰队状态 |
 | ⑪ SEAT-FEED-B1 falcon live 链 | 欠一发 completed stop→feed；不硬杀（用户令），随其用户补充单回合收口自动落 | 回合结束后 10 分钟内 | events seat_feed 行+transcript |
