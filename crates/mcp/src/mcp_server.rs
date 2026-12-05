@@ -303,16 +303,24 @@ impl FleetMcp {
                 q.id, row.claimed_by, q.seat
             );
         }
-        if !std::path::Path::new(&q.evidence).exists() {
-            return format!("refused: evidence path {} does not exist", q.evidence);
-        }
-        match c.execute(
-            "UPDATE task_queue SET status='done', evidence_path=?2 WHERE id=?1 AND claimed_by=?3",
-            rusqlite::params![q.id, q.evidence, q.seat],
-        ) {
-            Ok(n) if n == 1 => format!("job {} marked done (evidence: {})", q.id, q.evidence),
-            Ok(_) => "refused: job not in a completable state".into(),
-            Err(e) => format!("done error: {e}"),
+        // GATE-QUEUE-E2E-001 follow-up: route through the same gate-aware
+        // face as the CLI (`store::queue::request_done`) instead of a bare
+        // UPDATE. The old direct write let an MCP seat close an adversarial
+        // ticket without the checker ever running — found live when the
+        // production green probe closed as done in seconds with no review
+        // stamp. request_done validates the evidence reference, consults
+        // the acceptance gate, and CAS-guards the state transition.
+        match store::queue::request_done(&c, &q.id, q.seat.as_str(), q.evidence.as_str()) {
+            Ok(outcome) => match outcome {
+                store::queue::DoneOutcome::DirectDone => {
+                    format!("job {} marked done (evidence: {})", q.id, q.evidence)
+                }
+                store::queue::DoneOutcome::Review => format!(
+                    "job {} handed to review — the gate checker will verify it; evidence: {}",
+                    q.id, q.evidence
+                ),
+            },
+            Err(e) => format!("refused: {}", ledger_error_text(&e)),
         }
     }
 
