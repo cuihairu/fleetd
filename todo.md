@@ -115,7 +115,7 @@
 ## 执行面（EXECUTOR-001 任务书 + D2/D5/D6）
 
 - [x] EXECUTOR-001 [P2] 席位环境类型登记 + libtmux：seats 表加 executor 列（tmux/container/native/vm，默认 tmux），dispatch 按 executor 路由（非 tmux 先占位明确报错），/v1/fleet 加列；libtmux-rs（pin 0.1.2）进 fleetd-core，新代码用 typed API，tmux_run 14 处调用点渐进迁移不翻：验收=单测 + `fleetd fleet` 显示 executor 列（2026-12-03 核验即勾=各半已随既有交付落地：executor 列=schema v2（ledger.rs:257，默认 tmux）；路由=events.rs executor_map+machine 行防御过滤；/v1/fleet 与 `fleetd fleet` 均显 executor 列（实测输出在列）；libtmux typed API 转生产=单B 25916c3；本机 tmux_run 的后续迁移见 LIBTMUX-MIGRATE 验收记录）
-- [ ] EXECUTOR-003 [P3] 容器 Executor 试点（D2 远期预案，用户令「先把目前的问题解决」）：ContainerExecutor 作 Executor trait 第二实现，选 seep 或 fishpond 单席位验证镜像矩阵（Go/TS/Rust/Node + claude CLI + 凭据挂载），跑通再扩，Windows 席维持 tmux：验收=容器席完成一张单且 Stop hook / transcript volume 链完整
+- [ ] EXECUTOR-003 [P3] 容器 Executor 试点（D2 远期预案，用户令「先把目前的问题解决」）：ContainerExecutor 作 Executor trait 第二实现，选 seep 或 fishpond 单席位验证镜像矩阵（Go/TS/Rust/Node + claude CLI + 凭据挂载），跑通再扩，Windows 席维持 tmux：验收=容器席完成一张单且 Stop hook / transcript volume 链完整（**设计面已落 2026-12-05 @ 1fcb6d4**：`SeatExecutor` trait（alive/capture/feed 三操作=现有调用点真实共用集；fire/stop 留试点接线）+ registry 插件形状（仿 agent::registry）；`ContainerExecutor` 代码桩=argv 构造器真实可测（run --rm -i 挂 /workspace /channel /creds:ro、prompt 走 stdin 禁 argv 禁 -t）、守护进程面显式 not-wired；宿主编排回合选型=transcript/stop 事件链与 stream 面字节同构，channel bind-mount 即卷链证明；镜像矩阵钉版兜底、EnvSpec 任务声明优先；`route_executor` container 闸未翻（翻闸=实弹第一步）。StubExecutor 测试桩+306 core 测试绿。实弹半张清单见 docs/design/container-executor.md）
 
 ## 调度与可靠性
 
