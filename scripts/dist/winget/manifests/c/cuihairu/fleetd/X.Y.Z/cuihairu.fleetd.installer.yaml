@@ -1,0 +1,25 @@
+# winget installer manifest template (DIST-SH-WINGET ③). X.Y.Z and both
+# sha256 placeholders are replaced at publish time — version numbers are
+# the user's call (release red line), and the hashes come from the
+# release's SHA256SUMS-windows.txt. See README.md for the full procedure.
+PackageIdentifier: cuihairu.fleetd
+PackageVersion: X.Y.Z
+Installers:
+  - Architecture: x64
+    InstallerType: zip
+    InstallerUrl: https://github.com/cuihairu/fleetd/releases/download/vX.Y.Z/fleetd-windows.zip
+    # outer zip hash from SHA256SUMS-windows.txt at publish time
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+    NestedInstallerType: portable
+    NestedInstallerFiles:
+      - RelativeFilePath: fleetd.exe
+        PortableCommandAlias: fleetd
+      - RelativeFilePath: tray.exe
+        PortableCommandAlias: fleetd-tray
+    InstallerSwitches:
+      Silent: --silent
+      SilentWithProgress: --silent
+    UpgradeBehavior: uninstallPrevious
+    ReleaseDate: 2026-12-04
+ManifestType: installer
+ManifestVersion: 1.6.0

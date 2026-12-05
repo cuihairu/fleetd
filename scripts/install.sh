@@ -43,12 +43,13 @@ case "$uname_m" in
   *) die "unsupported arch '$uname_m'" ;;
 esac
 
-# glibc floor (ticket: glibc 2.31+): the gnu build links the runner's libc.
+# glibc floor: the gnu build carries libpython3.14 (bundled since the
+# self-contained face, DIST-SH-WINGET), whose symbols need glibc 2.38+.
 if command -v ldd >/dev/null 2>&1; then
   GLIBC=$(ldd --version 2>/dev/null | sed -n '1s/.* \([0-9][0-9]*\.[0-9][0-9]*\)$/\1/p')
   case "${GLIBC:-0}" in
     0) say "warn: could not read glibc version; continuing" ;;
-    2.0|2.1|2.2*|2.30|2.2*|2.1*) die "glibc $GLIBC too old for the gnu build (need 2.31+)" ;;
+    2.[0-2]*|2.3[0-7]) die "glibc $GLIBC too old for the gnu build (need 2.38+)" ;;
     *) ;;
   esac
 fi
@@ -74,6 +75,16 @@ tar -xzf "$TMP/$ASSET" -C "$TMP"
 mkdir -p "$(dirname "$BIN")"
 mv "$TMP/fleetd" "$BIN"
 chmod +x "$BIN"
+# the bundled runtime lands beside the binary (DT_RPATH $ORIGIN resolves
+# the .so there; runtime/lib carries the stdlib the embedded interpreter
+# needs on ships without the system python package)
+if [ -f "$TMP/libpython3.14.so.1.0" ]; then
+  mv "$TMP/libpython3.14.so.1.0" "$(dirname "$BIN")/libpython3.14.so.1.0"
+fi
+if [ -d "$TMP/runtime" ]; then
+  rm -rf "$(dirname "$BIN")/runtime"
+  cp -r "$TMP/runtime" "$(dirname "$BIN")/runtime"
+fi
 if [ -x "$TMP/tray" ]; then
   mv "$TMP/tray" "$(dirname "$BIN")/fleetd-tray"
   chmod +x "$(dirname "$BIN")/fleetd-tray"

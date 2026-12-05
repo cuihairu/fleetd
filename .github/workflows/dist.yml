@@ -39,7 +39,12 @@ jobs:
       - name: i18n gate (no CJK in comments)
         run: python3 scripts/ci/check_no_cjk_comments.py
 
-      - name: Build fleetd + tray (native gnu)
+      - name: Build fleetd + tray (native gnu, RUNPATH $ORIGIN)
+        env:
+          # DIST-SH-WINGET self-contained face: the binary resolves its
+          # bundled libpython from its own directory, so a node without
+          # libpython3.14 runs it with no LD_LIBRARY_PATH hand-holding.
+          RUSTFLAGS: -C link-arg=-Wl,-rpath,$ORIGIN
         run: cargo build --release -p fleetd -p tray
 
       # Real gate, same ruling as the windows job (c98bb82): a red test
@@ -53,12 +58,47 @@ jobs:
         run: |
           grep -E "^test .* \.\.\. FAILED" target/test.log | sed 's/^/::error title=linux test failed::/' || true
 
-      - name: Package (tar.gz + sha256 manifest)
+      - name: Package (tar.gz + sha256 manifest + clean-env gates)
         run: |
-          mkdir -p dist
+          mkdir -p dist/runtime/lib
           cp target/release/fleetd target/release/tray dist/
-          tar -czf fleetd-linux-gnu.tar.gz -C dist fleetd tray
+          # the embedded python rides the tarball (pyo3 links the
+          # setup-python build; ships without the system python package
+          # cannot boot it — the 2026-11-28 work-runner encodings crash):
+          # the shared lib beside the exe (DT_RPATH $ORIGIN, transitive-safe
+          # via --disable-new-dtags) and the stdlib under runtime/lib (the
+          # pyhost unix bundle convention: PYTHONHOME=runtime + PYTHONPATH).
+          LIBDIR=$(python3 -c "import sysconfig; print(sysconfig.get_config_var('LIBDIR'))")
+          PREFIX=$(python3 -c "import sysconfig; print(sysconfig.get_config_var('prefix'))")
+          cp "$LIBDIR"/libpython3.14.so.1.0 dist/
+          cp -r "$PREFIX"/lib/python3.14 dist/runtime/lib/python3.14
+          rm -rf dist/runtime/lib/python3.14/test dist/runtime/lib/python3.14/__pycache__
+          find dist/runtime -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true
+          tar -czf fleetd-linux-gnu.tar.gz -C dist fleetd tray libpython3.14.so.1.0 runtime
           sha256sum fleetd-linux-gnu.tar.gz > SHA256SUMS-linux.txt
+          # Gate 1 — no env at all: env -i drops LD_LIBRARY_PATH (which
+          # setup-python exports for every later step) and the runner has
+          # no system libpython3.14 — only DT_RPATH $ORIGIN plus the
+          # bundled .so can make this boot.
+          V=$(env -i ./dist/fleetd --version)
+          echo "clean-env probe: $V"
+          case "$V" in
+            0.1.0+g*) ;;
+            *) echo "::error title=clean-env gate::binary cannot boot without env: $V"; exit 1 ;;
+          esac
+          # Gate 2 — serve boot proves the bundled stdlib: the embedded
+          # interpreter initializes during serve startup and dies with
+          # `No module named encodings` when the runtime tree is broken.
+          env -i ./dist/fleetd serve --http --port 3791 --no-iroh --no-tmux-hooks > dist/serve-boot.log 2>&1 &
+          SPID=$!
+          sleep 10
+          kill -9 $SPID 2>/dev/null || true
+          grep -q "event endpoint: http://127.0.0.1:3791" dist/serve-boot.log || {
+            echo "::error title=serve-boot gate::serve did not bind (bundled stdlib broken?)"
+            cat dist/serve-boot.log
+            exit 1
+          }
+          echo "serve-boot gate: bound 3791 with the bundled runtime"
 
       - name: Upload artifact (push runs stop here)
         uses: actions/upload-artifact@v4

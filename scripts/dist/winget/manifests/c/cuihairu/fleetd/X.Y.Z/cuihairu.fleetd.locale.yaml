@@ -1,0 +1,20 @@
+# winget locale manifest template (DIST-SH-WINGET ③). Version and
+# release-notes placeholders are replaced at publish time (release red
+# line: the version is the user's call).
+PackageIdentifier: cuihairu.fleetd
+PackageVersion: X.Y.Z
+PackageLocale: en-US
+Publisher: cuihairu
+PackageName: fleetd
+License: MIT
+ShortDescription: Fleet control plane - flagship serve and ship agent for a fleet of machines
+Description: |-
+  fleetd organizes your machine fleet: one flagship (control center) plus
+  member ships. Dispatch, seat watch, iroh mesh, the dashboard and the
+  Windows tray ship in one package. The service face installs with
+  `fleetd.exe install-service`; nightly builds roll on the `nightly` tag,
+  formal versions appear here when released.
+PackageUrl: https://github.com/cuihairu/fleetd
+ReleaseNotesUrl: https://github.com/cuihairu/fleetd/releases/tag/vX.Y.Z
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

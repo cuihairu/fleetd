@@ -1254,6 +1254,27 @@ pub fn channel_self_update(base: &str, check_only: bool) -> Result<String> {
         let _ = std::fs::rename(&bak, &exe);
         bail!("place the new binary: {e:#} (old binary restored)");
     }
+    // The bundled runtime rides the swap (DIST-SH-WINGET self-contained
+    // face): a linux tarball carrying libpython and the runtime/ stdlib
+    // tree must land them beside the exe — DT_RPATH $ORIGIN resolves the
+    // .so there, and a node without a system libpython3.14 cannot boot the
+    // swapped binary without it. Best-effort: an older channel tarball
+    // without the bundle skips cleanly, and a failed move surfaces as the
+    // --version probe below (rollback).
+    if !cfg!(windows) {
+        let bundled = tmp.join("libpython3.14.so.1.0");
+        if bundled.is_file() {
+            let dest = exe.with_file_name("libpython3.14.so.1.0");
+            std::fs::rename(&bundled, &dest)
+                .with_context(|| format!("place the bundled runtime at {}", dest.display()))?;
+        }
+        let runtime = tmp.join("runtime");
+        if runtime.is_dir() {
+            let dest = exe.with_file_name("runtime");
+            copy_dir_all(&runtime, &dest)
+                .with_context(|| format!("place the bundled runtime tree at {}", dest.display()))?;
+        }
+    }
     if !probed_ok || version_of(&exe) == "?" {
         let _ = std::fs::rename(&exe, &new_bin);
         let _ = std::fs::rename(&bak, &exe);
@@ -1266,6 +1287,24 @@ pub fn channel_self_update(base: &str, check_only: bool) -> Result<String> {
         " (linux: restart the unit if one points here — `fleetd serve install` idempotent)"
     };
     Ok(format!("selfupdate: {before} -> {} from {base}{hint}", version_of(&exe)))
+}
+
+/// Recursive copy for the bundled runtime tree: tmp (/tmp) and the exe
+/// (~/.local/bin) usually live on different filesystems, so a rename
+/// cannot carry the directory — walk and copy instead.
+fn copy_dir_all(src: &std::path::Path, dest: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dest)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let to = dest.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_all(&entry.path(), &to)?;
+        } else {
+            std::fs::copy(entry.path(), &to)?;
+        }
+    }
+    Ok(())
 }
 
 fn now_nanos() -> u128 {
