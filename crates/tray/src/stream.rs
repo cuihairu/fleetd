@@ -49,6 +49,40 @@ pub fn base_url() -> Option<String> {
     (!host.is_empty()).then(|| base.trim_end_matches('/').to_string())
 }
 
+/// The configured REMOTE flagship, when the operator pointed the tray at
+/// one: `FLEETD_FLAGSHIP_URL` or dashboard.conf `flagship=`, http only, and
+/// not loopback — loopback means "this box", where the socket face is the
+/// better wire and stays the tray's data plane. When this returns Some,
+/// the whole tray (status line, menu seats, stream panel) watches that
+/// flagship over HTTP: a satellite box that runs its own local serve keeps
+/// showing the fleet it belongs to, not its own private ledger.
+pub fn remote_flagship() -> Option<String> {
+    let conf = board_conf_flagship();
+    let env = std::env::var("FLEETD_FLAGSHIP_URL").ok();
+    remote_flagship_from(env.as_deref(), conf.as_deref())
+}
+
+/// The pure core of `remote_flagship`: the configured address wins over the
+/// conf file (same precedence as `resolve_flagship`), http only, non-empty
+/// host, and loopback never counts as remote.
+fn remote_flagship_from(env: Option<&str>, conf: Option<&str>) -> Option<String> {
+    let configured = env
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| conf.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))?;
+    let rest = configured.trim().trim_end_matches('/').strip_prefix("http://")?;
+    let host = rest.split('/').next()?;
+    if host.is_empty() {
+        return None;
+    }
+    let host_only = host.rsplit_once(':').map(|(h, _)| h).unwrap_or(host);
+    let loopback = matches!(host_only, "127.0.0.1" | "localhost" | "::1");
+    if loopback {
+        return None;
+    }
+    Some(format!("http://{host}"))
+}
+
 /// `flagship=` from %USERPROFILE%\.fleetd\dashboard.conf — the same file the
 /// board row reads, so one setting points both faces at the flagship.
 fn board_conf_flagship() -> Option<String> {
@@ -289,8 +323,10 @@ pub fn health_fetch() -> Option<String> {
 }
 
 /// Busy seat count from a `/v1/health` doc: seats with in-flight work
-/// (`inflight > 0`) or a busy level. The remote status line's number —
-/// /v1/status itself is loopback-only, so a ship's tray counts from here.
+/// (`inflight > 0`), a busy level, or a live stream turn (`state ==
+/// "active"` — the stream-seat runner's channel state, which queue dispatch
+/// counters do not see). The remote status line's number — /v1/status itself
+/// is loopback-only, so a ship's tray counts from here.
 #[cfg(any(target_os = "windows", test))]
 pub fn busy_count(health_json: &str) -> i64 {
     let v: serde_json::Value = match serde_json::from_str(health_json) {
@@ -299,14 +335,17 @@ pub fn busy_count(health_json: &str) -> i64 {
     };
     v["seats"]
         .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter(|s| {
-                    s["inflight"].as_i64().unwrap_or(0) > 0 || s["level"].as_str() == Some("busy")
-                })
-                .count() as i64
-        })
+        .map(|arr| arr.iter().filter(|s| seat_busy(s)).count() as i64)
         .unwrap_or(0)
+}
+
+/// One health seat row's busy test, shared by the counter and the tail
+/// picker (a seat only gets an SSE tail read when it is doing something).
+#[cfg(any(target_os = "windows", test))]
+fn seat_busy(s: &serde_json::Value) -> bool {
+    s["inflight"].as_i64().unwrap_or(0) > 0
+        || s["level"].as_str() == Some("busy")
+        || s["state"].as_str() == Some("active")
 }
 
 /// The seat-stream fleet view (the panel's fleet face): one line per seat
@@ -369,12 +408,35 @@ mod tests {
         "seats": [
             {"seat":"falcon","host":"-","level":"dead","inflight":0,"stuck_review":0,"idle_min":null,"state":null,"task":null},
             {"seat":"kode","host":"coding","level":"busy","inflight":2,"stuck_review":1,"idle_min":0,"state":"busy","task":null},
-            {"seat":"beacon","host":"coding","level":"idle","inflight":0,"stuck_review":0,"idle_min":12,"state":"idle","task":null}
+            {"seat":"beacon","host":"coding","level":"idle","inflight":0,"stuck_review":0,"idle_min":12,"state":"idle","task":null},
+            {"seat":"stream","host":"coding","level":"idle","inflight":0,"stuck_review":0,"idle_min":0,"state":"active","task":null}
         ],
         "alerts": []
     }"#;
 
     // --- dial target / base url -------------------------------------------
+
+    #[test]
+    fn remote_flagship_needs_a_configured_nonloopback_address() {
+        // Nothing configured → local face (socket) stays the data plane.
+        assert_eq!(remote_flagship_from(None, None), None);
+        // Loopback = "this box": the socket face is the better wire there.
+        assert_eq!(remote_flagship_from(Some("http://127.0.0.1:3790"), None), None);
+        assert_eq!(remote_flagship_from(None, Some("http://localhost:3790")), None);
+        // A configured satellite flagship wins over the conf file, env first.
+        assert_eq!(
+            remote_flagship_from(Some("http://192.168.5.188:3790"), Some("http://10.0.0.9:3790")),
+            Some("http://192.168.5.188:3790".to_string())
+        );
+        assert_eq!(
+            remote_flagship_from(None, Some("http://192.168.5.188:3790")),
+            Some("http://192.168.5.188:3790".to_string())
+        );
+        // Blank, https, hostless: no remote plane.
+        assert_eq!(remote_flagship_from(Some("  "), None), None);
+        assert_eq!(remote_flagship_from(Some("https://fleet.lan"), None), None);
+        assert_eq!(remote_flagship_from(Some("http://"), None), None);
+    }
 
     #[test]
     fn dial_target_parses_host_port_and_defaults_3790() {
@@ -428,8 +490,11 @@ mod tests {
     // --- health shaping ----------------------------------------------------
 
     #[test]
-    fn busy_count_reads_inflight_and_level() {
-        assert_eq!(busy_count(HEALTH), 1);
+    fn busy_count_reads_inflight_level_and_active_stream_state() {
+        // kode is busy by level+inflight; "stream" shows the stream-seat
+        // mid-turn shape (queue counters zero, channel state active) — it
+        // counts, or the tray would call a turning seat idle.
+        assert_eq!(busy_count(HEALTH), 2);
         assert_eq!(busy_count("not json"), 0);
         assert_eq!(busy_count(r#"{"seats":[]}"#), 0);
     }
@@ -444,7 +509,7 @@ mod tests {
             ],
         )];
         let lines = fleet_stream_lines(HEALTH, &live);
-        assert_eq!(lines[0], "fleetd — 1 在飞 (远程 @ coding)");
+        assert_eq!(lines[0], "fleetd — 2 在飞 (远程 @ coding)");
         assert!(lines.iter().any(|l| l.contains("kode")));
         assert!(lines.iter().any(|l| l.contains("falcon")));
         let kode_pos = lines.iter().position(|l| l.contains("kode")).unwrap();

@@ -55,7 +55,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
     DestroyMenu, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW,
     KillTimer, PostMessageW, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetTimer,
-    SetWindowTextW, TrackPopupMenu, TranslateMessage, CS_HREDRAW, CS_VREDRAW, HICON, HMENU,
+    SetWindowTextW, ShowWindow, TrackPopupMenu, TranslateMessage, CS_HREDRAW, CS_VREDRAW, HICON,
+    HMENU, SW_SHOWNORMAL,
     ICONINFO, MF_DISABLED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, TPM_BOTTOMALIGN,
     TPM_RIGHTBUTTON, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_PAINT, WM_RBUTTONUP, WM_TIMER,
     WNDCLASSEXW,
@@ -136,8 +137,17 @@ const SOCKET_RETRY_SECS: i64 = 60;
 
 /// The socket fetch every local read goes through: honors the quiet window
 /// so a ship's tray (socket file present, serve long gone — the 2 s recv
-/// timeout case) does not stall the UI thread on every tick.
+/// timeout case) does not stall the UI thread on every tick. When the
+/// operator pointed the tray at a remote flagship (dashboard.conf
+/// `flagship=` or FLEETD_FLAGSHIP_URL, non-loopback), the socket answers for
+/// no fleet the tray should show — a satellite box's local serve would win
+/// the race and mask the flagship (the 12-05 imac acceptance hit exactly
+/// that: imac runs its own serve, its ProgramData socket exists) — so the
+/// whole tray goes HTTP-only.
 fn socket_fetch(cmd: &str) -> Option<String> {
+    if crate::stream::remote_flagship().is_some() {
+        return None;
+    }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -426,6 +436,11 @@ unsafe fn open_panel_for(seat: Option<String>) {
     }
     G_PANEL_OPEN.store(true, Ordering::SeqCst);
     G_PANEL_HWND.store(hwnd as isize, Ordering::SeqCst);
+    // CreateWindowExW without WS_VISIBLE makes a hidden window — show it and
+    // pull it to the front, or the row "opens" nothing (the 12-05 imac
+    // acceptance caught exactly that: the window existed, vis=False).
+    ShowWindow(hwnd, SW_SHOWNORMAL);
+    SetForegroundWindow(hwnd);
     refresh_panel(hwnd);
     // First repaint lands immediately; the timer keeps the data fresh.
     SetTimer(hwnd, PANEL_TIMER_ID, RETRY_MS, None);
@@ -525,12 +540,15 @@ fn panel_fetch_lines(seat: Option<&str>) -> Vec<String> {
     let auth = crate::stream::auth_header();
     match seat {
         None => {
-            // Live tails for the busy seats only — idle seats have nothing
-            // to stream, and the health doc is worst-first so the busy ones
-            // lead the list. Three tails cap the refresh cost.
+            // Live tails for the working seats only — idle seats have
+            // nothing to stream, and the health doc is worst-first so the
+            // working ones lead the list. Three tails cap the refresh cost.
+            // state "active" is the stream-seat runner's channel state,
+            // invisible to inflight (queue counters) — the 12-05 imac
+            // acceptance caught kode mid-turn reading as idle there.
             let busy: Vec<String> = crate::board::seat_views(&health)
                 .into_iter()
-                .filter(|v| v.inflight > 0 || v.level == "busy")
+                .filter(|v| v.inflight > 0 || v.level == "busy" || v.state.as_deref() == Some("active"))
                 .map(|v| v.seat)
                 .take(3)
                 .collect();
