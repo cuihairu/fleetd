@@ -67,7 +67,13 @@ pub fn target_from_url(url: &str) -> Result<StreamTarget, String> {
 /// the local terminal. `follow` bounds how long a non-following attach
 /// may stay connected: the endpoint replays the tail first, so even a
 /// one-shot read lands a useful snapshot.
-pub fn attach(target: &StreamTarget, seat: &str, follow: bool, timeout: Duration) -> Result<(), String> {
+pub fn attach(
+    target: &StreamTarget,
+    seat: &str,
+    follow: bool,
+    timeout: Duration,
+    auth: Option<&str>,
+) -> Result<(), String> {
     let path = format!("/v1/seats/{}/stream", sanitize_seat(seat)?);
     let path = if target.path.is_empty() || target.path == "/" {
         path
@@ -96,10 +102,23 @@ pub fn attach(target: &StreamTarget, seat: &str, follow: bool, timeout: Duration
     stream
         .set_write_timeout(Some(timeout))
         .map_err(|e| format!("set write timeout: {e}"))?;
-    let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: {}:{}\r\nUser-Agent: fleetd-attach-remote\r\nAccept: text/event-stream\r\nCache-Control: no-cache\r\n\r\n",
+    let mut request = format!(
+        "GET {path} HTTP/1.1\r\nHost: {}:{}\r\nUser-Agent: fleetd-attach-remote\r\nAccept: text/event-stream\r\nCache-Control: no-cache\r\n",
         target.host, target.port
     );
+    // A credential header the caller's edge imposes — the public board
+    // sits behind nginx basic auth, so a remote attach that carries no
+    // Authorization line gets a 401 and never sees the stream. The value
+    // is a complete header line's worth (e.g. "Basic <b64>"); anything
+    // with a control character is refused rather than smuggled into the
+    // head.
+    if let Some(value) = auth {
+        if value.chars().any(|c| c.is_control()) {
+            return Err("the Authorization value contains a control character".to_string());
+        }
+        request.push_str(&format!("Authorization: {value}\r\n"));
+    }
+    request.push_str("\r\n");
     stream
         .write_all(request.as_bytes())
         .map_err(|e| format!("write request: {e}"))?;
@@ -277,5 +296,40 @@ mod tests {
         assert!(sanitize_seat("kode/../admin").is_err());
         assert!(sanitize_seat("").is_err());
         assert!(sanitize_seat("a/b").is_err());
+    }
+
+    /// A real loopback serve: the credential the caller's edge imposes
+    /// (the public board is nginx basic auth) must ride the request head,
+    /// and a control character in the value must be refused rather than
+    /// smuggled into the head.
+    #[test]
+    fn http_route_carries_the_authorization_header() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(s.try_clone().unwrap());
+            let mut head = String::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+                head.push_str(&line);
+            }
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: hello\n\n")
+                .unwrap();
+            head
+        });
+        let target = StreamTarget { host: "127.0.0.1".into(), port, path: "/".into() };
+        attach(&target, "kode", false, Duration::from_secs(5), Some("Basic a29kZQ==")).unwrap();
+        let head = handle.join().unwrap();
+        assert!(
+            head.contains("Authorization: Basic a29kZQ==\r\n"),
+            "credential missing from the request head: {head:?}"
+        );
+        // A control character cannot ride a header line.
+        assert!(attach(&target, "kode", false, Duration::from_secs(5), Some("x\ny")).is_err());
     }
 }

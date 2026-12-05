@@ -5401,7 +5401,17 @@ fn seat_attach(name: &str, lines: usize, follow: bool, via: Option<&str>) -> Res
         } else {
             std::time::Duration::from_secs(10)
         };
-        return scheduler::attach_remote::attach(&target, name, follow, timeout)
+        // The credential the face's edge imposes: FLEETD_FLAGSHIP_AUTH is
+        // a complete header value (e.g. `Basic <b64>` for the nginx
+        // basic-auth public board); FLEETD_RELAY_TOKEN is the flagship's
+        // relay token, sent as `Bearer <token>`.
+        let auth = std::env::var("FLEETD_FLAGSHIP_AUTH").ok().or_else(|| {
+            std::env::var("FLEETD_RELAY_TOKEN")
+                .ok()
+                .filter(|t| !t.trim().is_empty())
+                .map(|t| format!("Bearer {t}"))
+        });
+        return scheduler::attach_remote::attach(&target, name, follow, timeout, auth.as_deref())
             .map_err(|e| anyhow::anyhow!("attach {name} via {via}: {e}"));
     }
     let c = ledger::open()?;
