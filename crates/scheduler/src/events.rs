@@ -1460,6 +1460,16 @@ fn merge_summary_contract(
             };
             let Some(l) = legacy.get(seat) else { continue };
             row["status"] = serde_json::json!(l.status);
+            // BOARD-R5: gate/state/current_task are the separated trio the
+            // panel renders. state merges the two run signals the board
+            // names — the seat's open dispatches row (current_task) and the
+            // presence face's busy word already on the row — so a live turn
+            // from either source reads running; gate never touches it.
+            let running = l.current_task.is_some() || row["state"].as_str() == Some("busy");
+            row["gate"] = serde_json::json!(l.gate);
+            row["state"] = serde_json::json!(if running { "running" } else { "idle" });
+            row["current_task"] =
+                serde_json::to_value(&l.current_task).unwrap_or(serde_json::Value::Null);
             row["current_tag"] =
                 serde_json::to_value(&l.current_tag).unwrap_or(serde_json::Value::Null);
             row["updated_at"] = serde_json::json!(l.updated_at);
@@ -2532,9 +2542,14 @@ mod tests {
         // same SQL, both faces agree.
         assert_eq!(v["open_count"].as_i64(), Some(2), "{v}");
         // Enriched seat row: tray fields AND legacy columns on one row.
+        // BOARD-R5: state reads running from the two open dispatches (the
+        // presence word would have said busy), gate is a separate fact, and
+        // current_task names the newest in-flight order.
         let row = &v["seats"][0];
         assert_eq!(row["seat"], "kode", "{v}");
-        assert_eq!(row["state"], "busy", "{v}");
+        assert_eq!(row["state"], "running", "R5 run state: {v}");
+        assert_eq!(row["gate"], "open", "{v}");
+        assert_eq!(row["current_task"], "TRAY-COUNT-b", "newest open row: {v}");
         assert_eq!(row["open"], 2, "{v}");
         assert_eq!(row["blocked"], 1, "{v}");
         assert_eq!(row["notes"], 0, "{v}");
@@ -2577,6 +2592,9 @@ mod tests {
                 report::summary::SeatRow {
                     seat: "kode".into(),
                     status: "working".into(),
+                    gate: "open".into(),
+                    state: "idle".into(),
+                    current_task: None,
                     current_tag: Some("K-1".into()),
                     updated_at: 111,
                 },
@@ -2585,6 +2603,9 @@ mod tests {
                 report::summary::SeatRow {
                     seat: "machine-only".into(),
                     status: "idle".into(),
+                    gate: "open".into(),
+                    state: "idle".into(),
+                    current_task: None,
                     current_tag: None,
                     updated_at: 7,
                 },
@@ -2601,7 +2622,13 @@ mod tests {
         };
         let v = merge_summary_contract(board, &base);
         let row = &v["seats"][0];
-        assert_eq!(row["state"], "busy", "tray fields kept: {v}");
+        // BOARD-R5: the presence word "busy" reads running in the summary
+        // face (open dispatch row or busy presence — either source), and the
+        // separated trio is present. The RAW board doc the tray renders is
+        // untouched by this overlay (board_json never merges).
+        assert_eq!(row["state"], "running", "run signals merged: {v}");
+        assert_eq!(row["gate"], "open", "{v}");
+        assert_eq!(row["current_task"], serde_json::Value::Null, "{v}");
         assert_eq!(row["notes"], 3, "tray fields kept: {v}");
         assert_eq!(row["status"], "working", "legacy column overlaid: {v}");
         assert_eq!(row["current_tag"], "K-1", "legacy column overlaid: {v}");

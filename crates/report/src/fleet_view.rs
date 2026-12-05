@@ -52,15 +52,23 @@ fn render(json: &str, now: i64) -> Result<String, String> {
         for s in seats {
             let seat = s["seat"].as_str().unwrap_or("?");
             let status = s["status"].as_str().unwrap_or("?");
-            let tag = s["current_tag"].as_str().unwrap_or("-");
-            let (dot, color) = match status {
-                "working" | "running" => ("●", GREEN),
-                "disabled" => ("⊘", RED),
+            // BOARD-R5: gate/state/current_task are the separated facts.
+            // A payload from a pre-R5 flagship carries none of them — fall
+            // back to the legacy status word so the view degrades to what
+            // it always showed instead of rendering junk.
+            let gate = s["gate"].as_str().unwrap_or(if status == "disabled" { "disabled" } else { "open" });
+            let state = s["state"].as_str().unwrap_or(status);
+            let task = s["current_task"]
+                .as_str()
+                .unwrap_or(s["current_tag"].as_str().unwrap_or("-"));
+            let (dot, color) = match (gate, state) {
+                ("disabled", _) => ("⊘", RED),
+                (_, "running") | (_, "busy") | (_, "working") => ("●", GREEN),
                 _ => ("○", CYAN),
             };
             out.push_str(&format!(
                 "{color}{dot}{RESET} {color}{:<13}{RESET} {:<22} {:<10} {:>8}\n",
-                seat, tag, status, "-"
+                seat, task, state, "-"
             ));
         }
     }
@@ -157,6 +165,28 @@ mod tests {
         assert!(out.contains("K-1"));
         assert!(out.contains("working"));
         assert!(out.contains("2m")); // dispatch age
+    }
+
+    #[test]
+    fn renders_the_separated_trio_from_an_r5_payload() {
+        // BOARD-R5: gate and state decide the marker independently, and the
+        // TASK column prefers the in-flight task over the legacy tag. A
+        // gated seat mid-turn shows ⊘ + running — the pair the old single
+        // status word could not express.
+        let doc = r#"{"seats":[
+            {"seat":"gr","status":"disabled","gate":"disabled","state":"running",
+             "current_task":"B5-TASK","current_tag":"OLD","updated_at":1},
+            {"seat":"idle","status":"idle","gate":"open","state":"idle",
+             "current_task":null,"current_tag":null,"updated_at":1}],
+            "recent_dispatches":[],"open_count":0}"#;
+        let out = render(doc, 60).unwrap();
+        let gr_line = out.lines().find(|l| l.contains("gr")).unwrap();
+        assert!(gr_line.contains('⊘'), "gate marker: {out}");
+        assert!(gr_line.contains("running"), "{out}");
+        assert!(gr_line.contains("B5-TASK"), "current_task wins the TASK column: {out}");
+        assert!(!gr_line.contains("OLD"), "{out}");
+        let idle_line = out.lines().find(|l| l.contains("idle")).unwrap();
+        assert!(idle_line.contains('○'), "{out}");
     }
 
     #[test]
