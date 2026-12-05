@@ -94,8 +94,15 @@ jobs:
           # bundled .so can make this boot.
           V=$(env -i ./dist/fleetd --version)
           echo "clean-env probe: $V"
+          # version_string() prints "fleetd <semver>+g<hash>" — match the
+          # version token, not the argv0 prefix (first seen 2026-12-05, run
+          # 47528680480: the old 0.1.0-pinned pattern could never match and
+          # this gate had never executed before, every earlier run died in
+          # the build step first). Shape check, so a version bump does not
+          # silently re-arm it.
+          V=${V##* }
           case "$V" in
-            0.1.0+g*) ;;
+            [0-9]*.[0-9]*.[0-9]*+g[0-9a-f]*) ;;
             *) echo "::error title=clean-env gate::binary cannot boot without env: $V"; exit 1 ;;
           esac
           # Gate 2 — serve boot proves the bundled stdlib: the embedded
