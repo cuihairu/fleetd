@@ -976,52 +976,36 @@ fn hosts(cfg: &FleetConfig) -> Result<()> {
 /// `fleetd machines`: the machine plane view (FLEETD-SCHED-MACHINE-001).
 /// Live face first — GET /v1/machines over the flagship socket returns the
 /// running pool's caps / load / mailbox depth. Without a flagship the
-/// static config view prints the derived workers plus a process probe.
+/// static config view prints the derived workers. The old `procs` live
+/// process probe is gone (BOARD-R2): it measured a different unit than
+/// `running` and the two never agreed — running is the one truth now.
 fn machines(cfg: &FleetConfig) -> Result<()> {
     println!(
-        "{:<14} {:<11} {:<8} {:<20} {:>4} {:>7} {:>5} {}",
-        "MACHINE", "CHANNEL", "OS", "EXECUTORS", "SLOT", "RUN/Q", "PROCS", "TAGS"
+        "{:<14} {:<11} {:<8} {:<20} {:>4} {:>7} {}",
+        "MACHINE", "CHANNEL", "OS", "EXECUTORS", "SLOT", "RUN/Q", "TAGS"
     );
     let live = scheduler::events::fetch_machines_via_socket().unwrap_or_default();
     if !live.is_empty() {
         for m in &live {
             println!(
-                "{:<14} {:<11} {:<8} {:<20} {:>4} {:>7} {:>5} {}  [live]",
+                "{:<14} {:<11} {:<8} {:<20} {:>4} {:>7} {}  [live]",
                 m.id,
                 m.channel,
                 m.os,
                 m.executors.join(","),
                 m.slots,
                 format!("{}/{}", m.running, m.queued),
-                m.procs,
                 m.tags.join(",")
             );
         }
         return Ok(());
     }
-    // Static view: config workers (declared or derived from hosts) + a
-    // live claude process probe. Mailbox depth is runtime-only — a "-"
-    // marks it as not observable without the flagship pool.
+    // Static view: config workers (declared or derived from hosts).
+    // Mailbox depth is runtime-only — a "-" marks it as not observable
+    // without the flagship pool.
     for w in cfg.workers() {
-        let host = if w.channel == "local" {
-            // display name of this machine, not the transport sentinel
-            scheduler::loadwatch::ledger_self_name()
-        } else {
-            w.channel
-                .strip_prefix("ssh:")
-                .unwrap_or(&w.channel)
-                .to_string()
-        };
-        let procs = if w.channel == "agent" {
-            0
-        } else {
-            fleetd_core::agent::registry(fleetd_core::agent::AgentKind::Claude)
-                .probe_load(&host, w.max_concurrent())
-                .map(|l| l.running)
-                .unwrap_or(0)
-        };
         println!(
-            "{:<14} {:<11} {:<8} {:<20} {:>4} {:>7} {:>5} {}  [static]",
+            "{:<14} {:<11} {:<8} {:<20} {:>4} {:>7} {}  [static]",
             w.name,
             w.channel,
             w.os,
@@ -1032,7 +1016,6 @@ fn machines(cfg: &FleetConfig) -> Result<()> {
                 .join(","),
             w.max_concurrent(),
             "-/-".to_string(),
-            procs,
             w.tags.join(",")
         );
     }
@@ -5936,6 +5919,7 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
                 let (_ptx, prx) = tokio::sync::mpsc::channel::<fleetd_core::machine::Job>(16);
                 let (_etx, erx) = tokio::sync::mpsc::channel::<String>(16);
                 let snap = std::sync::Arc::clone(&snapshot);
+                let reap_cfg = std::sync::Arc::new(pool_cfg);
                 let sched = fleetd_core::machine::Scheduler::new(
                     sched_pool,
                     prx,
@@ -5949,6 +5933,20 @@ fn run_serve_cli(args: &[String]) -> Result<()> {
                         // snapshot — CLI-routed jobs add to the mailbox's
                         // own running count.
                         scheduler::events::drain_adopt_releases_from_ledger();
+                        // BOARD-R2: headless `claude -p` turns post no Stop
+                        // hook, so adopted rows never release and running
+                        // stuck until the 24h TTL (12-05 field evidence: 30s
+                        // double sample 9 -> 9 while the process count was
+                        // 0). A seat log quiet past the idle window is the
+                        // same finish signal — reap those rows so running
+                        // falls within one window. No signal never reaps.
+                        for id in fleetd_core::adopt::reap_quiet(
+                            &reap_cfg.hosts,
+                            scheduler::events::now_secs(),
+                            fleetd_core::jobstatus::IDLE_DONE_SECS,
+                        ) {
+                            eprintln!("machines: running released, seat log quiet: {id}");
+                        }
                         if let Ok(mut w) = snap.write() {
                             *w = fleetd_core::adopt::merge_into(
                                 stats_pool.stats(),

@@ -26,6 +26,34 @@
 /// the tail lines are printed right above the verdict for exactly that.
 pub const IDLE_DONE_SECS: u64 = 180;
 
+/// Wall clock in whole seconds — the unit every age comparison here speaks.
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// The shared idle rule (BOARD-R1's verdict and BOARD-R2's machines reaper
+/// decide with the same function, not two hand-rolled thresholds): a log
+/// whose last write is at least `idle_secs` old has gone quiet. A missing
+/// or unreadable mtime is NOT quiet — no signal never reaps.
+pub fn log_is_quiet(sample: &ProbeSample, idle_secs: u64) -> bool {
+    matches!(sample.age_secs, Some(age) if age >= idle_secs)
+}
+
+/// One full probe round against a host: name the seat log, run the stat
+/// face over the host channel, parse into a sample. Probe failures read as
+/// a missing sample (the callers decide what no-signal means). Shared by
+/// the CLI `job status` face and the machines reconcile reaper (BOARD-R2).
+pub fn probe_log(host: &crate::config::Host, repo: &str) -> ProbeSample {
+    let log = remote_log_path(&host.scratch_dir(), repo);
+    match crate::hostexec::run(host, &probe_command(&host.os, &log), 15) {
+        Ok(out) => parse_probe(&host.os, &out.stdout, now_secs()),
+        Err(_) => ProbeSample::missing(),
+    }
+}
+
 /// One sample of the remote seat log. `None` fields mean "could not be
 /// read", not zero.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,7 +215,7 @@ pub fn verdict(
         return Verdict::Running;
     }
     match first.age_secs {
-        Some(age) if age >= IDLE_DONE_SECS => Verdict::Done,
+        Some(_) if log_is_quiet(first, IDLE_DONE_SECS) => Verdict::Done,
         // Fresh but not grown inside the window: mtime says the turn is
         // (or was, seconds ago) alive — read running per the taskbook.
         Some(_) => Verdict::Running,
@@ -330,5 +358,51 @@ mod tests {
             verdict("dispatched", None, &a, &b),
             Verdict::Unknown("log exists but its mtime is unreadable".into())
         );
+    }
+
+    #[test]
+    fn quiet_rule_needs_a_signal_and_a_real_age() {
+        // BOARD-R2's reaper must not act on no-signal: a missing or
+        // unreadable mtime never reads quiet.
+        let stale = ProbeSample { age_secs: Some(200), size_bytes: Some(1), tail: vec![] };
+        let fresh = ProbeSample { age_secs: Some(10), size_bytes: Some(1), tail: vec![] };
+        assert!(log_is_quiet(&stale, IDLE_DONE_SECS));
+        assert!(log_is_quiet(&stale, 199), "exactly-past threshold");
+        assert!(log_is_quiet(&stale, 200), ">= semantics: at the threshold it counts quiet");
+        assert!(!log_is_quiet(&stale, 201), "one below the threshold is still warm");
+        assert!(!log_is_quiet(&fresh, IDLE_DONE_SECS));
+        assert!(!log_is_quiet(&ProbeSample::missing(), IDLE_DONE_SECS));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_log_reads_a_local_seat_log_end_to_end() {
+        // The same round trip the imac probe makes, over the local face:
+        // scratch dir, log file, probe_log -> size and age agree.
+        let dir = std::env::temp_dir().join(format!("b2-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let host = crate::hostexec::local_host();
+        let mut host = host;
+        host.scratch = dir.to_string_lossy().to_string();
+        let log = std::path::Path::new(&dir).join("fleetd-probe.log");
+        std::fs::write(&log, "hello probe\n").unwrap();
+        let s = probe_log(&host, "probe");
+        assert_eq!(s.size_bytes, Some(12), "{}", log.display());
+        assert!(s.age_secs.unwrap_or(999) <= 5, "{:?}", s.age_secs);
+        assert_eq!(s.tail, vec!["hello probe"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_log_missing_log_reads_missing_not_error() {
+        let dir = std::env::temp_dir().join(format!("b2-probe-miss-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut host = crate::hostexec::local_host();
+        host.scratch = dir.to_string_lossy().to_string();
+        assert_eq!(probe_log(&host, "ghost"), ProbeSample::missing());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

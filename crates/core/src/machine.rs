@@ -183,8 +183,6 @@ pub struct MachineStat {
     pub queued: usize,
     /// Total executor slots (= max_concurrent).
     pub slots: usize,
-    /// Live process probe on the host (pgrep count), best effort.
-    pub procs: usize,
 }
 
 /// Backpressure signal: the mailbox is full, try another machine.
@@ -1091,27 +1089,18 @@ impl Pool {
         }
     }
 
-    /// Snapshot for `fleetd machines` / /v1/machines. `procs` probes live
-    /// processes per host channel (best effort, 0 when unreachable).
+    /// Snapshot for `fleetd machines` / /v1/machines. `running` is the one
+    /// truth for in-flight work: the pool mailbox's own count plus the
+    /// adopted CLI jobs (merge_into), reaped back down by the reconcile
+    /// tick when a seat log goes quiet (BOARD-R2) — the old parallel
+    /// process-count probe (`procs`) read a different unit and never
+    /// agreed with it, so the field is gone.
     pub fn stats(&self) -> Vec<MachineStat> {
         self.machines
             .iter()
             .map(|m| {
                 let load = m.load();
                 let caps = m.caps();
-                let host = match m.channel() {
-                    "local" => "local".to_string(),
-                    c => c.strip_prefix("ssh:").unwrap_or(c).to_string(),
-                };
-                // Pull-mode machines hold no local processes to probe.
-                let procs = if m.channel() == "agent" {
-                    0
-                } else {
-                    agent::registry(AgentKind::Claude)
-                        .probe_load(&host, load.slots)
-                        .map(|l| l.running)
-                        .unwrap_or(0)
-                };
                 MachineStat {
                     id: m.id().to_string(),
                     channel: m.channel().to_string(),
@@ -1121,7 +1110,6 @@ impl Pool {
                     running: load.running,
                     queued: load.queued,
                     slots: load.slots,
-                    procs,
                 }
             })
             .collect()

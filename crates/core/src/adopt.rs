@@ -84,6 +84,36 @@ pub fn release_job(job_id: &str) -> bool {
     before != reg.len()
 }
 
+/// The live (TTL-filtered) adopted rows, for the reconcile reaper.
+pub fn adopted_jobs(now_secs: i64) -> Vec<AdoptedJob> {
+    let mut reg = registry().lock().unwrap();
+    reg.retain(|j| now_secs - j.adopted_at < ADOPT_TTL_SECS);
+    reg.clone()
+}
+
+/// BOARD-R2: release adopted jobs whose seat log has gone quiet — a
+/// headless `claude -p` turn posts no Stop hook, so without this the
+/// machine cards' running never falls until the 24h TTL (2026-12-05 field
+/// evidence: 30 s double sample read 9 -> 9 while the process count was
+/// 0). One probe round per adopted job over the host channel; the shared
+/// [`crate::jobstatus::log_is_quiet`] rule decides. A probe with no
+/// signal (host unreachable, log not there yet) never reaps — a missing
+/// log must not read as a finished job. Unknown machines are skipped.
+/// Returns the reaped job ids.
+pub fn reap_quiet(hosts: &[crate::config::Host], now_secs: i64, idle_secs: u64) -> Vec<String> {
+    let mut reaped = Vec::new();
+    for job in adopted_jobs(now_secs) {
+        let Some(host) = hosts.iter().find(|h| h.name == job.machine) else {
+            continue;
+        };
+        let sample = crate::jobstatus::probe_log(host, &job.seat);
+        if crate::jobstatus::log_is_quiet(&sample, idle_secs) && release_job(&job.job_id) {
+            reaped.push(job.job_id);
+        }
+    }
+    reaped
+}
+
 /// Adopted running count per machine id. Expired entries are evicted here —
 /// the reader owns the clock sweep, so there is no background task to
 /// restart and a killed agent's row cannot accumulate forever.
@@ -154,7 +184,6 @@ mod tests {
             running: 2,
             queued: 0,
             slots: 4,
-            procs: 31,
         }];
         let merged = merge_into(stats.clone(), 1000);
         assert_eq!(merged[0].running, 3, "adopted job adds to the pool's own count");
@@ -244,8 +273,91 @@ mod tests {
             running: 0,
             queued: 1,
             slots: 4,
-            procs: 0,
         }];
         assert_eq!(merge_into(stats, 1000)[0].running, 0);
+    }
+
+    #[cfg(unix)]
+    fn reap_host(scratch: &std::path::Path) -> crate::config::Host {
+        crate::config::Host {
+            name: "reap-host".into(),
+            ssh: "local".into(),
+            max_concurrent: 1,
+            os: "linux".into(),
+            workdir: String::new(),
+            scratch: scratch.to_string_lossy().to_string(),
+            cleanup_hours: 0,
+            jump: String::new(),
+            iroh_id: None,
+            repo: Vec::new(),
+        }
+    }
+
+    /// Age a file's mtime into the past (std has no mtime setter; touch is
+    /// the same lever the cleanup jobs use).
+    #[cfg(unix)]
+    fn age_file(path: &std::path::Path, epoch: i64) {
+        std::process::Command::new("touch")
+            .args(["-d", &format!("@{epoch}")])
+            .arg(path)
+            .status()
+            .expect("touch");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reap_quiet_releases_a_stale_log_and_keeps_a_warm_one() {
+        let _serial = TEST_SERIAL.lock().unwrap();
+        let seat = "adopt-reap";
+        let machine = "reap-host";
+        let _c = Cleanup(seat.to_string());
+        let dir = std::env::temp_dir().join(format!("b2-reap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let hosts = vec![reap_host(&dir)];
+
+        // The probe reads the log named after the job's seat; adopt times
+        // sit inside the TTL of the fake `now` the reaper is called with.
+        let now = 2_000_000;
+        // Warm log (just written): stays adopted.
+        std::fs::write(dir.join("fleetd-warm.log"), "working\n").unwrap();
+        adopt("j-warm", machine, "warm", now - 60);
+        // Stale log: mtime aged well past the idle window (real wall clock
+        // minus an old epoch — the probe computes age from the real clock).
+        std::fs::write(dir.join("fleetd-stale.log"), "finished\n").unwrap();
+        age_file(&dir.join("fleetd-stale.log"), 1_000_000);
+        adopt("j-stale", machine, "stale", now - 60);
+        // A machine the config does not name is skipped untouched.
+        adopt("j-ghost", "no-such-machine", seat, now - 60);
+
+        let reaped = reap_quiet(&hosts, now, 180);
+        assert_eq!(reaped, vec!["j-stale".to_string()], "{reaped:?}");
+        // The warm row survives; running still counts it.
+        assert_eq!(running_by_machine(now).get(machine), Some(&1));
+        assert_eq!(release_seat(seat), 1, "the ghost row");
+        assert_eq!(release_seat("warm"), 1);
+        assert_eq!(release_seat("stale"), 0, "already reaped");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reap_quiet_never_reaps_on_a_missing_log() {
+        let _serial = TEST_SERIAL.lock().unwrap();
+        let machine = "reap-host";
+        let dir = std::env::temp_dir().join(format!("b2-reap-miss-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let hosts = vec![reap_host(&dir)];
+        // No log file at all: probe reads missing, no signal, no reap.
+        let now = 2_000_000;
+        adopt("j-nolog", machine, "never-started", now - 60);
+        assert!(
+            reap_quiet(&hosts, now, 180).is_empty(),
+            "a missing log must not read as a finished job"
+        );
+        assert_eq!(running_by_machine(now).get(machine), Some(&1));
+        assert_eq!(release_seat("never-started"), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

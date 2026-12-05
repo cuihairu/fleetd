@@ -1732,7 +1732,7 @@ fn host_json(name: &str) -> Result<String> {
                 .map(|m| {
                     serde_json::json!({
                         "os": m.os, "slots": m.slots, "running": m.running,
-                        "queued": m.queued, "procs": m.procs, "tags": m.tags,
+                        "queued": m.queued, "tags": m.tags,
                     })
                 })
         });
