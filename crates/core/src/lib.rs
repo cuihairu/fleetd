@@ -6,6 +6,7 @@
 pub mod adopt;
 pub mod agent;
 pub mod b64;
+pub mod container;
 pub mod attach;
 pub mod config;
 pub mod cred;

@@ -84,6 +84,140 @@ fn tmux_server(
     Ok((server, runtime))
 }
 
+/// The per-environment seat face (EXECUTOR-003 design draft): the operations
+/// the seat IO faces actually consume today, so a second environment slots
+/// in behind the existing callers instead of beside them.
+///
+/// Scope, deliberately narrow: `alive` / `capture` / `feed` are the three
+/// operations every current call site shares (presence probes, attach
+/// snapshots, the send/paste write face). Turn start (`fire`) and the
+/// three-layer stop stay on their per-face paths for now — their signatures
+/// carry ledger/report plumbing a core trait cannot honestly absorb yet;
+/// the container pilot wires them per environment when it lands (the
+/// mapping is in docs/design/container-executor.md).
+///
+/// Implants: [`TmuxExecutor`] (delegates to the free functions above),
+/// [`crate::container::ContainerExecutor`] (argv builders + explicit
+/// not-wired errors, EXECUTOR-003), [`UnimplementedExecutor`] (registered
+/// fact only: native / vm / stream until their pilots land), and
+/// [`StubExecutor`], a recording test double for anything that wants to
+/// assert against seat IO without a live environment.
+pub trait SeatExecutor: Send + Sync {
+    fn kind(&self) -> Executor;
+
+    /// Is this seat's environment up? An unreachable environment is Err —
+    /// never a false "down" (callers reconcile on this).
+    fn alive(&self, seat: &str) -> Result<bool>;
+
+    /// Read the seat's visible surface: the tmux pane capture, the stream
+    /// transcript tail, a container's rendered surface. `lines` bounds the
+    /// scrollback (None = the executor's default span).
+    fn capture(&self, seat: &str, lines: Option<usize>) -> Result<String>;
+
+    /// Put one prompt in front of the agent: tmux paste-buffer, a channel
+    /// write, or the next turn's stdin. Multi-line-safe by contract — the
+    /// impl owns however its environment submits without per-line fires.
+    fn feed(&self, seat: &str, text: &str) -> Result<()>;
+}
+
+/// The default environment's implant: a thin delegate onto the free
+/// functions (one code path per operation, no second truth).
+pub struct TmuxExecutor;
+
+impl SeatExecutor for TmuxExecutor {
+    fn kind(&self) -> Executor {
+        Executor::Tmux
+    }
+    fn alive(&self, seat: &str) -> Result<bool> {
+        tmux_session_alive(None, seat)
+    }
+    fn capture(&self, seat: &str, lines: Option<usize>) -> Result<String> {
+        tmux_pane_capture(None, seat, lines)
+    }
+    fn feed(&self, seat: &str, text: &str) -> Result<()> {
+        tmux_paste_buffer(None, seat, text)
+    }
+}
+
+/// Placeholder implant for environments registered as facts without a
+/// delivery path yet (EXECUTOR-001's routing table made the slot, the
+/// pilots fill it). Same explicit-error contract as `route_executor`:
+/// a not-implemented environment must never answer as a working one.
+pub struct UnimplementedExecutor(pub Executor);
+
+impl SeatExecutor for UnimplementedExecutor {
+    fn kind(&self) -> Executor {
+        self.0
+    }
+    fn alive(&self, _seat: &str) -> Result<bool> {
+        anyhow::bail!("executor '{}' is a registered fact only (no delivery yet)", self.0.as_str())
+    }
+    fn capture(&self, _seat: &str, _lines: Option<usize>) -> Result<String> {
+        anyhow::bail!("executor '{}' is a registered fact only (no delivery yet)", self.0.as_str())
+    }
+    fn feed(&self, _seat: &str, _text: &str) -> Result<()> {
+        anyhow::bail!("executor '{}' is a registered fact only (no delivery yet)", self.0.as_str())
+    }
+}
+
+/// Recording test double (EXECUTOR-003 test stub): answers canned values
+/// and keeps every call in order, so tests can assert what a caller asked
+/// for without a tmux server or a container daemon.
+#[derive(Default)]
+pub struct StubExecutor {
+    pub alive_answer: bool,
+    pub capture_answer: String,
+    pub calls: std::sync::Mutex<Vec<String>>,
+}
+
+impl StubExecutor {
+    pub fn new(alive_answer: bool, capture_answer: &str) -> Self {
+        Self {
+            alive_answer,
+            capture_answer: capture_answer.to_string(),
+            calls: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn record(&self, call: &str) {
+        self.calls.lock().expect("stub calls lock").push(call.to_string());
+    }
+
+    /// The recorded call sequence, for assertions.
+    pub fn recorded(&self) -> Vec<String> {
+        self.calls.lock().expect("stub calls lock").clone()
+    }
+}
+
+impl SeatExecutor for StubExecutor {
+    fn kind(&self) -> Executor {
+        Executor::Native
+    }
+    fn alive(&self, seat: &str) -> Result<bool> {
+        self.record(&format!("alive:{seat}"));
+        Ok(self.alive_answer)
+    }
+    fn capture(&self, seat: &str, lines: Option<usize>) -> Result<String> {
+        self.record(&format!("capture:{seat}:{lines:?}"));
+        Ok(self.capture_answer.clone())
+    }
+    fn feed(&self, seat: &str, text: &str) -> Result<()> {
+        self.record(&format!("feed:{seat}:{}", text.lines().count()));
+        Ok(())
+    }
+}
+
+/// Implant lookup by registered environment — the dispatch-side entry the
+/// IO faces will call instead of naming tmux functions directly. Mirrors
+/// `agent::registry`'s plugin shape.
+pub fn registry(executor: Executor) -> Box<dyn SeatExecutor> {
+    match executor {
+        Executor::Tmux => Box::new(TmuxExecutor),
+        Executor::Container => Box::new(crate::container::ContainerExecutor::default()),
+        other => Box::new(UnimplementedExecutor(other)),
+    }
+}
+
 /// Typed tmux session names via the libtmux object model (the pilot's real
 /// call face). `socket_name` maps to tmux `-L` (None = the default socket).
 /// Errors propagate — an unreachable tmux server must never read as "no
@@ -231,6 +365,35 @@ pub fn tmux_pane_capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// EXECUTOR-003 trait draft: the registry hands back the right implant
+    /// per environment, the stub records calls in order (the test double
+    /// future seat-IO tests will drive), and fact-only environments refuse
+    /// loudly instead of pretending.
+    #[test]
+    fn seat_executor_registry_and_stub() {
+        assert_eq!(registry(Executor::Tmux).kind(), Executor::Tmux);
+        assert_eq!(registry(Executor::Container).kind(), Executor::Container);
+
+        for kind in [Executor::Native, Executor::Vm, Executor::Stream] {
+            let ex = registry(kind);
+            assert_eq!(ex.kind(), kind);
+            let err = ex.alive("probe").unwrap_err().to_string();
+            assert!(err.contains(kind.as_str()), "{err}");
+            assert!(err.contains("registered fact only"), "{err}");
+            assert!(ex.capture("probe", None).is_err());
+            assert!(ex.feed("probe", "hi").is_err());
+        }
+
+        let stub = StubExecutor::new(true, "pane text");
+        assert!(stub.alive("seep").unwrap());
+        assert_eq!(stub.capture("seep", Some(3)).unwrap(), "pane text");
+        stub.feed("seep", "line one\nline two").unwrap();
+        assert_eq!(
+            stub.recorded(),
+            vec!["alive:seep", "capture:seep:Some(3)", "feed:seep:2"]
+        );
+    }
 
     #[test]
     fn executor_wire_names_roundtrip() {
