@@ -414,6 +414,12 @@ pub struct HeadlessExecutor {
     pub os: String,
     pub workdir: String,
     pub scratch: String,
+    /// Gateway env injected into the remote launch command (2026-12-05):
+    /// remote hosts have no `~/.claude/settings.json`, so without these the
+    /// agent starts, prints "Not logged in", and exits before any work.
+    /// Sourced from `[tools-config.claude.env]`; values never logged.
+    #[cfg_attr(feature = "clap", serde(default))]
+    pub agent_env: Vec<(String, String)>,
 }
 
 impl HeadlessExecutor {
@@ -590,14 +596,27 @@ impl HeadlessExecutor {
                 return Err(format!("scp watcher to {} failed", self.host));
             }
             let watcher_win = watcher_remote.replace('/', "\\");
+            // Gateway env for the windows launcher too (2026-12-05): imac has
+            // its own settings.json today, but a fresh windows host would hit
+            // the same "Not logged in" wall. `$env:K='V'` lines before the
+            // cmd /c launch; WMI inherits the launcher's environment.
+            let ps_env: String = self
+                .agent_env
+                .iter()
+                .map(|(k, v)| {
+                    let pv = v.replace('\'', "''");
+                    format!("$env:{}='{}'\n", k, pv)
+                })
+                .collect();
             let launcher = format!(
-                "$claude = (Get-Command claude.exe -ErrorAction Stop).Source\n\
-                 $cmd = 'cmd /c cd /d {wd} && type {task} | \"' + $claude + '\" -p --dangerously-skip-permissions --permission-mode bypassPermissions > {log} 2>&1'\n\
+                "{ps_env}$claude = (Get-Command claude.exe -ErrorAction Stop).Source\n\
+                 $cmd = 'cmd /c cd /d {wd} && type {task} | \"' + $claude + '\" -p --permission-mode bypassPermissions > {log} 2>&1'\n\
                  $out = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{{ CommandLine = $cmd }}\n\
                  if (-not $out -or $out.ReturnValue -ne 0) {{ Write-Output 'LAUNCH-FAIL'; exit 1 }}\n\
                  $wcmd = 'powershell -NoProfile -ExecutionPolicy Bypass -File {watcher}' + ' -ClaudePid ' + $out.ProcessId + ' -JobId {jobid}'\n\
                  $null = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{{ CommandLine = $wcmd }}\n\
                  Write-Output ('LAUNCH-OK ' + $out.ProcessId)\n",
+                ps_env = ps_env,
                 wd = wd,
                 task = task,
                 log = log,
@@ -632,7 +651,23 @@ impl HeadlessExecutor {
             // The agent is looked up in the foreground of the remote shell
             // (PATH, then ~/.local/bin): a missing binary comes back as
             // the ssh exit status instead of a backgrounded 127.
-            crate::launch::remote_launch_cmd(&workdir, &remote_path, &scratch, &job.seat, "claude")
+            // 2026-12-05: gateway env rides the command (remote hosts have
+            // no settings.json); keys/values come from tools-config and are
+            // single-quoted, so a value containing single quotes would break
+            // — the fleet.toml gateway values are plain tokens.
+            let env_prefix: String = self
+                .agent_env
+                .iter()
+                .map(|(k, v)| {
+                    let sq = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
+                    format!("{}={} ", k, sq(v))
+                })
+                .collect();
+            format!(
+                "env {}{}",
+                env_prefix,
+                crate::launch::remote_launch_cmd(&workdir, &remote_path, &scratch, &job.seat, "claude")
+            )
         };
         let status = Command::new("ssh")
             .args(["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", &self.host])
@@ -1217,6 +1252,26 @@ pub fn worker_caps(cfg: &FleetConfig, extra_caps: &HashMap<String, Vec<String>>)
         .collect()
 }
 
+/// `[tools-config.claude.env]` as an ordered key/value list for the remote
+/// launcher (2026-12-05): remote hosts carry no `~/.claude/settings.json`,
+/// so the gateway env (ANTHROPIC_AUTH_TOKEN/BASE_URL/MODEL) must ride the
+/// launch command itself. Absent section → empty list (agent uses its own
+/// auth). Values are shell-quoted at command build time, never logged.
+fn claude_env(cfg: &FleetConfig) -> Vec<(String, String)> {
+    cfg.tools_config
+        .claude
+        .as_ref()
+        .and_then(|t| t.get("env"))
+        .and_then(|e| e.as_table())
+        .map(|table| {
+            table
+                .iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Same as [`build_machines`] with probed capability tags merged into each
 /// machine's declared tags (RES-CAPS-001). Map keys are worker ids
 /// (ssh workers use the host alias). Resource facts augment, never replace,
@@ -1257,11 +1312,13 @@ pub fn build_machines_with_caps(
                     Some(h) => (h.os.clone(), h.workdir.clone(), h.scratch_dir()),
                     None => (w.os.clone(), String::new(), String::new()),
                 };
+                let agent_env = claude_env(cfg);
                 vec![Arc::new(HeadlessExecutor {
                     host: host.clone(),
                     os,
                     workdir,
                     scratch,
+                    agent_env,
                 })]
             };
             MailboxMachine::with_executors(&w.name, caps, slots, executors, channel)
@@ -1352,6 +1409,7 @@ mod tests {
             os: "linux".into(),
             workdir: "/home/cui".into(),
             scratch: "/tmp/fleetd-workdir-test".into(),
+            agent_env: Vec::new(),
         };
         let job = Job {
             id: "workdir-refuse".into(),
@@ -1386,6 +1444,7 @@ mod tests {
             os: "linux".into(),
             workdir: root.join("workspaces").display().to_string(),
             scratch: root.join("scratch").display().to_string(),
+            agent_env: Vec::new(),
         };
         let missing = root.join("missing.md");
         let job = Job {
