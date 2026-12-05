@@ -51,6 +51,11 @@ fleetd seat disable <name>   # 只写闸（不杀当前，防复发）
 fleetd seat list             # 全席位 + 闸门状态
 ```
 
+远程 attach(ATTACH-REMOTE-001,任意电脑看任意席位):`fleetd seat
+attach <席位> --via http://<flagship-ip>:3790` 消费旗舰 SSE 面(-f 实时
+跟推),`--via relay` 经 iroh relay exec 让旗舰自己跑 attach 取回(HTTP
+到不了时的兜底)。详见 `docs/getting-started.md`。
+
 ## falcon 事故复盘（作为验收反例）
 1. 用户令停 → 只 kill 了 tmux 会话（第 1 层），pane 内 claude 进程没死
    → 它继续在后台跑完手头任务并 commit+push。

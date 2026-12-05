@@ -29,6 +29,27 @@ fleetd fleet overview http://<flagship-ip>:3790 --follow
 fleetd watch <run-id>
 ```
 
+## 远程看席位(attach)
+
+席位通道 transcript 存在跑席位的机器上。坐在那台机器前面时
+`fleetd seat attach <席位>` 直接读文件;**从任意另一台电脑看**用 `--via`:
+
+```bash
+# ① HTTP(推荐):消费旗舰的 SSE 面,与看板同源;-f 实时跟推
+fleetd seat attach <席位> --via http://<flagship-ip>:3790 -f
+
+# ② relay:HTTP 到不了旗舰时的兜底——经 iroh relay exec 让旗舰那台
+# 机器自己跑一条 seat attach 取回输出;-f 也照转(有界超时,不是流)。
+fleetd seat attach <席位> --via relay
+
+# 凭据:公网看板面走 nginx basic auth 时,FLEETD_FLAGSHIP_AUTH 放
+# 完整的 Authorization 头(如 Basic <base64>);旗舰 relay token 时
+# 直接设 FLEETD_RELAY_TOKEN(自动按 Bearer 发送)。
+```
+
+读面只读:attach 看不到席位回合里发生的任何写入,Ctrl-C 只断开
+观察,席位回合照跑(serve 只当客户端挂断,和关浏览器标签页一样)。
+
 ## Windows 托盘
 
 Windows 版 fleetd 带系统托盘(木色齿轮):
