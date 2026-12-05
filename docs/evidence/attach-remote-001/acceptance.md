@@ -24,7 +24,7 @@ The worktree's surviving contributions are the ones main lacked:
 |-------|--------|------|
 | SSE-WEDGE-001 | this series, first commit | the accept loops were single-threaded; fixed + 2 regression tests |
 | operator docs | this commit | getting-started 远程看席位 section + seat-control pointer (7e48abe shipped no docs beyond the evidence README) |
-| credentials | follow-up commit | `FLEETD_FLAGSHIP_AUTH` / `FLEETD_RELAY_TOKEN` → Authorization header (the public board edge is nginx basic auth; without a header a remote attach over the public face cannot authenticate) |
+| credentials | follow-up commit (landed in this series) | `FLEETD_FLAGSHIP_AUTH` / `FLEETD_RELAY_TOKEN` → Authorization header on the request head, control characters refused (the public board edge is nginx basic auth; without a header a remote attach over the public face cannot authenticate). Covered by a loopback-socket test that reads the request head back |
 
 ## SSE-WEDGE-001 — a long-lived client serialised the whole face
 
