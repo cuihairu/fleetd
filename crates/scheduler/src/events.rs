@@ -1461,11 +1461,20 @@ fn merge_summary_contract(
             let Some(l) = legacy.get(seat) else { continue };
             row["status"] = serde_json::json!(l.status);
             // BOARD-R5: gate/state/current_task are the separated trio the
-            // panel renders. state merges the two run signals the board
-            // names — the seat's open dispatches row (current_task) and the
-            // presence face's busy word already on the row — so a live turn
-            // from either source reads running; gate never touches it.
-            let running = l.current_task.is_some() || row["state"].as_str() == Some("busy");
+            // panel renders. state merges the run signals the board names —
+            // the seat's open dispatches row (current_task) and the presence
+            // face's run words already on the row — so a live turn from
+            // either source reads running; gate never touches it.
+            // DASH-TRUTH-001 ②: the presence vocabulary never says "busy" —
+            // its run words are active/queued/thinking (the same words the
+            // /v1/health face classifies from). The old check matched only
+            // "busy", so every stream seat mid-turn collapsed to idle and
+            // the board showed the whole fleet idle while turns ran.
+            let running = l.current_task.is_some()
+                || matches!(
+                    row["state"].as_str(),
+                    Some("busy") | Some("active") | Some("queued") | Some("thinking")
+                );
             row["gate"] = serde_json::json!(l.gate);
             row["state"] = serde_json::json!(if running { "running" } else { "idle" });
             row["current_task"] =
@@ -2661,7 +2670,7 @@ mod tests {
     fn merge_summary_contract_overlays_legacy_columns_and_drops_legacy_only_rows() {
         let board: serde_json::Value = serde_json::json!({
             "status": {"version": "9.9.9", "in_flight": 1},
-            "seats": [{"seat": "kode", "state": "busy", "open": 1, "blocked": 0,
+            "seats": [{"seat": "kode", "state": "active", "open": 1, "blocked": 0,
                        "notes": 3, "review": 0, "task": null}],
             "hosts": [], "dispatches": [], "events": [],
         });
@@ -2700,10 +2709,13 @@ mod tests {
         };
         let v = merge_summary_contract(board, &base);
         let row = &v["seats"][0];
-        // BOARD-R5: the presence word "busy" reads running in the summary
-        // face (open dispatch row or busy presence — either source), and the
-        // separated trio is present. The RAW board doc the tray renders is
-        // untouched by this overlay (board_json never merges).
+        // BOARD-R5: a presence run word reads running in the summary face
+        // (open dispatch row or active/queued/thinking presence — either
+        // source), and the separated trio is present. DASH-TRUTH-001 ②:
+        // "active" is the word the presence table actually writes for a
+        // mid-turn stream seat; the old merge matched only "busy", a word
+        // that vocabulary never emits. The RAW board doc the tray renders
+        // is untouched by this overlay (board_json never merges).
         assert_eq!(row["state"], "running", "run signals merged: {v}");
         assert_eq!(row["gate"], "open", "{v}");
         assert_eq!(row["current_task"], serde_json::Value::Null, "{v}");
@@ -2718,6 +2730,45 @@ mod tests {
         );
         assert_eq!(v["open_count"], 7, "{v}");
         assert_eq!(v["recent_dispatches"][0]["tag"], "K-9", "{v}");
+    }
+
+    #[test]
+    fn merge_summary_contract_reads_every_presence_run_word() {
+        // DASH-TRUTH-001 ②: the presence vocabulary's three run words all
+        // read running; idle (or gone/dead) with no open dispatch row does
+        // not — the board's seat rows are run truth, gate stays its own
+        // column.
+        let mk = |state: &str| {
+            let board: serde_json::Value = serde_json::json!({
+                "status": {"version": "9.9.9", "in_flight": 0},
+                "seats": [{"seat": "kode", "state": state, "open": 0, "blocked": 0,
+                           "notes": 0, "review": 0, "task": null}],
+                "hosts": [], "dispatches": [], "events": [],
+            });
+            let base = report::summary::Summary {
+                seats: vec![report::summary::SeatRow {
+                    seat: "kode".into(),
+                    status: "idle".into(),
+                    gate: "open".into(),
+                    state: "idle".into(),
+                    current_task: None,
+                    current_tag: None,
+                    updated_at: 1,
+                }],
+                recent_dispatches: vec![],
+                open_count: 0,
+            };
+            merge_summary_contract(board, &base)["seats"][0]["state"]
+                .as_str()
+                .unwrap_or("")
+                .to_string()
+        };
+        for word in ["active", "queued", "thinking", "busy"] {
+            assert_eq!(mk(word), "running", "presence word {word} is a live turn");
+        }
+        for word in ["idle", "gone", "dead", "stuck"] {
+            assert_eq!(mk(word), "idle", "presence word {word} is not a live turn");
+        }
     }
 
     #[test]
