@@ -441,10 +441,16 @@ fn store_agent_bundle_for(
 /// UnixListener and socket faces reuse the same path (2026-11-27 UNIX
 /// socket default face split).
 /// Replay a transcript tail, then follow it using resumable SSE cursors.
-fn seat_stream_sse<S: Write>(stream: &mut S, seat: &str, last_event_id: Option<&str>) -> Result<()> {
+fn seat_stream_sse<S: Write>(
+    stream: &mut S,
+    seat: &str,
+    last_event_id: Option<&str>,
+) -> Result<()> {
     if seat.is_empty()
         || seat.len() > 128
-        || !seat.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        || !seat
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
         let body = r#"{"error":"bad seat"}"#;
         write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len())?;
@@ -476,7 +482,10 @@ fn seat_stream_sse<S: Write>(stream: &mut S, seat: &str, last_event_id: Option<&
                         .and_then(|c| store::ledger::executor_of(&c, seat))
                         .unwrap_or_else(|_| "tmux".to_string());
                     if executor != "stream" {
-                        write!(stream, "event: unavailable\ndata: Seat {seat} has no stream channel.\n\n")?;
+                        write!(
+                            stream,
+                            "event: unavailable\ndata: Seat {seat} has no stream channel.\n\n"
+                        )?;
                         stream.flush()?;
                         return Ok(());
                     }
@@ -497,7 +506,8 @@ fn seat_stream_sse<S: Write>(stream: &mut S, seat: &str, last_event_id: Option<&
 pub fn handle_stream<S: Read + Write + PeerAddr>(
     stream: &mut S,
     relay_token: Option<&str>,
-) -> Result<()> {    let mut buf = Vec::with_capacity(8192);
+) -> Result<()> {
+    let mut buf = Vec::with_capacity(8192);
     let mut tmp = [0u8; 4096];
     let header_end;
     loop {
@@ -566,7 +576,9 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
         .and_then(|r| r.strip_suffix("/stream"))
         .filter(|_| request_line.starts_with("GET "))
     {
-        let last_event_id = head.lines().filter_map(|line| line.split_once(':'))
+        let last_event_id = head
+            .lines()
+            .filter_map(|line| line.split_once(':'))
             .find(|(name, _)| name.eq_ignore_ascii_case("last-event-id"))
             .map(|(_, value)| value.trim())
             .filter(|value| !value.is_empty());
@@ -576,6 +588,14 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
     // The oplog full-text face (/v1/oplog/<id>.log) answers text/plain —
     // everything else stays JSON (board HTML below keeps its sentinel).
     let text_face = std::cell::Cell::new(false);
+    // FLEET-MOBILE-001 phase 2: PWA install faces. The manifest rides the
+    // String payload but needs its own content type; the icons are true
+    // binary and would corrupt through a lossy String re-encode — a side
+    // channel hands (bytes, ctype) straight to the writer below.
+    let manifest_face = std::cell::Cell::new(false);
+    let bin_face: std::cell::Cell<Option<(&'static [u8], &'static str)>> =
+        std::cell::Cell::new(None);
+    let pwa_hit = crate::pwa::face(req_path.split('?').next().unwrap_or(""));
     let (status, payload) = match request_line.split_whitespace().next() {
         // GitHub webhook intake (WEBHOOK-001). The shared secret is read
         // at call time from FLEETD_WEBHOOK_SECRET; verification covers the
@@ -586,12 +606,12 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
                 g
             } else {
                 let secret = std::env::var("FLEETD_WEBHOOK_SECRET").ok();
-            let signature = head.lines().find_map(|l| {
-                l.split_once(':')
-                    .filter(|(k, _)| k.trim().eq_ignore_ascii_case("x-hub-signature-256"))
-                    .map(|(_, v)| v.trim())
-            });
-            crate::webhook::handle(secret.as_deref(), signature, &body_bytes)
+                let signature = head.lines().find_map(|l| {
+                    l.split_once(':')
+                        .filter(|(k, _)| k.trim().eq_ignore_ascii_case("x-hub-signature-256"))
+                        .map(|(_, v)| v.trim())
+                });
+                crate::webhook::handle(secret.as_deref(), signature, &body_bytes)
             }
         }
         Some("POST") if request_line.contains("/v1/events") => {
@@ -824,28 +844,27 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
                             (400, r#"{"error":"job_id is required"}"#.to_string())
                         } else {
                             let closed = match store::ledger::open() {
-                                Ok(c) => store::ledger::close_task_done(
-                                    &c,
-                                    &job_id,
-                                    now_secs(),
-                                )
-                                .unwrap_or(false),
+                                Ok(c) => store::ledger::close_task_done(&c, &job_id, now_secs())
+                                    .unwrap_or(false),
                                 Err(_) => false,
                             };
                             fleetd_core::adopt::release_job(&job_id);
                             let note = format!(
                                 "job-done seat={seat} exit={} closed={closed}",
-                                v.get("exit").map(|x| x.to_string()).unwrap_or_else(|| "null".into())
+                                v.get("exit")
+                                    .map(|x| x.to_string())
+                                    .unwrap_or_else(|| "null".into())
                             );
                             if let Ok(c) = store::ledger::open() {
                                 let _ = store::ledger::record_event(
-                                    &c, &seat, "job-done", None, Some(&note),
+                                    &c,
+                                    &seat,
+                                    "job-done",
+                                    None,
+                                    Some(&note),
                                 );
                             }
-                            (
-                                200,
-                                format!(r#"{{"ok":true,"closed":{closed}}}"#),
-                            )
+                            (200, format!(r#"{{"ok":true,"closed":{closed}}}"#))
                         }
                     }
                 }
@@ -1204,6 +1223,21 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
         {
             (200, include_str!("dashboard.html").to_string())
         }
+        // PWA install faces (FLEET-MOBILE-001 phase 2): the web app
+        // manifest and the icon PNGs behind add-to-home-screen. Read faces
+        // like the board page itself — open to any connected peer; the bind
+        // address decides exposure. Icons must not ride the String payload:
+        // the side channel (bin_face) carries the raw octets to the writer.
+        Some("GET") if pwa_hit.is_some() => match pwa_hit.unwrap() {
+            crate::pwa::Face::Manifest => {
+                manifest_face.set(true);
+                (200, crate::pwa::MANIFEST.to_string())
+            }
+            crate::pwa::Face::Icon(bytes) => {
+                bin_face.set(Some((bytes, "image/png")));
+                (200, String::new())
+            }
+        },
         // Memory face (FLEETD-MEM-001, docs/agent-support.md §4.2): the
         // convention + storage face for fleet-memory notes. Loopback gate
         // only (NOT a board face — free-form notes stay off the web).
@@ -1282,11 +1316,25 @@ pub fn handle_stream<S: Read + Write + PeerAddr>(
         }
         _ => (404, r#"{"error":"not found"}"#.to_string()),
     };
+    // Binary faces (PWA icons) bypass the String payload entirely: header
+    // plus raw octets, Content-Length truthful in bytes.
+    if let Some((bytes, bin_ctype)) = bin_face.get() {
+        let head = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: {bin_ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            bytes.len()
+        );
+        stream.write_all(head.as_bytes())?;
+        stream.write_all(bytes)?;
+        return Ok(());
+    }
     // The board page is the only non-JSON payload; its doctype sentinel
     // picks the HTML content type, the oplog file face answers text/plain
-    // (Cell flag above), everything else stays application/json.
+    // (Cell flag above), the PWA manifest answers manifest+json, everything
+    // else stays application/json.
     let ctype = if payload.starts_with("<!DOCTYPE html>") {
         "text/html; charset=utf-8"
+    } else if manifest_face.get() {
+        "application/manifest+json; charset=utf-8"
     } else if text_face.get() {
         "text/plain; charset=utf-8"
     } else {
@@ -2056,7 +2104,9 @@ pub fn serve_on_unix(sock_path: &std::path::Path) -> Result<()> {
                         eprintln!("event handling error: {e:#}");
                     }
                 }) {
-                    eprintln!("flagship socket at capacity ({MAX_HANDLERS} handlers): connection dropped");
+                    eprintln!(
+                        "flagship socket at capacity ({MAX_HANDLERS} handlers): connection dropped"
+                    );
                 }
             }
             Err(e) => eprintln!("accept error: {e:#}"),
@@ -2346,7 +2396,9 @@ pub fn serve_on(bind_addr: &str, port: u16) -> Result<()> {
                         eprintln!("event handling error: {e:#}");
                     }
                 }) {
-                    eprintln!("event face at capacity ({MAX_HANDLERS} handlers): connection dropped");
+                    eprintln!(
+                        "event face at capacity ({MAX_HANDLERS} handlers): connection dropped"
+                    );
                 }
             }
             Err(e) => eprintln!("accept error: {e:#}"),
@@ -2422,6 +2474,80 @@ mod tests {
         );
     }
 
+    /// FLEET-MOBILE-001 phase 2: a raw-byte client so the PWA icon face can
+    /// be asserted octet-for-octet (Loopback's String capture would lossy
+    /// -re-encode the PNG).
+    struct RawClient {
+        input: std::io::Cursor<Vec<u8>>,
+        out: Vec<u8>,
+    }
+
+    impl std::io::Read for RawClient {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            std::io::Read::read(&mut self.input, buf)
+        }
+    }
+
+    impl std::io::Write for RawClient {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.out.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl PeerAddr for RawClient {
+        fn peer_addr(&self) -> std::io::Result<Option<std::net::SocketAddr>> {
+            Ok(Some("127.0.0.1:9".parse().unwrap()))
+        }
+    }
+
+    fn raw_face(request: &str) -> Vec<u8> {
+        let mut c = RawClient {
+            input: std::io::Cursor::new(request.as_bytes().to_vec()),
+            out: Vec::new(),
+        };
+        handle_stream(&mut c, None).unwrap();
+        c.out
+    }
+
+    #[test]
+    fn pwa_faces_wire_manifest_json_and_raw_icons() {
+        // Manifest: 200, its own content type, body is the manifest text.
+        let resp = raw_face("GET /manifest.webmanifest HTTP/1.1\r\nHost: b\r\n\r\n");
+        let head = String::from_utf8_lossy(&resp).to_string();
+        assert!(head.starts_with("HTTP/1.1 200\r\n"), "{}", head);
+        assert!(
+            head.contains("Content-Type: application/manifest+json"),
+            "{}",
+            head
+        );
+        assert!(head.contains("\"short_name\": \"fleetd\""), "{}", head);
+
+        // Icon: 200 image/png, Content-Length truthful, body = exact bytes.
+        let resp = raw_face("GET /v1/pwa/icon-192.png HTTP/1.1\r\n\r\n");
+        let head_end = resp.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8_lossy(&resp[..head_end]).to_string();
+        let expected = match crate::pwa::face("/v1/pwa/icon-192.png") {
+            Some(crate::pwa::Face::Icon(b)) => b.len(),
+            _ => unreachable!(),
+        };
+        assert!(head.starts_with("HTTP/1.1 200\r\n"), "{}", head);
+        assert!(head.contains("Content-Type: image/png"), "{}", head);
+        assert!(
+            head.contains(&format!("Content-Length: {expected}\r\n")),
+            "{}",
+            head
+        );
+        assert_eq!(&resp[head_end + 4..head_end + 12], b"\x89PNG\r\n\x1a\n");
+
+        // Unknown icon path: the 404 catch-all, not a file server.
+        let resp = raw_face("GET /v1/pwa/nope.png HTTP/1.1\r\n\r\n");
+        assert!(String::from_utf8_lossy(&resp).starts_with("HTTP/1.1 404"));
+    }
+
     /// AGENT-F2: a bundle lands verbatim under the given dir with the
     /// landing audited; traversal-shaped ids, unknown tasks and empty
     /// bodies all refuse.
@@ -2444,7 +2570,10 @@ mod tests {
             b"PKbytes",
         )
         .unwrap();
-        assert!(out.contains(r#""ok":true"#) && out.contains("exec-x.tgz"), "{out}");
+        assert!(
+            out.contains(r#""ok":true"#) && out.contains("exec-x.tgz"),
+            "{out}"
+        );
         let stored = std::fs::read(dir.join("exec-x.tgz")).unwrap();
         assert_eq!(stored, b"PKbytes");
         let (kind, seat): (String, String) = c
@@ -2459,21 +2588,17 @@ mod tests {
 
         // A path segment never becomes a path: traversal, unknown task
         // and empty body all refuse.
-        assert!(store_agent_bundle_for(
-            &c,
-            &dir,
-            "POST /v1/agent/bundle/..%2Fx HTTP/1.1",
-            b"x"
-        )
-        .is_err());
-        assert!(store_agent_bundle_for(
-            &c,
-            &dir,
-            "POST /v1/agent/bundle/nope-x HTTP/1.1",
-            b"x"
-        )
-        .is_err());
-        assert!(store_agent_bundle_for(&c, &dir, "POST /v1/agent/bundle/exec-x HTTP/1.1", b"").is_err());
+        assert!(
+            store_agent_bundle_for(&c, &dir, "POST /v1/agent/bundle/..%2Fx HTTP/1.1", b"x")
+                .is_err()
+        );
+        assert!(
+            store_agent_bundle_for(&c, &dir, "POST /v1/agent/bundle/nope-x HTTP/1.1", b"x")
+                .is_err()
+        );
+        assert!(
+            store_agent_bundle_for(&c, &dir, "POST /v1/agent/bundle/exec-x HTTP/1.1", b"").is_err()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
