@@ -805,6 +805,24 @@ mod tests {
         );
     }
 
+    /// host_is_local recognizes both spellings of "this box": the
+    /// `ssh = "local"` sentinel and a name equal to the fleet's name for
+    /// the machine. The usual fleet shape is name=<self>, ssh=<hostname
+    /// alias>, so the name spelling is the one that actually fires in
+    /// production — a raw `ssh == "local"` check (the stream-dispatch
+    /// gate had this bug until 2026-12-07) strands every stream ticket.
+    #[test]
+    fn host_is_local_matches_both_spellings() {
+        let mut sentinel = host("local", 4, "linux");
+        sentinel.ssh = "local".into();
+        assert!(host_is_local(&sentinel, "coding"));
+        // The real shape: name matches self, ssh is a hostname alias.
+        assert!(host_is_local(&host("coding", 8, "linux"), "coding"));
+        // A different host is never local, under either spelling.
+        assert!(!host_is_local(&host("imac", 40, "windows"), "coding"));
+        assert!(!host_is_local(&host("coding", 8, "linux"), "imac"));
+    }
+
     /// FLEETD-WORKDIR-001 regression: a host absent from `running` is NOT a
     /// zero-load freebie. The dispatch gate (falcon incident) withholds
     /// gated hosts from the candidate list; pick must never re-admit them

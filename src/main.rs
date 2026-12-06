@@ -2025,10 +2025,20 @@ fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
         let use_stream = ledger::executor_of(c, &job.repo)? == "stream";
         if use_stream {
             let matching = fleetd_core::machine::worker_caps(cfg, &host_caps);
+            // Recognize this box by name as well as the ssh="local"
+            // sentinel — the usual fleet shape is name=<self>,
+            // ssh=<hostname alias> (see loadwatch::configured_self_name
+            // and config::host_is_local). A raw `ssh == "local"` check
+            // silently disables stream dispatch on such a fleet: `local`
+            // is always false, every stream ticket parks in
+            // release_waiting forever (caught 2026-12-07: fleetd's two
+            // queued tickets stranded 13h+ with
+            // "waiting: local stream seat unavailable").
+            let self_host = scheduler::loadwatch::ledger_self_name();
             let local = fleetd_core::config::agent_enabled()
                 && !ledger::is_disabled(c, &job.repo)?
                 && cfg.hosts.iter().any(|host| {
-                    host.ssh == "local"
+                    fleetd_core::config::host_is_local(host, &self_host)
                         && host.max_concurrent > 0
                         && host.accepts_repo(&job.repo)
                         && !ledger::is_disabled(c, &host.name).unwrap_or(true)
