@@ -1811,6 +1811,27 @@ fn dispatch_legacy(
 /// drain queued jobs by priority while dispatcher slots last. Returns the
 /// number of jobs dispatched this tick. Runs inside serve every 5 s; the
 /// cron scheduler tick (every 30 s) is a different face on `fleetd job`.
+/// Why a stream-executor job cannot be handed to its local seat right now
+/// (QUEUE-PARK-VIS-001). Returns the note that `release_waiting` records,
+/// or None when the seat is free and the dispatch should go ahead.
+///
+/// The three causes used to collapse into one string ("waiting: local
+/// stream seat unavailable"), so a ledger read could not tell a transient
+/// busy deferral apart from a permanent misconfiguration — the 2026-12-07
+/// fleet-wide stall (a phantom seat row named after the flagship host kept
+/// the local gate false for 20 tickets) was invisible from the queue face.
+fn stream_park_reason(local: bool, held: bool, busy: bool) -> Option<&'static str> {
+    if !local {
+        Some("waiting: local stream seat unavailable (no local host admitted)")
+    } else if held {
+        Some("waiting: local stream seat busy (repo job already in flight)")
+    } else if busy {
+        Some("waiting: local stream seat busy (turn running)")
+    } else {
+        None
+    }
+}
+
 fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
     use fleetd_core::queue as q;
     // 1. Reclaim: heartbeat older than the timeout = dead seat; the job
@@ -2052,8 +2073,10 @@ fn queue_tick(cfg: &FleetConfig, c: &Connection) -> Result<usize> {
             let held = store::queue::running_rows(c)?
                 .iter()
                 .any(|row| row.id != job.id && row.claimed_by.as_deref() == Some(&job.repo));
-            if !local || held || scheduler::seatstream::busy(&scheduler::seatstream::channel_dir(&job.repo)) {
-                store::queue::release_waiting(c, &job.id, "waiting: local stream seat unavailable")?;
+            let busy =
+                scheduler::seatstream::busy(&scheduler::seatstream::channel_dir(&job.repo));
+            if let Some(note) = stream_park_reason(local, held, busy) {
+                store::queue::release_waiting(c, &job.id, note)?;
                 caps_blocked.push(job.id);
                 continue;
             }
@@ -6258,6 +6281,26 @@ mod tests {
     /// ledger::open — DISPATCH-LEDGER-001 suite run caught the vault test
     /// red exactly this way).
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn stream_park_reason_names_each_cause() {
+        // A free local seat with no same-repo job in flight and an idle
+        // turn queue dispatches — no note.
+        assert_eq!(stream_park_reason(true, false, false), None);
+        // Each blocker gets its own note so the ledger distinguishes a
+        // permanent gate (no local host) from a transient busy seat.
+        let gated = stream_park_reason(false, false, false).unwrap();
+        assert!(gated.contains("no local host"));
+        assert_ne!(Some(gated), Some(stream_park_reason(true, true, false).unwrap()));
+        assert!(stream_park_reason(true, true, false).unwrap().contains("in flight"));
+        assert!(stream_park_reason(true, false, true).unwrap().contains("turn running"));
+        // A gated host outranks busy/held: the permanent cause is the one
+        // worth surfacing even when the seat is also busy.
+        assert_eq!(
+            stream_park_reason(false, true, true),
+            stream_park_reason(false, false, false)
+        );
+    }
 
     fn argv(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
