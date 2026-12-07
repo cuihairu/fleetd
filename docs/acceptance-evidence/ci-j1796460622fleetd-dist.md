@@ -44,7 +44,17 @@ No code change was required; the correct action was verification, not re-fix.
 
 ## Evidence
 
-- Green run URL: https://github.com/fleetd/fleetd/actions/runs/47761191423
-- Failing run (stale, dbus): https://github.com/fleetd/fleetd/actions/runs/47499431524
-- Failing run (stale, gate pattern): https://github.com/fleetd/fleetd/actions/runs/47528680480
+- Green run URL: https://github.com/cuihairu/fleetd/actions/runs/47761191423
+- Failing run (stale, dbus): https://github.com/cuihairu/fleetd/actions/runs/47499431524
+- Failing run (stale, gate pattern): https://github.com/cuihairu/fleetd/actions/runs/47528680480
 - Commits: `00b4e3e`, `56e3666`
+
+## Post-verification run
+
+The evidence doc itself pushed as `653eb32` "docs: record stale dist ci-fail
+ticket verdict". That push triggered a fresh dist run which is also green —
+**run 47762963439**, head `653eb320a`, all steps success:
+https://github.com/cuihairu/fleetd/actions/runs/47762963439
+
+So the fleet-wide state is: no red anywhere on main, and the head's own
+workflow run passes end to end including both clean-env gates.
