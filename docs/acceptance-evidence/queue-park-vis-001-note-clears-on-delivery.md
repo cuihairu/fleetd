@@ -50,3 +50,20 @@ delivery transition resolves a park reason, so only that transition clears it.
 The fix lands on `main`. The running flagship binary is `d2a0f8e`, which predates
 even `f065ef8` — see the standing go-live decision (build → `install -m755` →
 `systemctl --user restart fleetd` → verify `/proc/<pid>/exe --version`).
+
+## Pre-existing stale rows need no manual sweep
+
+The 24 rows observed on 2026-12-08 will never be re-delivered (23 sit in
+`status='review'`, 1 is `done`), so `mark_delivered` cannot clear them — the
+UPDATE only reaches `status IN ('claimed','delivered')`.
+
+That is a non-issue: `review()` overwrites `note` unconditionally on the verdict
+(`note = 'review passed'` / the fail reason, with the GATE-EVIDENCE-001
+re-check and the GATE-STATE-RACE-001 CAS intact). Every row that gets
+adjudicated therefore sheds its stale park string on the way out, so the backlog
+cleans itself as decisions land. A one-off backfill sweep is explicitly **not**
+required, and would be riskier: it would touch rows this seat does not own
+(other seats' tickets), and it would rewrite a column whose whole purpose is to
+record what the dispatcher said at the moment of parking.
+
+Left as-is so a reader can see the defect existed — the residue is the evidence.
