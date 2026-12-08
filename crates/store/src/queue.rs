@@ -637,9 +637,16 @@ pub fn reclaim_dead_seats(
 /// the handoff, it never owns the work (2026-11-29 heartbeat-fix: jobs were
 /// dying because heartbeat(seat) never matched claimed_by="serve").
 pub fn mark_delivered(c: &rusqlite::Connection, id: &str, seat: &str) -> Result<()> {
+    // Clear the note: it records why the row was NOT progressing (a park
+    // reason from release_waiting, a requeue reason, a triage marker). Once
+    // the dispatcher hands the row to a seat it IS progressing, so the old
+    // reason is resolved. Leaving it behind made a delivered-and-reviewing
+    // ticket still read "waiting: local stream seat unavailable" (observed
+    // 2026-12-08 on 24 rows), which is indistinguishable from a live park
+    // and defeats the whole point of splitting the park reasons.
     c.execute(
         "UPDATE task_queue SET status='delivered', claimed_by=?2,
-             heartbeat_at=?3
+             heartbeat_at=?3, note=NULL
          WHERE id=?1 AND status IN ('claimed','delivered')",
         rusqlite::params![id, seat, now_secs()],
     )?;
@@ -1469,6 +1476,35 @@ mod tests {
         assert!(
             claim_next(&c, "serve").unwrap().is_some(),
             "eligible again next tick"
+        );
+    }
+
+    #[test]
+    fn park_note_does_not_survive_delivery() {
+        // A park note explains why a row is NOT progressing. Once the
+        // dispatcher hands the row to a seat it IS progressing, so the note
+        // is resolved and must go — otherwise a delivered-and-reviewing
+        // row still reads "waiting: local stream seat unavailable" and is
+        // indistinguishable from a live park (24 such rows observed
+        // 2026-12-08, across attempts that had already been claimed).
+        let c = mem_db();
+        let path = mk_task("# stream task\n");
+        let id = submit(&c, path.to_str().unwrap(), "fleetd", 1, true).unwrap();
+        claim_next(&c, "serve").unwrap().unwrap();
+        release_waiting(&c, &id, "waiting: local stream seat unavailable").unwrap();
+        let parked = get_row(&c, &id).unwrap();
+        assert_eq!(
+            parked.note.as_deref(),
+            Some("waiting: local stream seat unavailable")
+        );
+
+        claim_next(&c, "serve").unwrap().unwrap();
+        mark_delivered(&c, &id, "fleetd").unwrap();
+        let delivered = get_row(&c, &id).unwrap();
+        assert_eq!(delivered.status, "delivered");
+        assert_eq!(
+            delivered.note, None,
+            "delivery clears the resolved park reason"
         );
     }
 
