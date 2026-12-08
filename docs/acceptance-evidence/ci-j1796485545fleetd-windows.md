@@ -45,5 +45,38 @@ drift in the failing file since. No push — a no-op push would be dishonest.
 
 - Failing run (stale, E0277 Send): https://github.com/cuihairu/fleetd/actions/runs/47528680540
 - Green run (contains fix): https://github.com/cuihairu/fleetd/actions/runs/47735651100
-- Queued tip run (pool-starved): https://github.com/cuihairu/fleetd/actions/runs/47764545270
+- Superseded tip run (was pool-starved, now cancelled): https://github.com/cuihairu/fleetd/actions/runs/47764545270
 - Fix commit: `43e786d`
+
+## Attempt-2 re-verification (2026-12-08, after REVIEW_STALE reclaim)
+
+The row sat in `status='review'` past the 24h REVIEW_STALE horizon with no human
+adjudication, so it was reclaimed and the identical brief re-dispatched at
+`attempt=1`. Re-verified against fresh machine facts:
+
+- `git merge-base --is-ancestor 0ca272786add origin/main` → **YES**, still a
+  stale ancestor, now **15 commits** behind `origin/main` (was further behind at
+  first pass; main has advanced since).
+- Fix `43e786d` "fix: named pipe handle crosses thread as isize" is on
+  `origin/main`.
+- `afunix_win.rs` — the exact E0277 site — is **byte-identical** from the
+  failing head to `origin/main` (`git log 0ca272786add..origin/main --
+  crates/scheduler/src/afunix_win.rs` is empty, and `git diff 9ec8b96
+  origin/main -- crates/scheduler/src/afunix_win.rs` is empty too). Nothing
+  can regress it.
+
+- State change since the first pass, worth recording: run **47764545270** was
+  cited above as `status=queued` (runner pool starved). It is now
+  `completed/cancelled` — superseded by the later pushes, **not** failed. No
+  red anywhere.
+- Greenest windows build on a head that carries the fix: run **47766969463**,
+  head `9ec8b96` (`merge-base --is-ancestor 43e786d 9ec8b96` → YES),
+  `build` = **success**, created 2026-12-07T06:50:23Z.
+- The only change from `9ec8b96` to the current tip `origin/main` is
+  `docs/acceptance-evidence/ci-j1796460622fleetd-dist.md` — a docs-only file,
+  no Rust touched. The windows run it triggered is **48003719047** at head
+  `015ffb1`, job `build` currently `in_progress`.
+
+Verdict unchanged: no code or workflow change is required and there is nothing
+to push. Re-fixing `43e786d` would mean rewriting an already-correct commit,
+and a no-op push would be dishonest work.
